@@ -269,12 +269,20 @@ auto FindBotPartyThreat(uint32 charId, float radius) -> std::optional<BotTarget>
         return std::nullopt;
     }
 
-    uint32 leaderTarget = 0;
-    if (auto* PLeader = PChar->PParty->GetLeader(); PLeader != nullptr && PLeader->PAI->IsEngaged())
+    // The leader's current fight, if any. Never dereference GetLeader() itself:
+    // when the leader changes zone its entity is destroyed and dropped from
+    // `members`, but the party keeps the stale leader pointer until it reloads.
+    // Only a leader still found among the live members is used.
+    uint32      leaderTarget = 0;
+    const auto* PLeaderPtr   = PChar->PParty->GetLeader();
+    for (auto* PMember : PChar->PParty->members)
     {
-        if (auto* PLeaderTarget = PLeader->GetBattleTarget())
+        if (PMember != nullptr && PMember == PLeaderPtr && PMember->PAI->IsEngaged())
         {
-            leaderTarget = PLeaderTarget->id;
+            if (auto* PLeaderTarget = PMember->GetBattleTarget())
+            {
+                leaderTarget = PLeaderTarget->id;
+            }
         }
     }
 
