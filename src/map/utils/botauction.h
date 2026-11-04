@@ -47,7 +47,8 @@ struct BotAuctionMarket
 {
     uint32 lowest{ 0 };        // cheapest active listing (0 = none)
     bool   lowestIsMine{ false };
-    uint32 listings{ 0 };      // active listings
+    uint32 listings{ 0 };      // active listings by real sellers (players and bots - not the server's stocker)
+    uint32 stocked{ 0 };       // active listings by the server's AH stocker (seller 0), not counted above
     uint32 botListings{ 0 };   // ...of which by world bots
     uint32 mine{ 0 };          // ...of which by this bot
     uint32 sales7d{ 0 };       // sold in the last 7 days

@@ -2805,6 +2805,7 @@ sol::table GetBotAuctionMarket(uint32 charId, uint16 itemId, bool stack)
     table["lowest"]       = m.lowest;
     table["lowestIsMine"] = m.lowestIsMine;
     table["listings"]     = m.listings;
+    table["stocked"]      = m.stocked;
     table["botListings"]  = m.botListings;
     table["mine"]         = m.mine;
     table["sales7d"]      = m.sales7d;

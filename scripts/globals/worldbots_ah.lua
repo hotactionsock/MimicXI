@@ -1,7 +1,7 @@
 -----------------------------------
 -- xi.worldbots.ah - the Auction House (Phase 6b-AH).
 --
--- Every few hours a bot (level 10+, not hired) goes to an Auction Counter in
+-- Every hour or two a bot (level 10+, not hired) goes to an Auction Counter in
 -- its home city and:
 --   1. collects what the AH sent it: sale gil (into its AH purse) and
 --      listings that expired unsold (back into its bags, one more "fail")
@@ -55,10 +55,10 @@ xi.worldbots.ah = xi.worldbots.ah or {}
 local ah = xi.worldbots.ah
 
 local AH_MIN_LEVEL       = 10
-local VISIT_MIN_SEC      = 3 * 60 * 60  -- between AH trips
-local VISIT_MAX_SEC      = 6 * 60 * 60
-local FIRST_VISIT_MIN    = 20 * 60      -- first trip after it's first seen
-local FIRST_VISIT_MAX    = 90 * 60
+local VISIT_MIN_SEC      = 60 * 60      -- between AH trips
+local VISIT_MAX_SEC      = 2 * 60 * 60
+local FIRST_VISIT_MIN    = 10 * 60      -- first trip after it's first seen
+local FIRST_VISIT_MAX    = 30 * 60
 local MAX_LISTINGS       = 7
 local STALE_SEC          = 24 * 60 * 60 -- an undercut listing older than this comes down
 local DAY_SEC            = 24 * 60 * 60

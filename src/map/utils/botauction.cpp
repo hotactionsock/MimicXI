@@ -389,10 +389,22 @@ auto GetBotAuctionMarket(uint32 charId, uint16 itemId, bool stack) -> BotAuction
         {
             const auto price  = rset->get<uint32>("price");
             const auto seller = rset->get<uint32>("seller");
-            if (market.listings == 0)
+            if (market.lowest == 0)
             {
+                // The cheapest of everything on sale, the stocker's included -
+                // that's what a buyer compares against.
                 market.lowest       = price;
                 market.lowestIsMine = seller == charId;
+            }
+
+            // The server's AH stocker (seller 0, e.g. "Mimic.") keeps a fixed
+            // number of every item listed. It isn't competition for supply:
+            // counting it would put every item over the bots' supply caps, and
+            // they would never list anything.
+            if (seller == 0)
+            {
+                ++market.stocked;
+                continue;
             }
 
             ++market.listings;
@@ -592,7 +604,7 @@ auto BuyBotAuctionItem(uint32 charId, uint16 itemId, bool stack, uint32 maxPrice
 
     // The cheapest listing sells first: never bid when that's its own.
     const auto market = GetBotAuctionMarket(charId, itemId, stack);
-    if (market.listings == 0 || market.lowestIsMine || market.lowest > maxPrice)
+    if (market.listings + market.stocked == 0 || market.lowestIsMine || market.lowest > maxPrice)
     {
         return 0;
     }
