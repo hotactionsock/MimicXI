@@ -24,6 +24,7 @@
 #include "trade_container.h"
 #include "utils/itemutils.h"
 #include "packets/c2s/0x029_item_move.h"
+#include "packets/c2s/0x03a_item_stack.h"
 #include "packets/c2s/0x083_shop_buy.h"
 #include "packets/basic.h"
 #include "packet_system.h"
@@ -453,11 +454,13 @@ auto publicReference(CZone* PZone, const position_t& around) -> Maybe<position_t
 // their counters, and the navmesh often covers the counter top (and joins it to
 // the floor behind) - walking to the NPC's own position ends with the bot on
 // the counter. Instead: a walkable floor point a few yalms from the NPC, at its
-// own floor height, that can be walked to from the public part of the zone
-// without climbing over anything (pathPeak) - i.e. the customer side, not the
-// shopkeeper's side. Tried from the way the NPC faces outward, around both
-// sides. Falls back to the NPC position.
-auto customerSpot(CZone* PZone, const CBaseEntity* PNpc) -> position_t
+// own floor height, that the walk in from the public part of the zone reaches
+// without climbing anything on the last stretch (pathPeak near the spot) - so
+// the customer side, not the shopkeeper's side. Only the last stretch counts:
+// the way there can cross bridges and stairs. Tried from the way the NPC faces
+// outward, around both sides. nullopt if there's no such spot - the bot then
+// doesn't use that shop at all (better than climbing onto the counter).
+auto customerSpot(CZone* PZone, const CBaseEntity* PNpc) -> Maybe<position_t>
 {
     const position_t& npc = PNpc->loc.p;
     if (PZone == nullptr || PZone->navMesh() == nullptr)
@@ -465,7 +468,8 @@ auto customerSpot(CZone* PZone, const CBaseEntity* PNpc) -> position_t
         return npc;
     }
 
-    constexpr float kMaxClimb = 0.5f; // a path rising this far above both its ends is climbing something
+    constexpr float kMaxClimb    = 0.5f; // the last stretch rising this far above the spot is climbing something
+    constexpr float kLastStretch = 6.0f; // yalms before the spot that must be climb-free
 
     const auto reference = publicReference(PZone, npc);
     const auto walkable  = [&](const position_t& spot) -> bool
@@ -475,8 +479,8 @@ auto customerSpot(CZone* PZone, const CBaseEntity* PNpc) -> position_t
             return true; // nothing to judge by - trust the height check alone
         }
 
-        const auto peak = PZone->navMesh()->pathPeak(*reference, spot);
-        return peak && *peak >= std::min(reference->y, spot.y) - kMaxClimb;
+        const auto peak = PZone->navMesh()->pathPeak(*reference, spot, kLastStretch);
+        return peak && *peak >= spot.y - kMaxClimb;
     };
 
     constexpr std::array<float, 3> kDistances  = { 2.5f, 3.5f, 4.0f }; // + walk slack, inside the 6y shop reach
@@ -510,7 +514,9 @@ auto customerSpot(CZone* PZone, const CBaseEntity* PNpc) -> position_t
         }
     }
 
-    return npc;
+    // Nowhere a customer can stand without climbing - say so once, and skip it.
+    ShowWarningFmt("botutils: no customer spot at shop NPC {} in {} - bots won't use it", PNpc->getName(), PZone->getName());
+    return std::nullopt;
 }
 
 auto withinVendorReach(CCharEntity* PChar) -> bool
@@ -532,6 +538,49 @@ auto GetBotFreeSlots(uint32 charId) -> uint8
 {
     auto* PChar = liveBot(charId);
     return PChar ? PChar->getStorage(LOC_INVENTORY)->GetFreeSlotsCount() : 0;
+}
+
+auto StackBotItems(uint32 charId) -> uint8
+{
+    auto* PChar = liveBot(charId);
+    if (PChar == nullptr || PChar->isInEvent() || g_PMapEngine == nullptr)
+    {
+        return 0;
+    }
+
+    static const std::array<CONTAINER_ID, 4> kCarried = { LOC_INVENTORY, LOC_MOGSATCHEL, LOC_MOGSACK, LOC_MOGCASE };
+
+    auto& packets = g_PMapEngine->networking().packetSystem();
+    int   freed   = 0;
+
+    for (const auto containerId : kCarried)
+    {
+        auto* PContainer = PChar->getStorage(containerId);
+        if (PContainer == nullptr || PContainer->GetSize() == 0)
+        {
+            continue;
+        }
+
+        // The handler treats a second sort within 1s as a "lightluggage" bot
+        // and eventually logs the character out - never sort that fast.
+        if (timer::now() < PContainer->LastSortingTime + 2s)
+        {
+            continue;
+        }
+
+        const int before = PContainer->GetFreeSlotsCount();
+
+        CBasicPacket packet;
+        packet.setType(static_cast<uint16>(GP_CLI_COMMAND_ITEM_STACK::packetId));
+        packet.setSize(sizeof(GP_CLI_COMMAND_ITEM_STACK));
+        packet.setSequence(0);
+        packet.as<GP_CLI_COMMAND_ITEM_STACK>()->Category = static_cast<uint32>(containerId);
+        packets.dispatch(packet.getType(), PChar->PSession, PChar, packet);
+
+        freed += std::max(0, PContainer->GetFreeSlotsCount() - before);
+    }
+
+    return static_cast<uint8>(std::min(freed, 255));
 }
 
 auto TossBotJunk(uint32 charId, uint32 maxValue, uint8 wantFree) -> uint8
@@ -683,7 +732,10 @@ auto GetBotVendors(uint16 zoneId) -> std::vector<position_t>
             const std::string script((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
             if (script.find("xi.shop.general") != std::string::npos)
             {
-                vendors.push_back(customerSpot(PZone, PNpc));
+                if (const auto spot = customerSpot(PZone, PNpc))
+                {
+                    vendors.push_back(*spot);
+                }
             }
         });
         // clang-format on
@@ -987,7 +1039,10 @@ auto GetBotShops(uint16 zoneId) -> std::vector<BotShop>
             const std::string script((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
             if (script.find("xi.shop.general(") != std::string::npos || script.find("xi.shop.nation(") != std::string::npos)
             {
-                shops.push_back({ PNpc->id, customerSpot(PZone, PNpc) });
+                if (const auto spot = customerSpot(PZone, PNpc))
+                {
+                    shops.push_back({ PNpc->id, *spot });
+                }
             }
         });
         // clang-format on

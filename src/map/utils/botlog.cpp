@@ -262,8 +262,34 @@ void DeleteBotLog(uint32 charId)
     db::preparedStmt("DELETE FROM world_bot_log WHERE charid = ?", charId);
 }
 
-auto HumanName(const std::string& internalName) -> std::string
+auto HumanName(const std::string& rawName) -> std::string
 {
+    // Names can carry the game client's own (Shift-JIS) symbols - FATE mobs
+    // are named with a 0xA6 icon in front, FATE bosses with 0x81 0x9A stars -
+    // which aren't UTF-8 and make the database reject the row. Stars become
+    // UTF-8 stars; the FATE icon and any other client-only byte are dropped.
+    std::string internalName;
+    internalName.reserve(rawName.size());
+    for (std::size_t i = 0; i < rawName.size(); ++i)
+    {
+        const auto c = static_cast<unsigned char>(rawName[i]);
+        if (c == 0x81 && i + 1 < rawName.size() && static_cast<unsigned char>(rawName[i + 1]) == 0x9A)
+        {
+            internalName += "\xE2\x98\x85"; // U+2605 BLACK STAR, in UTF-8
+            ++i;
+        }
+        else if (c < 0x80)
+        {
+            internalName.push_back(rawName[i]);
+        }
+    }
+
+    // Dynamic entities (FATE mobs and the like) are named "DE_<name>".
+    if (internalName.starts_with("DE_"))
+    {
+        internalName.erase(0, 3);
+    }
+
     // Word by word: capitalise, and write Roman numerals in capitals ("Cure II").
     std::string result;
     std::string word;

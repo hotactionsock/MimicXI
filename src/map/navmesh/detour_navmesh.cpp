@@ -408,7 +408,7 @@ auto DetourNavMesh::findPath(const position_t& start, const position_t& end) -> 
     return PathResult{ std::move(outPoints), isPartial };
 }
 
-auto DetourNavMesh::pathPeak(const position_t& start, const position_t& end) -> Maybe<float>
+auto DetourNavMesh::pathPeak(const position_t& start, const position_t& end, float nearEnd) -> Maybe<float>
 {
     TracyZoneScoped;
 
@@ -434,7 +434,10 @@ auto DetourNavMesh::pathPeak(const position_t& start, const position_t& end) -> 
     }
 
     // Detour's Y is up (FFXI's y negated), so the peak is the largest Detour Y.
-    float peak = -std::numeric_limits<float>::max();
+    // Detour X/Z distances match FFXI's (only the signs differ).
+    const auto  target    = toDetour(end);
+    const float nearEndSq = nearEnd * nearEnd;
+    float       peak      = -std::numeric_limits<float>::max();
     for (int32 i = 0; i < pathPolyCount; ++i)
     {
         const dtMeshTile* tile = nullptr;
@@ -446,7 +449,13 @@ auto DetourNavMesh::pathPeak(const position_t& start, const position_t& end) -> 
 
         for (uint8 v = 0; v < poly->vertCount; ++v)
         {
-            peak = std::max(peak, tile->verts[poly->verts[v] * 3 + 1]);
+            const float* vert = &tile->verts[poly->verts[v] * 3];
+            const float  dx   = vert[0] - target[0];
+            const float  dz   = vert[2] - target[2];
+            if (nearEnd <= 0.0f || dx * dx + dz * dz <= nearEndSq)
+            {
+                peak = std::max(peak, vert[1]);
+            }
         }
     }
 

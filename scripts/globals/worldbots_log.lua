@@ -48,7 +48,16 @@ end
 
 -- "Goblin_Thug" -> "Goblin Thug" (engine names of mobs and NPCs).
 function log.humanName(name)
-    return (string.gsub(name or '', '_', ' '))
+    -- FATE mobs carry the game client's own (Shift-JIS) symbols in their names:
+    -- a 0xA6 FATE icon in front, 0x81 0x9A stars for bosses. Those aren't UTF-8
+    -- and the log can't store them: stars become a UTF-8 star (written as a
+    -- placeholder first so the byte strip below leaves it alone), the rest go.
+    local text = string.gsub(name or '', '\129\154', '\1')
+    text = string.gsub(text, '[\128-\255]', '')
+    text = string.gsub(text, '^DE_', '') -- dynamic entities (FATE mobs etc.) are named "DE_<name>"
+    text = string.gsub(text, '\1', '\226\152\133')
+
+    return (string.gsub(text, '_', ' '))
 end
 
 local function withCommas(n)

@@ -25,8 +25,9 @@
 -- it's worth next to nothing.
 --
 -- Keeping the economy sane:
---   * Closed purse. Bots carry the gil cap for vendors, so AH money is kept
---     apart (world_bots.ah_purse): credited only by AH sales and vendor sales
+--   * Closed purse. Bots live on their own gil (a starting purse, then what
+--     they earn); AH spending is further limited by a purse kept apart
+--     (world_bots.ah_purse): credited only by AH sales and vendor sales
 --     of loot - the same faucets a player has - and capped by level. AH buys
 --     must fit in it. Bots can only put back into the market what the market
 --     and their own loot gave them.
@@ -229,10 +230,12 @@ function ah.tripZone(bot, zoneId, hasCounter)
     return nil
 end
 
--- 1. What the AH sent: sale gil into the purse, expired listings back.
+-- 1. What the AH sent: sale gil (into the bot's gil, as for a player, and
+-- counted in the purse), expired listings back.
 local function collect(bot, charId, now)
     local deliveries = CollectBotDeliveries(charId)
     if deliveries.gil > 0 then
+        bot:addGil(deliveries.gil)
         AddBotAuctionPurse(charId, deliveries.gil, ah.purseCap(bot))
     end
 
@@ -375,6 +378,60 @@ function ah.visit(bot, charId, state, now)
     end
 
     return { sold = #deliveries.sold, returned = #deliveries.returned, listed = listed, bought = bought }
+end
+
+
+-- For !worldbot ah <id> why: every sale candidate and what the next visit
+-- would do with it - the asking price, or why it's skipped. Same rules as
+-- list() above.
+function ah.explain(bot, charId, now)
+    local lines   = {}
+    local fails   = GetBotAuctionFails(charId)
+    local exclude = vendorStock()
+    local active  = #GetBotAuctionListings(charId)
+    local cands   = GetBotAuctionCandidates(charId)
+
+    table.insert(lines, string.format('level %d (needs %d), %d listing(s) up, %d sale candidate(s), %d gil',
+        bot:getMainLvl(), AH_MIN_LEVEL, active, #cands, bot:getGil()))
+
+    for _, c in ipairs(cands) do
+        local label = string.format('%s%s', c.name, c.stack and ' (stack)' or '')
+        local start = GetBotAuctionStartPrice(c.itemId)
+        local why
+
+        if exclude[c.itemId] then
+            why = 'skip: a consumable it buys from vendors'
+        elseif not start.allow then
+            why = 'skip: set to "off" (ahprice)'
+        else
+            local market            = GetBotAuctionMarket(charId, c.itemId, c.stack)
+            local reference, manual = referencePrice(market, start, c.stack)
+            local failCount         = effectiveFails(fails[c.itemId], now)
+            local floor, ceiling    = priceBand(market, reference, c.stack)
+
+            if failCount >= GIVE_UP_FAILS and not manual and isCommon(market, start, reference) then
+                why = string.format('give up: failed to sell %d times', failCount)
+            elseif market.mine > 0 then
+                why = 'skip: already listed by this bot'
+            elseif market.listings >= (c.stack and SUPPLY_CAP_STACK or SUPPLY_CAP_SINGLE) then
+                why = string.format('skip: %d already listed (cap %d)', market.listings, c.stack and SUPPLY_CAP_STACK or SUPPLY_CAP_SINGLE)
+            elseif market.botListings >= BOT_SHARE_CAP then
+                why = string.format('skip: other bots list %d', market.botListings)
+            else
+                local price = askingPrice(market, reference, c.stack)
+                if price then
+                    why = string.format('LIST at %d gil (ref %d %s, band %d-%d, fee %d)', price, reference, start.source or '?', floor, ceiling,
+                        auctionFee(price, c.stack))
+                else
+                    why = string.format('wait: market low %d is under its floor %d', market.lowest, floor)
+                end
+            end
+        end
+
+        table.insert(lines, string.format('  %s - %s', label, why))
+    end
+
+    return lines
 end
 
 return ah

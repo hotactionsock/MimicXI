@@ -352,9 +352,13 @@ auto SpawnBotCharacter(uint32 charId) -> CCharEntity*
     const IPP fakeIpp(charId, 1);
     uint8     sessionKey[20]{};
 
-    db::preparedStmt("DELETE FROM accounts_sessions WHERE charid = ?", charId);
+    // Upsert rather than delete + insert: accounts_parties has a foreign key on
+    // accounts_sessions with ON DELETE CASCADE, so deleting the row would throw
+    // the bot out of its party every time it changes zone.
     if (!db::preparedStmt("INSERT INTO accounts_sessions(accid,charid,session_key,server_addr,server_port,client_addr,version_mismatch) "
-                          "VALUES(?,?,?,?,?,?,?)",
+                          "VALUES(?,?,?,?,?,?,?) ON DUPLICATE KEY UPDATE accid = VALUES(accid), session_key = VALUES(session_key), "
+                          "server_addr = VALUES(server_addr), server_port = VALUES(server_port), client_addr = VALUES(client_addr), "
+                          "version_mismatch = VALUES(version_mismatch)",
                           accId, charId, sessionKey, 0, 0, charId, 0))
     {
         ShowError("botutils::SpawnBotCharacter: unable to create accounts_sessions row for charid %u", charId);
@@ -430,11 +434,14 @@ auto SpawnBotCharacter(uint32 charId) -> CCharEntity*
 namespace
 {
 
-// Tears down a bot's live session (if any), mirroring a normal logout -
-// shuttingDown == 1 tells destroySession to clear the accounts_sessions row (see
-// MapSessionContainer::destroySession). Tolerates a null loc.zone, which is the
-// state a bot stuck mid zone-transition is left in. Does not touch world_bots.
-void destroyBotSession(uint32 charId)
+// Tears down a bot's live session (if any). A logout (shuttingDown 1) clears
+// the accounts_sessions row (see MapSessionContainer::destroySession) - and,
+// through the ON DELETE CASCADE foreign key, its party membership. A zone
+// change (zoning = true, shuttingDown 2 - same as a player crossing a zone
+// line) keeps both, so a bot stays in its party across zones. Tolerates a null
+// loc.zone, which is the state a bot stuck mid zone-transition is left in.
+// Does not touch world_bots.
+void destroyBotSession(uint32 charId, bool zoning = false)
 {
     if (g_PMapEngine == nullptr)
     {
@@ -448,7 +455,7 @@ void destroyBotSession(uint32 charId)
         return;
     }
 
-    session->shuttingDown = 1;
+    session->shuttingDown = zoning ? 2 : 1;
     sessions.destroySession(session);
     ForgetBotActivity(charId);
     ForgetBotGear(charId);
@@ -727,7 +734,7 @@ auto TeleportBotCharacter(uint32 charId, xi::ZoneId zoneId, float x, float y, fl
         return nullptr;
     }
 
-    destroyBotSession(charId);
+    destroyBotSession(charId, true); // a zone change, not a logout - keeps its party
 
     if (!db::preparedStmt("UPDATE chars SET pos_zone = ?, pos_rot = ?, pos_x = ?, pos_y = ?, pos_z = ? WHERE charid = ?",
                           static_cast<uint16>(zoneId), rotation, x, y, z, charId))

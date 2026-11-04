@@ -77,6 +77,7 @@ local function usage(player)
     player:printToPlayer('!worldbot travel <charid> <zoneid> - route across zone lines to that zone')
     player:printToPlayer('!worldbot goal <charid> [level|home] - show the goal, or give it a new one')
     player:printToPlayer('!worldbot goal all <level|home> - give every spawned bot in your zone that goal')
+    player:printToPlayer('!worldbot ah <charid> [visit|why] - AH purse and listings; visit = go now; why = what it would list, and why not')
     player:printToPlayer('!worldbot lines - zone lines bots can use in your current zone')
     player:printToPlayer('!worldbot give <charid> <itemid> [qty] - give an item (then equips/learns it if useful)')
     player:printToPlayer('!worldbot inv <charid> - list its items (* = equipped)')
@@ -513,6 +514,18 @@ commandObj.onTrigger = function(player, args)
             end
 
             player:printToPlayer('It will head for the auction house at its next goal (if it has something to sell or listings).')
+        end
+
+        if action == 'why' then
+            local bot = GetPlayerByID(charId)
+            if bot == nil then
+                player:printToPlayer('That bot is not spawned.')
+                return
+            end
+
+            for _, line in ipairs(xi.worldbots.ah.explain(bot, charId, GetSystemTime())) do
+                player:printToPlayer(line)
+            end
         end
 
         player:printToPlayer(string.format('AH purse: %d gil', GetBotAuctionPurse(charId)))

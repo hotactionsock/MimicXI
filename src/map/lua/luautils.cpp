@@ -359,6 +359,7 @@ void init(IPP mapIPP, bool isRunningInCI)
     lua.set_function("AcceptBotRaise", &luautils::AcceptBotRaise);
     lua.set_function("HomepointBot", &luautils::HomepointBot);
     lua.set_function("GetBotFreeSlots", &luautils::GetBotFreeSlots);
+    lua.set_function("StackBotItems", &luautils::StackBotItems);
     lua.set_function("TossBotJunk", &luautils::TossBotJunk);
     lua.set_function("StowBotKeepers", &luautils::StowBotKeepers);
     lua.set_function("GetBotAuctionCandidates", &luautils::GetBotAuctionCandidates);
@@ -2739,6 +2740,13 @@ uint8 GetBotFreeSlots(uint32 charId)
     TracyZoneScoped;
 
     return botutils::GetBotFreeSlots(charId);
+}
+
+uint8 StackBotItems(uint32 charId)
+{
+    TracyZoneScoped;
+
+    return botutils::StackBotItems(charId);
 }
 
 uint8 TossBotJunk(uint32 charId, uint32 maxValue, uint8 wantFree)

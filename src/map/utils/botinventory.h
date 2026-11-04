@@ -74,6 +74,12 @@ auto GetBotItems(uint32 charId) -> std::vector<BotItemInfo>;
 // Free inventory slots (0 if the bot isn't live).
 auto GetBotFreeSlots(uint32 charId) -> uint8;
 
+// Merges partial stacks of the same item in the bags a bot carries (inventory,
+// satchel, sack, case), as a player does with the client's Sort - the same
+// GP_CLI_COMMAND_ITEM_STACK request. Loot from separate kills otherwise sits in
+// separate slots. Returns how many slots it freed.
+auto StackBotItems(uint32 charId) -> uint8;
+
 // Tosses loot worth less than maxValue gil, cheapest first (unsellable loot
 // counts as worth 0), until `wantFree` slots are free. Returns how many stacks
 // were tossed.

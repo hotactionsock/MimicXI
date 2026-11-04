@@ -190,8 +190,10 @@ local SPOT_REACH_YALMS           = 4  -- close enough to a relocation spot to se
 local GOAL_DWELL_MIN_SEC         = 20 * 60 -- how long a bot stays once settled
 local GOAL_DWELL_MAX_SEC         = 45 * 60
 local GOAL_MAX_HOPS              = 6       -- don't plan levelling trips further than this (any level)
-local BOT_GIL                    = 999999999 -- bots are kept at the gil cap
-local GIL_CHECK_SEC              = 60        -- how often to top it back up
+local BOT_START_GIL              = 50000     -- a bot's starting purse (given once - after that it earns its own)
+local BOT_GIL_CAP_OLD            = 999999999 -- what older builds kept bots topped up to
+local BOT_START_GIL_VAR          = '[WB]StartGil' -- char var: 1 once the starting purse is settled
+local STUCK_WARP_AFTER           = 3         -- failed zone-line walks in a row before warping home
 local BRING_PAUSE_SEC            = 30      -- after !bring / a GM teleport, wait this long before picking a goal
 local CAMP_LEASH_YALMS           = 45      -- while levelling, only pull prey this close to the camp
 
@@ -816,6 +818,8 @@ local function travelStep(charId, state, now, currentPos, moving)
     local result = walkStep(charId, state, travel, now, currentPos, moving, ZONE_LINE_REACH_YALMS)
 
     if result == 'arrived' then
+        state.travelFails = 0
+
         -- Normally the engine crosses as soon as the bot enters the line's area;
         -- this is the fallback for a path that ends just short of it.
         diag(charId, 'crossing zone line %d -> zone %d', travel.lineId, travel.zoneId)
@@ -831,6 +835,20 @@ local function travelStep(charId, state, now, currentPos, moving)
         state.goal            = nil
         state.nextGoalCheckAt = now + GOAL_RETRY_SEC
         clearMovement(state)
+
+        -- Failing over and over from the same place means it's wedged somewhere
+        -- (on scenery, in a corner the navmesh can't leave): warp home, as a
+        -- stuck player would.
+        state.travelFails = (state.travelFails or 0) + 1
+        if state.travelFails >= STUCK_WARP_AFTER then
+            state.travelFails = 0
+            local home = GetBotHomePoint(charId)
+            if home then
+                diag(charId, 'stuck - warping to home point')
+                xi.worldbots.teleportBot(charId, home.x, home.y, home.z, 0, home.zoneId)
+                return true
+            end
+        end
     end
 
     return false
@@ -1465,6 +1483,13 @@ end
 local function bagStep(bot, charId, state, now, zoneId)
     state.nextBagCheckAt = now + BAG_CHECK_SEC
 
+    -- Merge partial stacks first (loot from separate kills lands in separate
+    -- slots), as a player sorts their bags - often that alone makes the room.
+    local merged = StackBotItems(charId)
+    if merged > 0 then
+        diag(charId, 'stacked items, freeing %d slots', merged)
+    end
+
     if GetBotFreeSlots(charId) >= BAG_WANT_FREE then
         return
     end
@@ -1905,12 +1930,18 @@ xi.worldbots.onZoneTick = function(zone, bots)
         -- Ticks seen, for sub-second human-like hesitation.
         state.ticks = (state.ticks or 0) + 1
 
-        -- Bots carry the gil cap, so money never stops them buying gear
-        -- upgrades and supplies (worldbots_shop.lua).
-        if now >= (state.nextGilCheckAt or 0) then
-            state.nextGilCheckAt = now + GIL_CHECK_SEC
-            if bot:getGil() < BOT_GIL then
-                bot:setGil(BOT_GIL)
+        -- Starting purse, once per bot (saved as a char var): enough for early
+        -- gear upgrades and supplies, then it lives on what it earns - loot
+        -- sales, the Auction House. A bot still at the old gil cap (older builds
+        -- topped bots up to it) comes down to the starting purse too.
+        if not state.startGilChecked then
+            state.startGilChecked = true
+            if bot:getCharVar(BOT_START_GIL_VAR) == 0 then
+                if bot:getGil() < BOT_START_GIL or bot:getGil() >= BOT_GIL_CAP_OLD then
+                    bot:setGil(BOT_START_GIL)
+                end
+
+                bot:setCharVar(BOT_START_GIL_VAR, 1)
             end
         end
 
