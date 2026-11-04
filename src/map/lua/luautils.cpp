@@ -335,6 +335,7 @@ void init(IPP mapIPP, bool isRunningInCI)
     lua.set_function("GetBotAppearance", &luautils::GetBotAppearance);
     lua.set_function("EditBotCharacter", &luautils::EditBotCharacter);
     lua.set_function("SpawnBotCharacter", &luautils::SpawnBotCharacter);
+    lua.set_function("SetBotTravelLine", &luautils::SetBotTravelLine);
     lua.set_function("DespawnBotCharacter", &luautils::DespawnBotCharacter);
     lua.set_function("DeleteBotCharacter", &luautils::DeleteBotCharacter);
     lua.set_function("IsBotCharacter", &luautils::IsBotCharacter);
@@ -2431,6 +2432,13 @@ bool EditBotCharacter(uint32 charId, uint8 race, uint8 face, const std::string& 
     TracyZoneScoped;
 
     return botutils::EditBotCharacter(charId, static_cast<CharRace>(race), static_cast<CharFace>(face), name);
+}
+
+void SetBotTravelLine(uint32 charId, uint32 zoneLineId)
+{
+    TracyZoneScoped;
+
+    botutils::SetBotTravelLine(charId, zoneLineId);
 }
 
 CBaseEntity* SpawnBotCharacter(uint32 charId)

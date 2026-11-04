@@ -71,6 +71,10 @@ auto EditBotCharacter(uint32 charId, CharRace race, CharFace face, const std::st
 // login packet would (IncreaseZoneCounter/InsertPC). Returns nullptr on failure.
 auto SpawnBotCharacter(uint32 charId) -> CCharEntity*;
 
+// Which zone line the bot is on its way to (0 = none): only that one is crossed
+// when the bot walks into it (see CWorldBotController::SetIntendedZoneLine).
+void SetBotTravelLine(uint32 charId, uint32 zoneLineId);
+
 // Removes a bot character from the world (mirroring a normal logout, including
 // clearing its accounts_sessions row) and marks it inactive in `world_bots`.
 void DespawnBotCharacter(uint32 charId);

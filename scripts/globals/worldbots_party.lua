@@ -67,7 +67,7 @@ local MATCH_INTERVAL_SEC   = 10
 local CHECK_INTERVAL_SEC   = 60      -- leader/member housekeeping
 local FOLLOW_NEAR_YALMS    = 6       -- members idle within this of the leader
 local FOLLOW_FAR_YALMS     = 12      -- ...and walk back once further than this
-local ASSIST_RANGE_YALMS   = 30
+local ASSIST_RANGE_YALMS   = 60      -- notice (and go help with) a fight this far away: a member under attack, or the leader's pull
 local READY_RANGE_YALMS    = 20      -- everyone this close to the leader before a pull
 local READY_HPP            = 70      -- with a healer: everyone this healthy before a pull
 local READY_HPP_NO_HEALER  = 95      -- without one: back to (near) full first - nobody can cure mid-fight
@@ -1000,7 +1000,7 @@ local function memberStep(bot, charId, state, now, moving, record)
     -- Assist: fight what the leader fights - or, if the leader isn't fighting
     -- (say, a mage player standing back), what another member in this zone is
     -- fighting, players first.
-    local fighter = (leader.engaged and leader.targetId ~= 0) and leader or nil
+    local fighter = (leader.engaged and leader.targetId ~= 0 and leader.targetId ~= record.pulling) and leader or nil
     if fighter == nil then
         for _, m in ipairs(engine) do
             if
@@ -1192,6 +1192,174 @@ function party.holdForParty(bot, charId, state, now)
     return true
 end
 
+-----------------------------------
+-- Level sync: in a bot party, everyone above the leader's level is synced down
+-- to it (a Level Restriction, as FFXI's Level Sync does), so a wide spread of
+-- levels still fights - and earns EXP - as one party at the leader's level.
+-- The leader never is. Leaving the party lifts it. Hired bots are synced to
+-- their player instead (worldbots_hire.lua).
+-----------------------------------
+local SYNC_CHECK_SEC = 10
+
+function party.syncStep(bot, charId, state, now)
+    if now < (state.nextSyncCheckAt or 0) or xi.worldbots.hire.isHired(state) then
+        return
+    end
+
+    state.nextSyncCheckAt = now + SYNC_CHECK_SEC
+
+    local record = bot:getPartySize() > 1 and party.get(bot, charId, now) or nil
+    local want   = 0
+    if record and record.leaderId ~= charId then
+        local leaderLevel = GetBotTrueLevel(record.leaderId)
+        if leaderLevel > 0 and GetBotTrueLevel(charId) > leaderLevel then
+            want = leaderLevel
+        end
+    end
+
+    -- Re-applied every check (a no-op when already right), so a cap that came
+    -- off - say on being knocked out - goes straight back on.
+    if want ~= 0 or state.partySync then
+        SetBotLevelSync(charId, want)
+    end
+
+    if want ~= (state.partySync or 0) then
+        state.partySync = want ~= 0 and want or nil
+        if want ~= 0 then
+            xi.worldbots.log.synced(bot, want, GetPlayerByID(record.leaderId) and GetPlayerByID(record.leaderId):getName() or 'the party leader')
+        end
+    end
+end
+
+-----------------------------------
+-- Pulling: the leader is the party's puller. A target away from camp isn't
+-- fought where it stands - the leader goes out, hits it to get its attention,
+-- then runs back to camp with it in tow and the fight happens there, with the
+-- party waiting at camp (they don't run out to meet it). If the run back takes
+-- too long or the puller gets hurt, it just fights where it is.
+-----------------------------------
+local PULL_HOME_YALMS      = 15  -- a target further than this from camp gets pulled back to it
+local PULL_ARRIVE_YALMS    = 6   -- back this close to camp: turn and fight
+local PULL_APPROACH_MAX    = 45  -- seconds to reach and hit the target before giving up on it
+local PULL_RETURN_MAX      = 25  -- seconds to bring it home before just fighting
+local PULL_RETURN_MIN_HPP  = 40  -- puller lower than this on the way back: fight now
+local PULL_ENGAGE_YALMS    = 25  -- engage from here (the engine allows < 30)
+
+-- The mob the party's puller is bringing in right now (members leave it alone
+-- until it reaches camp), or nil.
+function party.pullingMob(bot, charId, now)
+    local record = party.get(bot, charId, now)
+    return record and record.pulling or nil
+end
+
+-- Leader: should this target be pulled back to camp rather than fought where
+-- it is? Starts the pull if so (true = the leader is busy pulling).
+function party.startPull(bot, charId, state, target, camp, now)
+    local record = party.get(bot, charId, now)
+    if record == nil or record.leaderId ~= charId or camp == nil or target.attacking then
+        return false
+    end
+
+    local dx, dz = target.x - camp.x, target.z - camp.z
+    if math.sqrt(dx * dx + dz * dz) <= PULL_HOME_YALMS then
+        return false -- close enough to fight from camp
+    end
+
+    state.pull     = { mobId = target.mobId, phase = 'approach', since = now, camp = { x = camp.x, y = camp.y, z = camp.z } }
+    record.pulling = target.mobId
+    return true
+end
+
+local function endPull(bot, charId, state, now)
+    local record = party.get(bot, charId, now)
+    if record and state.pull and record.pulling == state.pull.mobId then
+        record.pulling = nil
+    end
+
+    state.pull = nil
+end
+
+-- Per tick for a puller with a pull under way. True = it handled the bot.
+function party.pullStep(bot, charId, state, now)
+    local pull = state.pull
+    if pull == nil then
+        return false
+    end
+
+    local mob = GetMobByID(pull.mobId)
+    if mob == nil or not mob:isAlive() or bot:getPartySize() <= 1 then
+        endPull(bot, charId, state, now)
+        return false
+    end
+
+    local victim  = mob:isEngaged() and mob:getTarget() or nil
+    local onMe    = victim ~= nil and victim:getID() == charId
+    local mobPos  = { x = mob:getXPos(), y = mob:getYPos(), z = mob:getZPos() }
+    local here    = { x = bot:getXPos(), y = bot:getYPos(), z = bot:getZPos() }
+    local function dist(a, b)
+        local dx, dz = a.x - b.x, a.z - b.z
+        return math.sqrt(dx * dx + dz * dz)
+    end
+
+    if pull.phase == 'approach' then
+        if victim ~= nil and not onMe then
+            endPull(bot, charId, state, now) -- someone else has it
+            return false
+        end
+
+        if onMe then
+            -- Got its attention: stop swinging and bring it home.
+            pull.phase, pull.since = 'return', now
+            if bot:isEngaged() then
+                bot:disengage()
+            end
+
+            WalkBotTo(charId, pull.camp.x, pull.camp.y, pull.camp.z)
+            return true
+        end
+
+        if now >= pull.since + PULL_APPROACH_MAX then
+            endPull(bot, charId, state, now)
+            return false
+        end
+
+        if dist(here, mobPos) <= PULL_ENGAGE_YALMS then
+            if not bot:isEngaged() then
+                EngageBotTarget(charId, pull.mobId)
+            end
+        elseif not state.pullWalkAt or now >= state.pullWalkAt + 2 then
+            state.pullWalkAt = now
+            WalkBotTo(charId, mobPos.x, mobPos.y, mobPos.z)
+        end
+
+        return true
+    end
+
+    -- Returning with it in tow.
+    if not onMe then
+        endPull(bot, charId, state, now) -- lost it, or someone took it
+        return false
+    end
+
+    if dist(here, pull.camp) <= PULL_ARRIVE_YALMS or now >= pull.since + PULL_RETURN_MAX or bot:getHPP() < PULL_RETURN_MIN_HPP then
+        -- Home (or out of time / too hurt): turn and fight - the party joins in.
+        endPull(bot, charId, state, now)
+        EngageBotTarget(charId, mob:getID())
+        return true
+    end
+
+    if bot:isEngaged() then
+        bot:disengage()
+    end
+
+    if not state.pullWalkAt or now >= state.pullWalkAt + 2 then
+        state.pullWalkAt = now
+        WalkBotTo(charId, pull.camp.x, pull.camp.y, pull.camp.z)
+    end
+
+    return true
+end
+
 -- Party first: if anything is attacking a party member (this bot included),
 -- everyone in the party fights it - before resting, pulling, travel or errands.
 -- Runs ahead of the rest of the tick for every bot in a party, leader too.
@@ -1216,6 +1384,12 @@ function party.assistStep(bot, charId, state, now)
 
     local threat = FindBotPartyThreat(charId, ASSIST_RANGE_YALMS)
     if threat == nil then
+        return false
+    end
+
+    -- The puller is bringing that one to camp: wait for it here.
+    local record = party.get(bot, charId, now)
+    if record and record.pulling == threat.mobId then
         return false
     end
 

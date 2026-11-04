@@ -58,6 +58,10 @@ public:
     // can't be moved to another zone from inside its own Tick().
     auto TakePendingZoneLine() -> uint32;
 
+    // The zone line the bot is travelling to (0 = none). Walking into any other
+    // line's area doesn't cross it.
+    void SetIntendedZoneLine(uint32 zoneLineId);
+
     // True about once a second (and then not again until the next interval) -
     // paces botutils::TickBotSenses like a real client's position updates.
     auto SenseDue(timer::time_point now) -> bool;
@@ -92,6 +96,7 @@ private:
     uint32 currentZoneLineArea_{ 0 };
     bool   zoneLineAreaKnown_{ false };
     uint32 pendingZoneLine_{ 0 };
+    uint32 intendedZoneLine_{ 0 };
 
     timer::time_point nextSense_{};
 };

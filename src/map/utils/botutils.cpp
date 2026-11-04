@@ -860,6 +860,25 @@ void WalkBotTo(uint32 charId, float x, float y, float z)
     controller->SetWanderTarget(dest);
 }
 
+void SetBotTravelLine(uint32 charId, uint32 zoneLineId)
+{
+    if (g_PMapEngine == nullptr)
+    {
+        return;
+    }
+
+    auto* session = g_PMapEngine->networking().sessions().getSessionByCharId(charId);
+    if (session == nullptr || !session->isBotSession || !session->PChar)
+    {
+        return;
+    }
+
+    if (auto* controller = dynamic_cast<CWorldBotController*>(session->PChar->PAI->GetController()))
+    {
+        controller->SetIntendedZoneLine(zoneLineId);
+    }
+}
+
 void SaveBotPosition(uint32 charId)
 {
     if (g_PMapEngine == nullptr)

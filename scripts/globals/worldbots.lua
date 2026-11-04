@@ -107,7 +107,7 @@ local POSITION_SAVE_INTERVAL_SEC = 30
 local INVENTORY_CHECK_SEC        = 5 * 60 -- re-check gear/scrolls this often (and on spawn)
 
 -- Combat
-local HUNT_RADIUS                = 60     -- look for prey this far from the bot
+local HUNT_RADIUS                = 90     -- look for prey this far from the bot
 local ENGAGE_RANGE               = 25     -- engage from here (the engine allows < 30); closer = walk first
 local TARGET_CHECK_SEC           = 2      -- how often an idle hunter looks for prey
 local ATTACKER_CHECK_SEC         = 1      -- how often to check for something attacking it
@@ -195,7 +195,7 @@ local BOT_GIL_CAP_OLD            = 999999999 -- what older builds kept bots topp
 local BOT_START_GIL_VAR          = '[WB]StartGil' -- char var: 1 once the starting purse is settled
 local STUCK_WARP_AFTER           = 3         -- failed zone-line walks in a row before warping home
 local BRING_PAUSE_SEC            = 30      -- after !bring / a GM teleport, wait this long before picking a goal
-local CAMP_LEASH_YALMS           = 45      -- while levelling, only pull prey this close to the camp
+local CAMP_LEASH_YALMS           = 70      -- while levelling, only pull prey this close to the camp
 
 -- How a bot's priorities shift with level. A fresh character does nothing but
 -- level, close to home and away from anything aggressive that outclasses it;
@@ -1337,15 +1337,19 @@ local function combatStep(bot, charId, state, now, moving)
     end
 
     -- A party leader only pulls once everyone's here and rested.
-    if not xi.worldbots.party.readyToPull(bot, charId, now) then
-        return true
-    end
-
     if now >= (state.nextTargetCheckAt or 0) then
         state.nextTargetCheckAt = now + TARGET_CHECK_SEC
 
         -- Judged at the party's EXP level (its highest member), best EXP/hour first.
-        local target = FindBotTarget(charId, HUNT_RADIUS, xi.worldbots.party.huntSize(bot), xi.worldbots.party.huntLevel(bot, charId, now))
+        local huntSize  = xi.worldbots.party.huntSize(bot)
+        local huntLevel = xi.worldbots.party.huntLevel(bot, charId, now)
+        local target    = FindBotTarget(charId, HUNT_RADIUS, huntSize, huntLevel)
+
+        -- A party with nothing in its band around: rather than stand about
+        -- waiting to be aggroed, take what a solo bot of its level would.
+        if target == nil and huntSize > 1 then
+            target = FindBotTarget(charId, HUNT_RADIUS, 1, huntLevel)
+        end
 
         -- Levelling at a camp: stay there. Prey further out is left alone (the
         -- bot drifts back to camp instead), so it doesn't chase mob after mob
@@ -1359,6 +1363,20 @@ local function combatStep(bot, charId, state, now, moving)
         if target then
             state.noPreySince = nil
             state.campMoves   = 0
+
+            -- A party leader only pulls once everyone's here and rested - but
+            -- it still looks, so an empty camp gets noticed (below) and left.
+            if not xi.worldbots.party.readyToPull(bot, charId, now) then
+                state.nextTargetCheckAt = now -- pull as soon as they're ready
+                return true
+            end
+
+            -- Away from camp: the leader pulls it back to the party.
+            if xi.worldbots.party.startPull(bot, charId, state, target, camp, now) then
+                state.idleUntil = now + TARGET_CHECK_SEC
+                return true
+            end
+
             if target.distance <= ENGAGE_RANGE then
                 -- A beat to "notice" it first, like a player (attackers are
                 -- fought back at once, above). 1-3 ticks = 0.4-1.2s.
@@ -1389,24 +1407,29 @@ local function combatStep(bot, charId, state, now, moving)
             end
         end
 
-        -- No prey at this camp: don't wander about - after a while move to
-        -- another camp nearby, and after a few empty ones rethink the zone.
-        if camp then
+        -- No prey at this camp (or it settled without one - no camp found on
+        -- arrival): don't stand about - after a while move to a camp near
+        -- prey, and after a few empty ones rethink the zone. A party leader
+        -- takes the party with it (party.holdForParty keeps them together).
+        local levelling = state.goal and state.goal.kind == 'level' and state.goal.settled
+        if camp or levelling then
             state.noPreySince = state.noPreySince or now
             if now >= state.noPreySince + CAMP_IDLE_SEC then
                 state.noPreySince = nil
                 state.campMoves   = (state.campMoves or 0) + 1
 
                 local zoneId   = bot:getZoneID()
+                local here     = { x = bot:getXPos(), y = bot:getYPos(), z = bot:getZPos() }
                 local nextCamp = state.campMoves < CAMP_MAX_MOVES and xi.worldbots.memory.safeCamp(bot, zoneId, now, function(avoidPos)
                     return GetBotHuntSpot(zoneId, xi.worldbots.party.huntLevel(bot, charId, now), xi.worldbots.party.huntSize(bot),
-                        { x = bot:getXPos(), y = bot:getYPos(), z = bot:getZPos() }, avoidPos or camp)
+                        here, avoidPos or camp or here)
                 end)
 
                 if nextCamp then
                     xi.worldbots.log.movedCamp(bot, GetBotZoneName(bot:getZoneID()))
                     state.goal.spot    = nextCamp
                     state.goal.settled = false
+                    xi.worldbots.party.setCampSpot(bot, charId, nextCamp, now)
                 else
                     state.campMoves = 0
                     state.goal      = nil -- this zone's run dry: pick again
@@ -2018,6 +2041,14 @@ xi.worldbots.onZoneTick = function(zone, bots)
         -- Player invites, hired-bot level sync and leaving, the /sea entry (worldbots_hire.lua).
         xi.worldbots.hire.tick(bot, charId, state, now)
 
+        -- In a bot party: synced down to the leader's level (worldbots_party.lua).
+        xi.worldbots.party.syncStep(bot, charId, state, now)
+
+        -- Only the zone line it's on its way to gets crossed (walking through
+        -- another line's area - like the entrance it came in by - does nothing).
+        -- (Sent every tick: a zone change gives the bot a fresh controller.)
+        SetBotTravelLine(charId, state.travel and state.travel.lineId or 0)
+
         -- Play sessions: time to stop for the day? (worldbots_session.lua)
         if xi.worldbots.session.tick(bot, charId, state, now, zoneId, hasMogHouse(zoneId)) then
             goto continue -- logged off, or standing out the /logout countdown
@@ -2090,7 +2121,9 @@ xi.worldbots.onZoneTick = function(zone, bots)
             end
         end
 
-        if xi.worldbots.party.assistStep(bot, charId, state, now) then
+        if xi.worldbots.party.pullStep(bot, charId, state, now) then
+            -- the party's puller bringing a mob back to camp (worldbots_party.lua)
+        elseif xi.worldbots.party.assistStep(bot, charId, state, now) then
             -- a party member is under attack: everyone helps, ahead of anything else (worldbots_party.lua)
         elseif state.inCombat or combatStep(bot, charId, state, now, moving) then
             -- fighting, resting or closing in on prey this tick

@@ -297,6 +297,11 @@ auto CWorldBotController::SenseDue(const timer::time_point now) -> bool
     return true;
 }
 
+void CWorldBotController::SetIntendedZoneLine(uint32 zoneLineId)
+{
+    intendedZoneLine_ = zoneLineId;
+}
+
 auto CWorldBotController::TakePendingZoneLine() -> uint32
 {
     return std::exchange(pendingZoneLine_, 0);
@@ -306,7 +311,11 @@ void CWorldBotController::checkZoneLineArea(bool allowCrossing)
 {
     const auto area = botutils::FindBotZoneLineAt(POwner->loc.zone, POwner->loc.p);
 
-    if (allowCrossing && zoneLineAreaKnown_ && area != 0 && area != currentZoneLineArea_ && pendingZoneLine_ == 0)
+    // Only the zone line it's actually travelling to (SetIntendedZoneLine) - a
+    // path that happens to run through another line's area (say, the entrance
+    // it just came in by) mustn't send it back out: that ping-ponged bots
+    // between two zones forever.
+    if (allowCrossing && zoneLineAreaKnown_ && area != 0 && area == intendedZoneLine_ && area != currentZoneLineArea_ && pendingZoneLine_ == 0)
     {
         pendingZoneLine_ = area;
     }

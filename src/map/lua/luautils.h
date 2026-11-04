@@ -315,6 +315,7 @@ auto CreateBotCharacter(uint16 zoneId, float x, float y, float z, uint8 rotation
 auto GetBotAppearance(uint32 charId) -> sol::object;
 auto EditBotCharacter(uint32 charId, uint8 race, uint8 face, const std::string& name) -> bool;
 auto SpawnBotCharacter(uint32 charId) -> CBaseEntity*;
+void SetBotTravelLine(uint32 charId, uint32 zoneLineId);
 void DespawnBotCharacter(uint32 charId);
 bool DeleteBotCharacter(uint32 charId);
 bool IsBotCharacter(uint32 charId);
