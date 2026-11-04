@@ -69,6 +69,44 @@ local function budget(bot)
     return gil - math.max(RESERVE_MIN, math.floor(gil * RESERVE_FRACTION))
 end
 
+-- What a bot may spend on a shopping trip (keeps a reserve). Shared with the
+-- Auction House, which a trip visits first (worldbots_ah.lua).
+shop.budget = budget
+
+-- The cheapest price any vendor is known to sell an item for, learned from
+-- every shop that opens - bots browsing, and players' shop visits too (the
+-- hook below). nil = not seen in a shop yet. Bots price scrolls on the AH
+-- under this, and won't pay more than it for one there.
+local shopPrices = {}
+
+local function noteShopPrice(itemId, price)
+    if itemId and price and price > 0 and (shopPrices[itemId] == nil or price < shopPrices[itemId]) then
+        shopPrices[itemId] = price
+    end
+end
+
+function shop.knownShopPrice(itemId)
+    shop.installHook()
+    return shopPrices[itemId]
+end
+
+-- Learns vendor prices whenever any general shop opens (players included).
+function shop.installHook()
+    if shop.hooked or xi.shop == nil or xi.shop.general == nil then
+        return
+    end
+
+    shop.hooked = true
+    local original = xi.shop.general
+    xi.shop.general = function(player, stock, log)
+        for _, stockItem in ipairs(stock or {}) do
+            noteShopPrice(stockItem[1], stockItem[2])
+        end
+
+        return original(player, stock, log)
+    end
+end
+
 -- Should the bot plan a shopping trip now?
 function shop.wantsTrip(bot, state, now)
     if bot:getGil() < SHOP_MIN_GIL or now < (state.nextShopTripAt or 0) then
@@ -226,6 +264,7 @@ function shop.buyHere(bot, charId, state, now)
     local seen = {}
     for _, item in ipairs(items) do
         table.insert(seen, { itemId = item.itemId, price = item.price })
+        noteShopPrice(item.itemId, item.price)
     end
 
     stock[target.npcId] = seen

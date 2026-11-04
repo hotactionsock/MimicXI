@@ -205,7 +205,8 @@ void ProcessPendingZoneLines(CZone* PZone);
 
 // What a bot hunts, by the engine's own /check (charutils::CheckMobLevel) - the
 // same verdict a player sees - and the size of its group:
-//   solo or a pair:  Easy Prey .. Even Match
+//   solo:            Easy Prey .. Even Match (only Easy Prey from level 13 - it should be partying)
+//   a pair:          Decent Challenge .. Even Match
 //   3-4 members:     Decent Challenge .. Tough
 //   5-6 members:     Even Match .. Very Tough
 auto IsBotPrey(uint8 botLevel, int32 mobLevel, uint8 partySize = 1) -> bool;

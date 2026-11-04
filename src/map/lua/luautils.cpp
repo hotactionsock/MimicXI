@@ -364,6 +364,7 @@ void init(IPP mapIPP, bool isRunningInCI)
     lua.set_function("TossBotJunk", &luautils::TossBotJunk);
     lua.set_function("StowBotKeepers", &luautils::StowBotKeepers);
     lua.set_function("GetBotAuctionCandidates", &luautils::GetBotAuctionCandidates);
+    lua.set_function("FindBotAuctionScrolls", &luautils::FindBotAuctionScrolls);
     lua.set_function("GetBotAuctionMarket", &luautils::GetBotAuctionMarket);
     lua.set_function("GetBotAuctionListings", &luautils::GetBotAuctionListings);
     lua.set_function("ListBotAuctionItem", &luautils::ListBotAuctionItem);
@@ -2780,6 +2781,23 @@ uint8 StowBotKeepers(uint32 charId, uint8 wantFree, sol::object insideMogHouse)
 // ---- World bots: the Auction House (see utils/botauction.h) ----------------
 
 // { { itemId, location, slot, quantity, stack, gear, duplicate, vendorPrice, name }, ... }
+sol::table FindBotAuctionScrolls(uint32 charId, uint32 maxPrice)
+{
+    TracyZoneScoped;
+
+    auto table = lua.create_table();
+    for (const auto& s : botutils::FindBotAuctionScrolls(charId, maxPrice))
+    {
+        auto row      = lua.create_table();
+        row["itemId"] = s.itemId;
+        row["price"]  = s.price;
+        row["name"]   = s.name;
+        table.add(row);
+    }
+
+    return table;
+}
+
 sol::table GetBotAuctionCandidates(uint32 charId)
 {
     TracyZoneScoped;
@@ -2795,6 +2813,7 @@ sol::table GetBotAuctionCandidates(uint32 charId)
         row["stack"]       = c.stack;
         row["gear"]        = c.gear;
         row["duplicate"]   = c.duplicate;
+        row["scroll"]      = c.scroll;
         row["vendorPrice"] = c.vendorPrice;
         row["name"]        = c.name;
         table.add(row);

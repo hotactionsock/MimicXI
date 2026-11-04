@@ -344,6 +344,7 @@ auto StackBotItems(uint32 charId) -> uint8;
 auto TossBotJunk(uint32 charId, uint32 maxValue, uint8 wantFree) -> uint8;
 uint8 StowBotKeepers(uint32 charId, uint8 wantFree, sol::object insideMogHouse);
 sol::table GetBotAuctionCandidates(uint32 charId);
+sol::table FindBotAuctionScrolls(uint32 charId, uint32 maxPrice);
 sol::table GetBotAuctionMarket(uint32 charId, uint16 itemId, bool stack);
 sol::table GetBotAuctionListings(uint32 charId);
 bool       ListBotAuctionItem(uint32 charId, uint8 location, uint8 slot, uint32 price, bool stack);

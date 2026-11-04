@@ -204,9 +204,21 @@ struct BotAuctionCandidate
     bool        stack;       // a full stack (listed as a stack), else a single
     bool        gear;
     bool        duplicate;   // a spare copy of gear for its own job
+    bool        scroll;      // a spell scroll (it won't use - those it might are kept)
     uint32      vendorPrice; // what a vendor would pay for it all (0 = can't vendor)
     std::string name;
 };
+
+struct BotAuctionScroll
+{
+    uint16      itemId;
+    uint32      price; // cheapest listing by someone else
+    std::string name;
+};
+
+// Spell scrolls on the AH that the bot can learn right now (IsUsefulBotScroll),
+// cheapest listing at or under maxPrice - not its own. Cheapest first.
+auto FindBotAuctionScrolls(uint32 charId, uint32 maxPrice) -> std::vector<BotAuctionScroll>;
 
 // What the bot could list on the AH, from its inventory and the storage it
 // carries everywhere (Mog Case, Satchel, Sack, spare wardrobes). Never

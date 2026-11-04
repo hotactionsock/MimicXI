@@ -51,6 +51,11 @@
 #include "ability.h"
 #include "items/item_weapon.h"
 #include "party.h"
+#include "navmesh/navmesh.h"
+
+#include <algorithm>
+#include <cmath>
+#include <vector>
 
 #include <unordered_map>
 #include "recast_container.h"
@@ -104,6 +109,53 @@ auto isAttacking(CMobEntity* PMob, CCharEntity* PChar) -> bool
     return PMob->PAI->IsEngaged() && PMob->GetBattleTarget() == PChar;
 }
 
+// charId -> mobId -> until when it's left alone (see MarkBotTargetUnreachable).
+std::unordered_map<uint32, std::unordered_map<uint32, timer::time_point>> g_unreachable;
+
+auto unreachable(uint32 charId, uint32 mobId) -> bool
+{
+    const auto bot = g_unreachable.find(charId);
+    if (bot == g_unreachable.end())
+    {
+        return false;
+    }
+
+    const auto mob = bot->second.find(mobId);
+    if (mob == bot->second.end())
+    {
+        return false;
+    }
+
+    if (timer::now() >= mob->second)
+    {
+        bot->second.erase(mob);
+        return false;
+    }
+
+    return true;
+}
+
+// Can the bot walk to pos? A navmesh path that arrives, and not up or down a
+// cliff (a mob far below the ledge the bot stands on). No navmesh = assume so.
+constexpr float kMaxTargetHeightDiff = 8.0f;
+
+auto reachable(CCharEntity* PChar, const position_t& pos) -> bool
+{
+    if (std::abs(pos.y - PChar->loc.p.y) > kMaxTargetHeightDiff)
+    {
+        return false;
+    }
+
+    auto* navMesh = PChar->loc.zone->navMesh();
+    if (navMesh == nullptr)
+    {
+        return true;
+    }
+
+    const auto path = navMesh->findPath(PChar->loc.p, pos);
+    return path.has_value() && !path->isPartial;
+}
+
 auto findAttacker(CCharEntity* PChar) -> std::optional<BotTarget>
 {
     std::optional<BotTarget> best;
@@ -111,7 +163,7 @@ auto findAttacker(CCharEntity* PChar) -> std::optional<BotTarget>
     // clang-format off
     PChar->loc.zone->GetZoneEntities()->ForEachMob([&](CMobEntity* PMob)
     {
-        if (!isFightable(PMob) || !isAttacking(PMob, PChar))
+        if (!isFightable(PMob) || !isAttacking(PMob, PChar) || unreachable(PChar->id, PMob->id))
         {
             return;
         }
@@ -128,6 +180,16 @@ auto findAttacker(CCharEntity* PChar) -> std::optional<BotTarget>
 }
 
 } // namespace
+
+void MarkBotTargetUnreachable(uint32 charId, uint32 mobId, uint32 seconds)
+{
+    g_unreachable[charId][mobId] = timer::now() + std::chrono::seconds(seconds);
+}
+
+auto IsBotTargetUnreachable(uint32 charId, uint32 mobId) -> bool
+{
+    return unreachable(charId, mobId);
+}
 
 auto FindBotAttacker(uint32 charId) -> std::optional<BotTarget>
 {
@@ -209,14 +271,20 @@ auto FindBotTarget(uint32 charId, float radius, uint8 partySize, uint8 huntLevel
         return attacker;
     }
 
-    const uint8              level     = huntLevel > 0 ? huntLevel : PChar->GetMLevel();
-    std::optional<BotTarget> best;
-    float                    bestScore = 0.0f;
+    const uint8 level = huntLevel > 0 ? huntLevel : PChar->GetMLevel();
+
+    struct Candidate
+    {
+        BotTarget target;
+        float     score;
+    };
+    std::vector<Candidate> candidates;
 
     // clang-format off
     PChar->loc.zone->GetZoneEntities()->ForEachMob([&](CMobEntity* PMob)
     {
-        if (!isFightable(PMob) || PMob->m_Type != xi::MobType::Normal || !suitsLevel(PMob, level, partySize))
+        if (!isFightable(PMob) || PMob->m_Type != xi::MobType::Normal || !suitsLevel(PMob, level, partySize) ||
+            unreachable(PChar->id, PMob->id))
         {
             return;
         }
@@ -235,15 +303,29 @@ auto FindBotTarget(uint32 charId, float radius, uint8 partySize, uint8 huntLevel
 
         const auto  con   = charutils::CheckMobLevel(level, PMob->GetMLevel() + PMob->getMod(xi::Mod::EXP_LVL_MOD));
         const float score = expPerHourWeight(con, partySize) / (1.0f + d / kTargetTravelYalms);
-        if (!best || score > bestScore)
-        {
-            best      = BotTarget{ PMob->id, PMob->loc.p, d, false };
-            bestScore = score;
-        }
+        candidates.push_back(Candidate{ BotTarget{ PMob->id, PMob->loc.p, d, false }, score });
     });
     // clang-format on
 
-    return best;
+    std::sort(candidates.begin(), candidates.end(),
+              [](const Candidate& a, const Candidate& b)
+              {
+                  return a.score > b.score;
+              });
+
+    // The best few it can actually walk to (a path check each - only a few).
+    constexpr std::size_t kReachChecks = 4;
+    for (std::size_t i = 0; i < candidates.size() && i < kReachChecks; ++i)
+    {
+        if (reachable(PChar, candidates[i].target.pos))
+        {
+            return candidates[i].target;
+        }
+
+        MarkBotTargetUnreachable(PChar->id, candidates[i].target.mobId, 60);
+    }
+
+    return std::nullopt;
 }
 
 auto FindBotPartyThreat(uint32 charId, float radius) -> std::optional<BotTarget>

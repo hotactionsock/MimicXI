@@ -67,6 +67,11 @@ private:
 
     position_t chaseAim_{}; // where the current chase path was aimed (re-path when the target moves off it)
 
+    // Stalled chases: no closer to the target in a while = it can't get there.
+    uint32            chaseTargetId_{ 0 };
+    float             chaseBest_{ 0.0f };
+    timer::time_point chaseProgressAt_{};
+
     std::optional<position_t> wanderTarget_;
 
     float combatRange_{ 0.0f };

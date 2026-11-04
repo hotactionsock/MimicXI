@@ -1248,7 +1248,12 @@ auto suitsLevel(const HuntMob& mob, uint8 level, uint8 partySize) -> bool
 }
 
 // The con range a bot (or party of partySize) hunts: see IsBotPrey.
-auto preyBand(uint8 partySize) -> std::pair<EMobDifficulty, EMobDifficulty>
+// From this level a bot on its own only takes Easy Prey: soloing is just
+// something to do while it looks for a party - parties are where the EXP is
+// (a full party on Even Match .. Very Tough) and what opens the world up.
+constexpr uint8 kSoloEasyPreyOnlyFrom = 13;
+
+auto preyBand(uint8 partySize, uint8 level) -> std::pair<EMobDifficulty, EMobDifficulty>
 {
     if (partySize >= 5)
     {
@@ -1260,6 +1265,18 @@ auto preyBand(uint8 partySize) -> std::pair<EMobDifficulty, EMobDifficulty>
         return { EMobDifficulty::DecentChallenge, EMobDifficulty::Tough };
     }
 
+    // Easy Prey is only for a bot fighting alone - a pair or bigger group
+    // spends its time on mobs worth splitting the EXP over.
+    if (partySize >= 2)
+    {
+        return { EMobDifficulty::DecentChallenge, EMobDifficulty::EvenMatch };
+    }
+
+    if (level >= kSoloEasyPreyOnlyFrom)
+    {
+        return { EMobDifficulty::EasyPrey, EMobDifficulty::EasyPrey };
+    }
+
     return { EMobDifficulty::EasyPrey, EMobDifficulty::EvenMatch };
 }
 
@@ -1267,7 +1284,7 @@ auto preyBand(uint8 partySize) -> std::pair<EMobDifficulty, EMobDifficulty>
 // an aggressive mob tougher than its prey band even at its lowest level.
 auto threatens(const HuntMob& mob, uint8 level, uint8 partySize) -> bool
 {
-    return mob.aggressive && charutils::CheckMobLevel(level, mob.minLevel) > preyBand(partySize).second;
+    return mob.aggressive && charutils::CheckMobLevel(level, mob.minLevel) > preyBand(partySize, level).second;
 }
 
 // ---- home cities ----
@@ -1330,7 +1347,7 @@ auto BotPreyValue(uint8 botLevel, int32 mobLevel) -> float
 
 auto IsBotPrey(uint8 botLevel, int32 mobLevel, uint8 partySize) -> bool
 {
-    const auto [lowest, highest] = preyBand(partySize);
+    const auto [lowest, highest] = preyBand(partySize, botLevel);
     const auto con               = charutils::CheckMobLevel(botLevel, mobLevel);
     return con >= lowest && con <= highest;
 }

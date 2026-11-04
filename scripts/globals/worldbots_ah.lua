@@ -65,6 +65,9 @@ local DAY_SEC            = 24 * 60 * 60
 
 -- Pricing
 local MIN_SINGLE_PRICE   = 100          -- never list a single below this...
+local SCROLL_UNDER_SHOP_MIN = 0.80      -- scrolls: list at 80-92% of the cheapest vendor's price...
+local SCROLL_UNDER_SHOP_MAX = 0.92
+local SCROLL_FLOOR_OVER_VENDOR = 1.05   -- ...but not below what a vendor would pay (plus a little)
 local MIN_STACK_PRICE    = 300          -- ...or a stack below this
 local HISTORY_TRUSTED    = 3            -- sales needed to trust the median alone
 local FLOOR_OF_REFERENCE = 0.7
@@ -165,6 +168,32 @@ local function askingPrice(market, reference, stack)
     end
 
     return math.min(target, ceiling)
+end
+
+-- A scroll's asking price: under what vendors sell it for, so players and bots
+-- buy it here first - undercutting the cheapest listing too - but never below
+-- what a vendor would pay for it (selling it there would beat that). Falls
+-- back to the normal rules when no vendor is known to sell it. nil = wait.
+local function scrollPrice(market, c, reference)
+    local shopPrice = xi.worldbots.shop.knownShopPrice(c.itemId)
+    if shopPrice == nil then
+        return askingPrice(market, reference, c.stack)
+    end
+
+    local vendorPays = c.stack and market.vendorPrice or math.floor(c.vendorPrice / math.max(1, c.quantity))
+    local floor      = math.max(1, math.ceil(vendorPays * SCROLL_FLOOR_OVER_VENDOR))
+    local target     = math.floor(shopPrice * math.randomFloat(SCROLL_UNDER_SHOP_MIN, SCROLL_UNDER_SHOP_MAX))
+
+    if market.lowest > 0 and not market.lowestIsMine then
+        local undercut = math.max(1, math.floor(market.lowest * math.randomFloat(UNDERCUT_MIN, UNDERCUT_MAX)))
+        target = math.min(target, market.lowest - undercut)
+    end
+
+    if target < floor then
+        return nil
+    end
+
+    return target
 end
 
 -- A cheap, plentiful thing nobody's buying: an easy drop from ordinary mobs,
@@ -309,7 +338,7 @@ local function list(bot, charId, now, freeSlots)
                 market.listings < (c.stack and SUPPLY_CAP_STACK or SUPPLY_CAP_SINGLE) and
                 market.botListings < BOT_SHARE_CAP
             then
-                local price = askingPrice(market, reference, c.stack)
+                local price = c.scroll and scrollPrice(market, c, reference) or (not c.scroll and askingPrice(market, reference, c.stack))
                 if price then
                     local demand = (1 + market.sales7d) / (1 + market.listings)
                     table.insert(scored, { c = c, price = price, score = price * demand * 0.5 ^ failCount })
@@ -339,26 +368,95 @@ local function list(bot, charId, now, freeSlots)
 end
 
 -- 4. Maybe one gear upgrade for the job it's levelling, at a fair price.
-local function buy(bot, charId)
-    local purse  = GetBotAuctionPurse(charId)
-    local budget = math.floor(purse * BUY_PURSE_SHARE)
-    if budget <= 0 then
-        return nil
+-- Spell scrolls it can learn now, from the AH first: never paying more than a
+-- vendor would charge (or the going rate +15% when no vendor sells it). Learned
+-- straight away. Returns how many it bought.
+function ah.buyScrolls(bot, charId, state)
+    if not enabled() then
+        return 0
     end
 
-    for _, upgrade in ipairs(FindBotAuctionUpgrades(charId, budget)) do
-        local market    = GetBotAuctionMarket(charId, upgrade.itemId, false)
-        local reference = referencePrice(market, GetBotAuctionStartPrice(upgrade.itemId), false)
-        local limit     = math.min(budget, math.floor(reference * BUY_OVER_REFERENCE))
+    local bought = 0
+    for _, s in ipairs(FindBotAuctionScrolls(charId, math.max(0, xi.worldbots.shop.budget(bot)))) do
+        local money = xi.worldbots.shop.budget(bot)
+        if money <= 0 then
+            break
+        end
 
-        local paid = BuyBotAuctionItem(charId, upgrade.itemId, false, limit)
-        if paid > 0 then
-            AddBotAuctionPurse(charId, -paid, ah.purseCap(bot))
-            return upgrade.name
+        local shopPrice = xi.worldbots.shop.knownShopPrice(s.itemId)
+        local limit
+        if shopPrice then
+            limit = shopPrice
+        else
+            local market = GetBotAuctionMarket(charId, s.itemId, false)
+            limit = math.floor(referencePrice(market, GetBotAuctionStartPrice(s.itemId), false) * BUY_OVER_REFERENCE)
+        end
+
+        limit = math.min(limit, money)
+        if s.price <= limit and IsUsefulBotScroll(charId, s.itemId) and BuyBotAuctionItem(charId, s.itemId, false, limit) > 0 then
+            bought = bought + 1
         end
     end
 
-    return nil
+    if bought > 0 then
+        ManageBotInventory(charId) -- learn them
+        if state then
+            xi.worldbots.magic.refresh(bot, charId, state, GetSystemTime(), true)
+        end
+    end
+
+    return bought
+end
+
+-- Gear upgrades from the AH, paid from the bot's own gil (the same budget as a
+-- vendor trip - worldbots_shop.lua - keeping a reserve). Biggest gain first,
+-- never above the going rate (+15%), and each one is put on straight away so
+-- the next pick - here or at a vendor after - is judged against it. Returns
+-- how many it bought and the last one's name.
+local MAX_UPGRADES_PER_VISIT = 4
+
+function ah.buyUpgrades(bot, charId, state)
+    if not enabled() then
+        return 0, nil
+    end
+
+    local bought, lastName = 0, nil
+    while bought < MAX_UPGRADES_PER_VISIT do
+        local money = xi.worldbots.shop.budget(bot)
+        if money <= 0 then
+            break
+        end
+
+        local got = false
+        for _, upgrade in ipairs(FindBotAuctionUpgrades(charId, money)) do
+            local market    = GetBotAuctionMarket(charId, upgrade.itemId, false)
+            local reference = referencePrice(market, GetBotAuctionStartPrice(upgrade.itemId), false)
+            local limit     = math.min(money, math.floor(reference * BUY_OVER_REFERENCE))
+
+            local paid = BuyBotAuctionItem(charId, upgrade.itemId, false, limit)
+            if paid > 0 then
+                bought, lastName, got = bought + 1, upgrade.name, true
+                ManageBotInventory(charId) -- wear it now
+                if state then
+                    xi.worldbots.gear.plan(bot, charId, state)
+                end
+
+                break
+            end
+        end
+
+        if not got then
+            break
+        end
+    end
+
+    return bought, lastName
+end
+
+local function buy(bot, charId, state)
+    ah.buyScrolls(bot, charId, state)
+    local _, name = ah.buyUpgrades(bot, charId, state)
+    return name
 end
 
 -- At the Auction Counter.
@@ -370,7 +468,7 @@ function ah.visit(bot, charId, state, now)
     local deliveries = collect(bot, charId, now)
     local active     = review(charId, now)
     local listed     = list(bot, charId, now, MAX_LISTINGS - active)
-    local bought     = buy(bot, charId)
+    local bought     = buy(bot, charId, state)
 
     -- Bought gear gets worn at the next inventory check.
     if bought then
@@ -418,8 +516,11 @@ function ah.explain(bot, charId, now)
             elseif market.botListings >= BOT_SHARE_CAP then
                 why = string.format('skip: other bots list %d', market.botListings)
             else
-                local price = askingPrice(market, reference, c.stack)
-                if price then
+                local price = c.scroll and scrollPrice(market, c, reference) or (not c.scroll and askingPrice(market, reference, c.stack))
+                local shopPrice = c.scroll and xi.worldbots.shop.knownShopPrice(c.itemId) or nil
+                if price and shopPrice then
+                    why = string.format('LIST at %d gil (scroll: vendors sell it for %d, fee %d)', price, shopPrice, auctionFee(price, c.stack))
+                elseif price then
                     why = string.format('LIST at %d gil (ref %d %s, band %d-%d, fee %d)', price, reference, start.source or '?', floor, ceiling,
                         auctionFee(price, c.stack))
                 else

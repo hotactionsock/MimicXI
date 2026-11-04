@@ -59,6 +59,11 @@ auto FindBotTarget(uint32 charId, float radius, uint8 partySize = 1, uint8 huntL
 // check while travelling, so bots fight back instead of being chased across zones.
 auto FindBotAttacker(uint32 charId) -> std::optional<BotTarget>;
 
+// Mobs a bot couldn't get to (a chase that stalled - down a cliff, across water)
+// are left alone for a while: never picked as a target or fought back.
+void MarkBotTargetUnreachable(uint32 charId, uint32 mobId, uint32 seconds);
+auto IsBotTargetUnreachable(uint32 charId, uint32 mobId) -> bool;
+
 // For a bot in a party: the mob the party should be fighting because it's
 // attacking one of them (any member in the bot's zone, the bot included),
 // within `radius` of the bot - or nullopt. Focus fire: a mob the leader is

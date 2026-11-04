@@ -561,6 +561,25 @@ end
 -- and looks further afield - safety in numbers.
 -- Returns { [zoneId] = { quality, utility, hops, safe } }, plus the list
 -- sorted best utility first.
+-- The six starter zones outside the nation cities. From this level (the
+-- group's hunt level) they're no longer considered for levelling - there's
+-- better EXP out past them - though a bot can still pass through.
+local STARTER_ZONE_LEVEL_CAP = 12
+local starterZones = nil
+
+local function isStarterZone(zoneId)
+    if starterZones == nil then
+        starterZones = {}
+        for _, name in ipairs({ 'WEST_RONFAURE', 'EAST_RONFAURE', 'NORTH_GUSTABERG', 'SOUTH_GUSTABERG', 'WEST_SARUTABARUTA', 'EAST_SARUTABARUTA' }) do
+            if xi.zone[name] then
+                starterZones[xi.zone[name]] = true
+            end
+        end
+    end
+
+    return starterZones[zoneId] == true
+end
+
 local function levelingOptions(bot, zoneId, maxHops)
     local now   = GetSystemTime()
     local level = xi.worldbots.party.huntLevel(bot, bot:getID(), now)
@@ -591,7 +610,10 @@ local function levelingOptions(bot, zoneId, maxHops)
             mem.avoid(bot, mem.ZONE, z.zoneId, now) or
             (z.zoneId ~= zoneId and mem.avoid(bot, mem.ROUTE, z.zoneId, now))
 
-        if z.suitable >= GOAL_MIN_SUITABLE and not avoided then
+        -- Outgrown: starter zones are off the list from STARTER_ZONE_LEVEL_CAP.
+        local outgrown = level >= STARTER_ZONE_LEVEL_CAP and isStarterZone(z.zoneId)
+
+        if z.suitable >= GOAL_MIN_SUITABLE and not avoided and not outgrown then
             local safety  = z.suitable / (z.suitable + dangerWeight * (z.dangerous or 0))
             local quality = math.min(z.value or z.suitable, ZONE_QUALITY_CAP) * safety * safety
             local bots    = crowd[z.zoneId] or 0
@@ -999,6 +1021,21 @@ local function relocateStep(bot, charId, state, now, currentPos, moving)
             return
         end
 
+        -- Shopping trip, first stop: the Auction Counter. Then the vendors.
+        if walk.purpose == 'shopah' then
+            local scrolls = xi.worldbots.ah.buyScrolls(bot, charId, state)
+            local bought  = xi.worldbots.ah.buyUpgrades(bot, charId, state)
+            diag(charId, 'AH: bought %d scroll(s) and %d upgrade(s) before the vendors', scrolls, bought)
+
+            state.shopAHDone = nil
+            if not xi.worldbots.shop.begin(bot, charId, state, now, bot:getZoneID()) then
+                xi.worldbots.shop.finish(bot, charId, state, now)
+                resumeAfterErrand(charId, state)
+            end
+
+            return
+        end
+
         if walk.purpose == 'shop' then
             xi.worldbots.shop.buyHere(bot, charId, state, now)
             if not xi.worldbots.shop.next(bot, charId, state, now) then
@@ -1287,7 +1324,7 @@ local function combatStep(bot, charId, state, now, moving)
     end
 
     if
-        bot:getHPP() < REST_BELOW_HPP or
+        bot:getHPP() < (xi.worldbots.party.restBelowHpp(bot, charId, now) or REST_BELOW_HPP) or
         xi.worldbots.magic.wantsRest(bot, state)
     then
         if not moving then
@@ -1717,6 +1754,30 @@ local function plan(bot, charId, state, now, zoneId)
     end
 
     if goal.kind == 'shop' then
+        -- Auction House first: upgrades bought from other players and bots
+        -- keep the gil in the game's economy; vendors only fill what's left
+        -- (and sell scrolls and consumables).
+        if hasAuctionCounter(zoneId) and not state.shopAHDone then
+            local here     = { x = bot:getXPos(), y = bot:getYPos(), z = bot:getZPos() }
+            local counters = {}
+            for _, spot in ipairs(getSocialSpots(zoneId)) do
+                if spot.kind == 'ah' then
+                    table.insert(counters, spot)
+                end
+            end
+
+            local counter = nearestOf(counters, here)
+            if counter then
+                state.shopAHDone   = true
+                local zone         = bot:getZone()
+                state.walk         = newPlan(zone and zone:getRandomNavmeshPoint(counter, 1.5) or counter)
+                state.walk.purpose = 'shopah'
+                return
+            end
+        end
+
+        state.shopAHDone = nil
+
         if not xi.worldbots.shop.begin(bot, charId, state, now, zoneId) then
             diag(charId, 'no shops to visit in zone %d', zoneId)
             xi.worldbots.shop.finish(bot, charId, state, now)

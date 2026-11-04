@@ -41,6 +41,7 @@ local PARTY_MIN_LEVEL      = 5       -- below this, bots solo; from here they ca
 local SEEK_CHANCE          = 0.35    -- on picking a levelling goal, chance to also seek a party...
 local SEEK_CHANCE_READY    = 0.55    -- ...plus this much for a bot whose gear is up to date
 local SEEK_TIMEOUT_SEC     = 15 * 60 -- give up seeking after this
+local SEEK_TIMEOUT_SEC_13  = 30 * 60 -- ...from level 13: long enough to settle all the way down to a duo
 local PARTY_LEVEL_SPREAD   = 4       -- max level gap within a party
 local PARTY_MAX_HOPS       = 4       -- seekers this many zone hops apart can be grouped
 local PARTY_MIN_SIZE       = 2
@@ -50,12 +51,16 @@ local RECRUIT_FOR_SEC      = 30 * 60 -- a short-handed party takes newcomers for
 
 -- The party size a seeker hopes for, by level: { level from, weights for sizes 2..6 }.
 -- Small groups early on, mostly full parties once EXP needs them.
+-- Weights for a party of 2, 3, 4, 5, 6. From level 13 bots go for full
+-- parties: a party of six on Even Match .. Very Tough is the best EXP there is,
+-- and parties are what open the world up (solo they only take Easy Prey).
 local WANT_SIZE =
 {
-    { from = 30, weights = { 5, 10, 20, 25, 40 } },
-    { from = 15, weights = { 10, 20, 25, 20, 25 } },
+    { from = 13, weights = { 0, 5, 10, 15, 70 } },
     { from = 0,  weights = { 30, 30, 20, 10, 10 } },
 }
+local PARTY_FIRST_LEVEL    = 13      -- from here every bot looks for a party whenever it picks a goal
+local SETTLE_EVERY_SEC_13  = 5 * 60  -- ...and holds out longer for a full one before settling for fewer
 local PARTY_SESSION_MIN    = 60 * 60
 local PARTY_SESSION_MAX    = 120 * 60
 local MATCH_INTERVAL_SEC   = 10
@@ -64,12 +69,12 @@ local FOLLOW_NEAR_YALMS    = 6       -- members idle within this of the leader
 local FOLLOW_FAR_YALMS     = 12      -- ...and walk back once further than this
 local ASSIST_RANGE_YALMS   = 30
 local READY_RANGE_YALMS    = 20      -- everyone this close to the leader before a pull
-local READY_HPP            = 70
+local READY_HPP            = 70      -- with a healer: everyone this healthy before a pull
+local READY_HPP_NO_HEALER  = 95      -- without one: back to (near) full first - nobody can cure mid-fight
 local READY_MPP            = 50      -- for members who use MP
 local READY_WAIT_MAX_SEC   = 3 * 60  -- a leader waits this long for stragglers, then pulls anyway
 local REGROUP_YALMS        = 15      -- moving as a unit: everyone this close to the leader before it walks on
 local REGROUP_WAIT_MAX_SEC = 2 * 60  -- ...but a leader waits at most this long for someone stuck
-local MEMBER_REST_HPP      = 50
 local MEMBER_REST_MPP      = 40
 local PARTY_GOAL_HOPS      = 6
 
@@ -84,6 +89,11 @@ local JOB_ROLE =
 
 -- Slots a party tries to fill, in order. Anything else is damage.
 local COMPOSITION = { 'tank', 'healer', 'support', 'damage', 'damage', 'damage' }
+
+-- Who can keep a party alive: jobs with cures (or Waltzes) as main, and the
+-- support jobs that bring Cure.
+local HEALING_MAINS = { WHM = true, RDM = true, SCH = true, PLD = true, DNC = true }
+local HEALING_SUBS  = { WHM = true, RDM = true, SCH = true, DNC = true }
 
 -- Stand-ins when a party lacks a role, best first.
 local TANK_STANDINS   = { 'WAR', 'NIN', 'RUN', 'PLD', 'DRK', 'SAM', 'MNK', 'DRG' }
@@ -106,6 +116,21 @@ end
 
 local function roleOfJob(job)
     return JOB_ROLE[jobName(job) or ''] or 'damage'
+end
+
+local function canHeal(mainJob, subJob)
+    return HEALING_MAINS[jobName(mainJob) or ''] == true or (subJob ~= nil and HEALING_SUBS[jobName(subJob) or ''] == true)
+end
+
+-- Is anyone alive in the party able to cure? engine = GetBotParty(...)
+local function partyHasHealer(engine)
+    for _, m in ipairs(engine or {}) do
+        if not m.dead and canHeal(m.mainJob, m.subJob) then
+            return true
+        end
+    end
+
+    return false
 end
 
 local function hopsBetween(fromZone, toZone)
@@ -278,7 +303,8 @@ end
 -- The size a seeker will settle for now: what it wanted, one fewer for every
 -- SETTLE_EVERY_SEC it has waited, never below a duo.
 local function settleSize(seeker, now)
-    local settled = (seeker.wantSize or 3) - math.floor((now - seeker.since) / SETTLE_EVERY_SEC)
+    local every   = (seeker.level or 0) >= PARTY_FIRST_LEVEL and SETTLE_EVERY_SEC_13 or SETTLE_EVERY_SEC
+    local settled = (seeker.wantSize or 3) - math.floor((now - seeker.since) / every)
     return math.max(PARTY_MIN_SIZE, settled)
 end
 
@@ -321,11 +347,13 @@ function party.maybeSeek(bot, charId, now)
     end
 
     -- Well-geared bots look for a party far more often: they're ready to push on.
+    -- From PARTY_FIRST_LEVEL, always: partying is the point.
     local ready = GetBotGearReadiness(charId).score or 0
-    if math.randomFloat(0, 1) < SEEK_CHANCE + SEEK_CHANCE_READY * ready then
+    if bot:getMainLvl() >= PARTY_FIRST_LEVEL or math.randomFloat(0, 1) < SEEK_CHANCE + SEEK_CHANCE_READY * ready then
         seekers[charId] =
         {
             charId = charId,
+            sub    = bot:getSubJob(),
             level  = bot:getMainLvl(),
             job    = bot:getMainJob(),
             zoneId = bot:getZoneID(),
@@ -373,6 +401,37 @@ local function compose(anchor, candidates, size)
         if not used[c.charId] then
             table.insert(chosen, c)
             used[c.charId] = true
+        end
+    end
+
+    -- At least one source of healing if any candidate brings it: take one in
+    -- (in place of the last damage dealer if the party is full). Without one
+    -- the party rests to full before every pull (READY_HPP_NO_HEALER).
+    local healed = false
+    for _, c in ipairs(chosen) do
+        healed = healed or canHeal(c.job, c.sub)
+    end
+
+    if not healed then
+        for _, c in ipairs(candidates) do
+            if not used[c.charId] and canHeal(c.job, c.sub) then
+                if #chosen >= size then
+                    for i = #chosen, 2, -1 do
+                        if roleOfJob(chosen[i].job) == 'damage' then
+                            used[chosen[i].charId] = nil
+                            table.remove(chosen, i)
+                            break
+                        end
+                    end
+                end
+
+                if #chosen < size then
+                    table.insert(chosen, c)
+                    used[c.charId] = true
+                end
+
+                break
+            end
         end
     end
 
@@ -601,12 +660,13 @@ function party.matchmake(now)
         if
             bot == nil or
             bot:getPartySize() > 1 or
-            now >= s.since + SEEK_TIMEOUT_SEC
+            now >= s.since + (s.level >= PARTY_FIRST_LEVEL and SEEK_TIMEOUT_SEC_13 or SEEK_TIMEOUT_SEC)
         then
             seekers[id] = nil
         else
             s.level  = bot:getMainLvl()
             s.job    = bot:getMainJob()
+            s.sub    = bot:getSubJob()
             s.zoneId = bot:getZoneID()
             table.insert(list, s)
         end
@@ -729,9 +789,16 @@ local function everyoneReady(bot, charId, record)
         return true, {}
     end
 
-    local here    = { x = bot:getXPos(), z = bot:getZPos() }
-    local zoneId  = bot:getZoneID()
-    local waiting = {}
+    local here     = { x = bot:getXPos(), z = bot:getZPos() }
+    local zoneId   = bot:getZoneID()
+    local waiting  = {}
+    local readyHpp = partyHasHealer(engine) and READY_HPP or READY_HPP_NO_HEALER
+
+    -- The leader too: with nobody to cure it, it rests to full before pulling.
+    if bot:getHPP() < readyHpp then
+        table.insert(waiting, charId)
+    end
+
     for _, m in ipairs(engine) do
         if m.charId ~= charId then
             local close = not m.dead and nearLeader(m, here, zoneId, READY_RANGE_YALMS)
@@ -741,7 +808,7 @@ local function everyoneReady(bot, charId, record)
 
             if not isExcused(record, m.charId) then
                 local role  = record.roles[m.charId]
-                local ready = close and m.hpp >= READY_HPP and
+                local ready = close and m.hpp >= readyHpp and
                               not ((role == 'healer' or role == 'support') and m.mpp < READY_MPP)
                 if not ready then
                     table.insert(waiting, m.charId)
@@ -969,7 +1036,7 @@ local function memberStep(bot, charId, state, now, moving, record)
         if
             not state.healing and
             not moving and
-            (bot:getHPP() < MEMBER_REST_HPP or (bot:getMaxMP() > 0 and bot:getMPP() < MEMBER_REST_MPP))
+            (bot:getHPP() < party.restBelowHpp(bot, charId, now) or (bot:getMaxMP() > 0 and bot:getMPP() < MEMBER_REST_MPP))
         then
             SetBotHealing(charId, true)
             state.healing = true
@@ -1142,6 +1209,22 @@ function party.assistStep(bot, charId, state, now)
 
     state.assistUntil = now + ASSIST_CHECK_SEC + 1
     return true
+end
+
+-- Between fights, rest below this HP%: in a party, low enough that it's ready
+-- for the next pull (READY_HPP, or near full with no healer in the party).
+-- nil = not in a party (use the solo rule).
+function party.restBelowHpp(bot, charId, now)
+    if bot:getPartySize() <= 1 then
+        return nil
+    end
+
+    local engine = GetBotParty(charId)
+    if engine == nil then
+        return nil
+    end
+
+    return partyHasHealer(engine) and READY_HPP or READY_HPP_NO_HEALER
 end
 
 -- Per-tick entry point from xi.worldbots.onZoneTick (after combat handling).

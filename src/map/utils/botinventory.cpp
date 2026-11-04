@@ -1396,6 +1396,43 @@ auto StowBotKeepers(uint32 charId, uint8 wantFree, bool insideMogHouse) -> uint8
     return stowed;
 }
 
+// A scroll is kept for any job the bot has levelled this far (as well as its
+// main, support and career jobs) - see GetBotAuctionCandidates.
+constexpr uint8 kScrollKeepJobLevel = 10;
+
+auto FindBotAuctionScrolls(uint32 charId, uint32 maxPrice) -> std::vector<BotAuctionScroll>
+{
+    std::vector<BotAuctionScroll> result;
+    if (liveBot(charId) == nullptr || maxPrice == 0)
+    {
+        return result;
+    }
+
+    // Cheapest single listing of every item someone else has up; keep the
+    // scrolls it can learn now.
+    const auto rset = db::preparedStmt("SELECT itemid, MIN(price) AS price FROM auction_house "
+                                       "WHERE sale = 0 AND stack = 0 AND seller != ? GROUP BY itemid HAVING MIN(price) <= ?",
+                                       charId, maxPrice);
+    FOR_DB_MULTIPLE_RESULTS(rset)
+    {
+        const auto itemId = rset->get<uint16>("itemid");
+        if (scrollSpell(itemId) != 0 && IsUsefulBotScroll(charId, itemId))
+        {
+            const auto* PItem = xi::items::lookup(itemId);
+            result.push_back(BotAuctionScroll{ .itemId = itemId, .price = rset->get<uint32>("price"),
+                                               .name = PItem ? HumanName(PItem->getName()) : std::to_string(itemId) });
+        }
+    }
+
+    std::sort(result.begin(), result.end(),
+              [](const BotAuctionScroll& a, const BotAuctionScroll& b)
+              {
+                  return a.price < b.price;
+              });
+
+    return result;
+}
+
 auto GetBotAuctionCandidates(uint32 charId) -> std::vector<BotAuctionCandidate>
 {
     std::vector<BotAuctionCandidate> result;
@@ -1414,6 +1451,16 @@ auto GetBotAuctionCandidates(uint32 charId) -> std::vector<BotAuctionCandidate>
 
     const auto equipped = equippedItems(PChar);
     const auto job      = static_cast<uint8>(PChar->GetMJob());
+
+    // The job it's working towards for life (world_bots.career_job).
+    uint8 careerJob = 0;
+    {
+        const auto rset = db::preparedStmt("SELECT career_job FROM world_bots WHERE charid = ?", charId);
+        FOR_DB_SINGLE_RESULT(rset)
+        {
+            careerJob = rset->get<uint8>("career_job");
+        }
+    }
 
     // How many of each item it owns (equipped included): gear for its job is
     // kept for levelling, one of each - only a duplicate is for sale.
@@ -1472,6 +1519,7 @@ auto GetBotAuctionCandidates(uint32 charId) -> std::vector<BotAuctionCandidate>
             }
 
             bool duplicate = false;
+            bool isScroll  = false;
             auto* PEquip   = dynamic_cast<CItemEquipment*>(PItem);
             if (PEquip != nullptr)
             {
@@ -1500,17 +1548,29 @@ auto GetBotAuctionCandidates(uint32 charId) -> std::vector<BotAuctionCandidate>
             }
             else if (const auto spellId = scrollSpell(PItem->getID()); spellId != 0)
             {
-                // A scroll: kept while any of its jobs could still learn it.
-                bool learnable = false;
-                for (uint8 j = 1; j < MAX_JOBTYPE && !charutils::hasSpell(PChar, spellId); ++j)
+                // A scroll: kept only for a job it actually plays - main, support,
+                // career, or one it has levelled to 10+ - and only while it
+                // doesn't know the spell. The rest goes to the AH (every job
+                // could learn nearly every scroll some day; keeping them all
+                // meant none was ever sold).
+                bool keep = false;
+                if (!charutils::hasSpell(PChar, spellId))
                 {
-                    learnable = learnable || spell::CanUseSpellWith(static_cast<SpellID>(spellId), static_cast<xi::Job>(j), 99);
+                    for (uint8 j = 1; j < MAX_JOBTYPE && !keep; ++j)
+                    {
+                        const auto jobId = static_cast<xi::Job>(j);
+                        const bool plays = jobId == PChar->GetMJob() || jobId == PChar->GetSJob() || j == careerJob ||
+                                           PChar->jobs.job[j] >= kScrollKeepJobLevel;
+                        keep = plays && spell::CanUseSpellWith(static_cast<SpellID>(spellId), jobId, 99);
+                    }
                 }
 
-                if (learnable)
+                if (keep)
                 {
                     continue;
                 }
+
+                isScroll = true;
             }
 
             result.push_back(BotAuctionCandidate{
@@ -1521,6 +1581,7 @@ auto GetBotAuctionCandidates(uint32 charId) -> std::vector<BotAuctionCandidate>
                 .stack       = stack,
                 .gear        = PEquip != nullptr,
                 .duplicate   = duplicate,
+                .scroll      = isScroll,
                 .vendorPrice = isSellable(PItem) ? PItem->getBasePrice() * PItem->getQuantity() : 0,
                 .name        = HumanName(PItem->getName()),
             });

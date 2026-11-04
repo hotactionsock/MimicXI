@@ -27,6 +27,7 @@
 #include "common/utils.h"
 #include "entities/char_entity.h"
 #include "utils/botutils.h"
+#include "utils/botcombat.h"
 #include "map_constants.h"
 
 #include <algorithm>
@@ -124,6 +125,14 @@ auto CWorldBotController::Tick(const timer::time_point tick) -> Task<void>
     co_return;
 }
 
+namespace
+{
+
+constexpr auto   kChaseStallTime = std::chrono::seconds(8); // no closer in this long = can't get there
+constexpr uint32 kUnreachableSec = 180;                     // ...then leave that mob alone this long
+
+} // namespace
+
 void CWorldBotController::tickCombatMovement()
 {
     auto* PChar   = static_cast<CCharEntity*>(POwner);
@@ -140,6 +149,29 @@ void CWorldBotController::tickCombatMovement()
     const float melee = PChar->GetMeleeRange(PTarget);
     const float range = combatRange_ > melee ? combatRange_ : melee;
     const float dist  = distance(PChar->loc.p, PTarget->loc.p);
+
+    // Getting no closer - stuck on a ledge above it, or it's somewhere a path
+    // can't reach: give up on it (and leave it alone a while) rather than run
+    // into the cliff forever.
+    if (PTarget->id != chaseTargetId_)
+    {
+        chaseTargetId_   = PTarget->id;
+        chaseBest_       = dist;
+        chaseProgressAt_ = m_Tick;
+    }
+    else if (dist <= range - 0.3f || dist < chaseBest_ - 1.0f)
+    {
+        chaseBest_       = std::min(chaseBest_, dist);
+        chaseProgressAt_ = m_Tick;
+    }
+    else if (m_Tick - chaseProgressAt_ > kChaseStallTime)
+    {
+        botutils::MarkBotTargetUnreachable(PChar->id, PTarget->id, kUnreachableSec);
+        chaseTargetId_ = 0;
+        path->Clear();
+        PChar->PAI->Disengage();
+        return;
+    }
 
     if (dist <= range - 0.3f)
     {
