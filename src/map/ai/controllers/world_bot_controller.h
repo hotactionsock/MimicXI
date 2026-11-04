@@ -23,6 +23,7 @@
 #include "common/types/position.h"
 #include "player_controller.h"
 
+#include <deque>
 #include <optional>
 
 class CCharEntity;
@@ -73,6 +74,15 @@ private:
     timer::time_point chaseProgressAt_{};
 
     std::optional<position_t> wanderTarget_;
+
+    // A long walk planned as a whole route (NavMesh::findRoute): the corners
+    // still to go, walked one leg at a time - each a short, complete path.
+    std::deque<position_t> route_;
+    std::optional<position_t> routeDest_;
+    timer::time_point      routePlannedAt_{};
+
+    void clearRoute();
+    auto nextRouteLeg() -> bool;
 
     float combatRange_{ 0.0f };
 

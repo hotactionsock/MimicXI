@@ -53,6 +53,7 @@ public:
     auto snapToValidPosition(position_t& position) const -> void override;
     auto moveAlongSurface(const position_t& start, const position_t& end, position_t& result) const -> bool override;
     auto pathPeak(const position_t& start, const position_t& end, float nearEnd) -> Maybe<float> override;
+    auto findRoute(const position_t& start, const position_t& end) const -> Maybe<std::vector<position_t>> override;
 
     [[nodiscard]] static auto detourStatusString(const uint32 status) -> std::string;
 

@@ -59,4 +59,14 @@ public:
     {
         return std::nullopt;
     }
+
+    // The corners of a complete route from start to end, however far - a much
+    // bigger search than findPath's, which serves far targets in chunks that
+    // each end at whatever is closest in a straight line (the top of a cliff
+    // the route has to go round). nullopt = no complete route. Costly: for
+    // occasional long walks (world bots), not per-tick movement.
+    virtual auto findRoute([[maybe_unused]] const position_t& start, [[maybe_unused]] const position_t& end) const -> Maybe<std::vector<position_t>>
+    {
+        return std::nullopt;
+    }
 };

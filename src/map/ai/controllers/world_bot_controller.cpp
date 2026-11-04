@@ -29,6 +29,8 @@
 #include "utils/botutils.h"
 #include "utils/botcombat.h"
 #include "map_constants.h"
+#include "navmesh/navmesh.h"
+#include "zone.h"
 
 #include <algorithm>
 #include <utility>
@@ -69,6 +71,7 @@ auto CWorldBotController::Tick(const timer::time_point tick) -> Task<void>
     if (PChar->isDead())
     {
         wanderTarget_.reset();
+        clearRoute();
         if (PChar->PAI->PathFind)
         {
             PChar->PAI->PathFind->Clear();
@@ -104,8 +107,13 @@ auto CWorldBotController::Tick(const timer::time_point tick) -> Task<void>
             // keeps a bot indistinguishable from a real player's normal pace.
             if (!POwner->PAI->PathFind->PathTo(*wanderTarget_, PATHFLAG_RUN))
             {
-                // Unreachable from here - drop it rather than retry every tick.
-                wanderTarget_.reset();
+                // Unreachable from here: on a route, try the next corner; else
+                // drop it rather than retry every tick.
+                if (!nextRouteLeg())
+                {
+                    wanderTarget_.reset();
+                    clearRoute();
+                }
             }
         }
 
@@ -116,8 +124,12 @@ auto CWorldBotController::Tick(const timer::time_point tick) -> Task<void>
 
             if (!POwner->PAI->PathFind->IsFollowingPath())
             {
-                // Arrived.
-                wanderTarget_.reset();
+                // Arrived - at the next corner of a route, or at the end.
+                if (!nextRouteLeg())
+                {
+                    wanderTarget_.reset();
+                    clearRoute();
+                }
             }
         }
     }
@@ -144,6 +156,7 @@ void CWorldBotController::tickCombatMovement()
     }
 
     wanderTarget_.reset();
+    clearRoute();
 
     // Casters stand off at their combat range; everyone else closes to melee.
     const float melee = PChar->GetMeleeRange(PTarget);
@@ -197,14 +210,75 @@ void CWorldBotController::tickCombatMovement()
     }
 }
 
+namespace
+{
+
+constexpr float kRouteMinYalms     = 40.0f; // walks at least this long are planned as a whole route
+constexpr float kRouteSameDestYalms = 8.0f; // a new order this close to the route's end keeps the route
+constexpr auto  kRouteReplanEvery  = std::chrono::seconds(3); // at most one route search per bot this often
+
+} // namespace
+
+void CWorldBotController::clearRoute()
+{
+    route_.clear();
+    routeDest_.reset();
+}
+
+// Moves on to the next corner of the route. False when there's none left.
+auto CWorldBotController::nextRouteLeg() -> bool
+{
+    if (route_.empty())
+    {
+        return false;
+    }
+
+    wanderTarget_ = route_.front();
+    route_.pop_front();
+    return true;
+}
+
 void CWorldBotController::SetWanderTarget(const position_t& dest)
 {
+    // Still heading for (nearly) the same place: carry on with the route.
+    if (routeDest_ && wanderTarget_ && distance(*routeDest_, dest) <= kRouteSameDestYalms)
+    {
+        return;
+    }
+
+    clearRoute();
     wanderTarget_ = dest;
+
+    // A long walk: plan the whole route once and walk it corner by corner.
+    // The normal pathing serves far targets in chunks that each end at what's
+    // closest in a straight line - the top of a cliff the way round goes
+    // past - and gives up there. Throttled: a bot re-ordered every tick (a
+    // party member following) doesn't search every tick.
+    auto* zone = POwner->loc.zone;
+    if (zone == nullptr || zone->navMesh() == nullptr || distance(POwner->loc.p, dest) < kRouteMinYalms || m_Tick < routePlannedAt_ + kRouteReplanEvery)
+    {
+        return;
+    }
+
+    routePlannedAt_ = m_Tick;
+    if (auto route = zone->navMesh()->findRoute(POwner->loc.p, dest); route && !route->empty())
+    {
+        route_.assign(route->begin(), route->end());
+        route_.push_back(dest); // the exact spot asked for, after the last corner
+        routeDest_ = dest;
+        nextRouteLeg();
+
+        if (POwner->PAI->PathFind)
+        {
+            POwner->PAI->PathFind->Clear(); // start on the first leg now
+        }
+    }
 }
 
 void CWorldBotController::ClearWanderTarget()
 {
     wanderTarget_.reset();
+    clearRoute();
 }
 
 void CWorldBotController::SetCombatRange(float yalms)

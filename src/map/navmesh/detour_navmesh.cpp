@@ -408,6 +408,72 @@ auto DetourNavMesh::findPath(const position_t& start, const position_t& end) -> 
     return PathResult{ std::move(outPoints), isPartial };
 }
 
+auto DetourNavMesh::findRoute(const position_t& start, const position_t& end) const -> Maybe<std::vector<position_t>>
+{
+    TracyZoneScoped;
+
+    if (navMesh_ == nullptr)
+    {
+        return std::nullopt;
+    }
+
+    // Its own query with a node pool big enough to search a whole zone (the
+    // shared one is sized for short, frequent mob paths).
+    constexpr int kRouteNodes = 32768;
+    constexpr int kRoutePolys = 4096;
+
+    dtNavMeshQuery query;
+    if (dtStatusFailed(query.init(navMesh_, kRouteNodes)))
+    {
+        return std::nullopt;
+    }
+
+    const auto filter = makeFilter();
+    const auto nearest = [&](const position_t& pos, dtPolyRef& ref, std::array<float, 3>& at) -> bool
+    {
+        const auto p = toDetour(pos);
+        return (dtStatusSucceed(query.findNearestPoly(p.data(), polyPickExt, &filter, &ref, at.data())) && ref != 0) ||
+               (dtStatusSucceed(query.findNearestPoly(p.data(), largePolyPickExt, &filter, &ref, at.data())) && ref != 0);
+    };
+
+    dtPolyRef            startRef = 0;
+    dtPolyRef            endRef   = 0;
+    std::array<float, 3> startAt{};
+    std::array<float, 3> endAt{};
+    if (!nearest(start, startRef, startAt) || !nearest(end, endRef, endAt))
+    {
+        return std::nullopt;
+    }
+
+    std::vector<dtPolyRef> polys(kRoutePolys);
+    int                    polyCount = 0;
+    const dtStatus         status    = query.findPath(startRef, endRef, startAt.data(), endAt.data(), &filter, polys.data(), &polyCount, kRoutePolys);
+    if (dtStatusFailed(status) || polyCount <= 0 || (status & DT_PARTIAL_RESULT) != 0)
+    {
+        return std::nullopt; // no complete route - let the normal pathing do what it can
+    }
+
+    std::vector<float>         points(kRoutePolys * 3);
+    std::vector<unsigned char> flags(kRoutePolys);
+    std::vector<dtPolyRef>     refs(kRoutePolys);
+    int                        pointCount = 0;
+    if (dtStatusFailed(query.findStraightPath(startAt.data(), endAt.data(), polys.data(), polyCount, points.data(), flags.data(), refs.data(),
+                                              &pointCount, kRoutePolys)) ||
+        pointCount < 2)
+    {
+        return std::nullopt;
+    }
+
+    std::vector<position_t> route;
+    route.reserve(pointCount - 1);
+    for (int i = 1; i < pointCount; ++i) // [0] is the start - already there
+    {
+        route.push_back(fromDetour(&points[i * 3]));
+    }
+
+    return route;
+}
+
 auto DetourNavMesh::pathPeak(const position_t& start, const position_t& end, float nearEnd) -> Maybe<float>
 {
     TracyZoneScoped;
