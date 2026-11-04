@@ -1064,6 +1064,37 @@ void ProcessPendingZoneLines(CZone* PZone)
     }
 }
 
+namespace
+{
+
+// zone line id -> where a bot walks to take it (static data: worked out once).
+std::unordered_map<uint32, position_t> g_lineApproach;
+
+constexpr float kMaxApproachShift = 10.0f; // a walkable point further than this from the trigger isn't "by" it (arrival reach 10 + this stays inside the 20y crossing check)
+
+auto lineApproach(CZone* PZone, const zoneLine_t& line) -> position_t
+{
+    if (const auto it = g_lineApproach.find(line.zoneLineId); it != g_lineApproach.end())
+    {
+        return it->second;
+    }
+
+    position_t approach = line.originPos;
+    if (auto* navMesh = PZone->navMesh())
+    {
+        if (const auto floor = navMesh->findClosestValidPoint(line.originPos);
+            floor && distance(*floor, line.originPos, true) <= kMaxApproachShift && std::abs(floor->y - line.originPos.y) <= kMaxApproachShift)
+        {
+            approach = *floor;
+        }
+    }
+
+    g_lineApproach[line.zoneLineId] = approach;
+    return approach;
+}
+
+} // namespace
+
 auto GetBotZoneLines(xi::ZoneId zoneId) -> std::vector<BotZoneLine>
 {
     std::vector<BotZoneLine> result;
@@ -1078,7 +1109,8 @@ auto GetBotZoneLines(xi::ZoneId zoneId) -> std::vector<BotZoneLine>
     {
         if (line != nullptr && isBotUsableZoneLine(*line))
         {
-            result.push_back({ line->zoneLineId, static_cast<uint16>(line->destinationZoneId), line->originPos, zoneLineRadius(*line) });
+            result.push_back({ line->zoneLineId, static_cast<uint16>(line->destinationZoneId), line->originPos, zoneLineRadius(*line),
+                               lineApproach(PZone, *line) });
         }
     }
 

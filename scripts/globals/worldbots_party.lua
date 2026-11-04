@@ -75,6 +75,7 @@ local READY_MPP            = 50      -- for members who use MP
 local READY_WAIT_MAX_SEC   = 3 * 60  -- a leader waits this long for stragglers, then pulls anyway
 local REGROUP_YALMS        = 15      -- moving as a unit: everyone this close to the leader before it walks on
 local REGROUP_WAIT_MAX_SEC = 2 * 60  -- ...but a leader waits at most this long for someone stuck
+local GATHER_WAIT_MAX_SEC  = 5 * 60  -- gathering in the camp zone: wait at most this long for everyone to arrive
 local MEMBER_REST_MPP      = 40
 local PARTY_GOAL_HOPS      = 6
 
@@ -949,8 +950,10 @@ local function memberStep(bot, charId, state, now, moving, record)
         end
     end
 
-    -- Still gathering: everyone makes for the party's camp, and whoever gets
-    -- there first waits at the camp spot for the rest.
+    -- Still gathering: everyone makes for the party's camp zone, and waits at
+    -- the rally point - where the first of them arrived, by the zone line - so
+    -- nobody walks into the camp alone and pulls more than they can handle.
+    -- The party heads in together once everyone's there (party.holdForParty).
     if not record.assembled and record.zoneId and leader.zoneId ~= bot:getZoneID() then
         if bot:getZoneID() ~= record.zoneId then
             followGoal(charId, state, record.zoneId)
@@ -962,7 +965,11 @@ local function memberStep(bot, charId, state, now, moving, record)
         state.goal.untilTime = now + 24 * 60 * 60
         state.travel, state.walk = nil, nil
 
-        local spot = record.spot
+        if record.rally == nil then
+            record.rally = { x = bot:getXPos(), y = bot:getYPos(), z = bot:getZPos() }
+        end
+
+        local spot = record.rally
         if spot and not moving and not bot:isEngaged() then
             local dx, dz = spot.x - bot:getXPos(), spot.z - bot:getZPos()
             if math.sqrt(dx * dx + dz * dz) > FOLLOW_FAR_YALMS then
@@ -1119,12 +1126,47 @@ function party.holdForParty(bot, charId, state, now)
     end
 
     if not record.assembled then
-        if together(bot, charId, READY_RANGE_YALMS, record) then
-            record.assembled = true
+        local ready, behind = together(bot, charId, READY_RANGE_YALMS, record)
+        if ready then
+            record.assembled, record.rally, record.gatherSince = true, nil, nil
+            state.walkOrderAt = nil -- head for the camp straight away
+            return false
         end
 
-        return false
+        -- Still on the way to the camp zone: each makes their own way there.
+        if record.zoneId == nil or bot:getZoneID() ~= record.zoneId then
+            return false
+        end
+
+        -- In the camp zone: wait at the rally point for the rest rather than
+        -- walking into the camp alone - up to GATHER_WAIT_MAX_SEC, then go on
+        -- without whoever's still missing.
+        record.gatherSince = record.gatherSince or now
+        if now >= record.gatherSince + GATHER_WAIT_MAX_SEC then
+            excuse(record, behind)
+            record.assembled, record.rally, record.gatherSince = true, nil, nil
+            return false
+        end
+
+        if record.rally == nil then
+            record.rally = { x = bot:getXPos(), y = bot:getYPos(), z = bot:getZPos() }
+        end
+
+        local dx, dz = record.rally.x - bot:getXPos(), record.rally.z - bot:getZPos()
+        if math.sqrt(dx * dx + dz * dz) > FOLLOW_FAR_YALMS then
+            if not state.gatherWalking then
+                state.gatherWalking = true
+                WalkBotTo(charId, record.rally.x, record.rally.y, record.rally.z)
+            end
+        elseif not state.gatherHolding then
+            state.gatherHolding = true
+            StopBot(charId)
+        end
+
+        return true
     end
+
+    state.gatherWalking, state.gatherHolding = nil, nil
 
     local ready, behind = together(bot, charId, REGROUP_YALMS, record)
     if ready then

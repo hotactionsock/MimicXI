@@ -2548,9 +2548,9 @@ sol::object GetBotRouteNextLine(uint16 fromZone, uint16 toZone)
     auto row      = lua.create_table();
     row["id"]     = hop->line.zoneLineId;
     row["zoneId"] = hop->line.destinationZoneId;
-    row["x"]      = hop->line.origin.x;
-    row["y"]      = hop->line.origin.y;
-    row["z"]      = hop->line.origin.z;
+    row["x"]      = hop->line.approach.x; // walk here to take it (the trigger point can be off the navmesh)
+    row["y"]      = hop->line.approach.y;
+    row["z"]      = hop->line.approach.z;
     row["radius"] = hop->line.radius;
     row["hops"]   = hop->hops;
 

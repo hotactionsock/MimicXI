@@ -105,6 +105,34 @@ auto liveBot(uint32 charId) -> CCharEntity*
 
 // Same requirements charutils::EquipArmor enforces - checked up front so we
 // only try items that will actually go on.
+// Would the job actually fight with this weapon? Monks and Puppetmasters only
+// with hand-to-hand weapons - for them even bare fists beat anything else (their
+// martial arts and skill are all hand-to-hand). Anyone else: not a weapon type
+// the job has no skill in at all. Non-melee items (shields, grips, ranged,
+// instruments) aren't judged here.
+auto weaponFitsJob(CCharEntity* PChar, CItemEquipment* PItem) -> bool
+{
+    const auto* PWeapon = dynamic_cast<const CItemWeapon*>(PItem);
+    if (PWeapon == nullptr)
+    {
+        return true;
+    }
+
+    const auto skill = static_cast<uint8>(PWeapon->getSkillType());
+    if (skill < static_cast<uint8>(xi::SkillType::HandToHand) || skill > static_cast<uint8>(xi::SkillType::Staff))
+    {
+        return true;
+    }
+
+    const auto job = PChar->GetMJob();
+    if (job == xi::Job::MNK || job == xi::Job::PUP)
+    {
+        return skill == static_cast<uint8>(xi::SkillType::HandToHand);
+    }
+
+    return battleutils::GetMaxSkill(static_cast<xi::SkillType>(skill), job, std::max<uint8>(PChar->GetMLevel(), 1)) > 0;
+}
+
 auto canWear(CCharEntity* PChar, CItemEquipment* PItem) -> bool
 {
     const auto job      = static_cast<uint8>(PChar->GetMJob());
@@ -113,7 +141,8 @@ auto canWear(CCharEntity* PChar, CItemEquipment* PItem) -> bool
     return (PItem->getJobs() & (1 << (job - 1))) != 0 &&
            PItem->getReqLvl() <= jobLevel &&
            PItem->getSuperiorLevel() <= PChar->getMod(xi::Mod::SUPERIOR_LEVEL) &&
-           PItem->isEquippableByRace(PChar->look.race);
+           PItem->isEquippableByRace(PChar->look.race) &&
+           weaponFitsJob(PChar, PItem);
 }
 
 // First-pass "how good is this item" - a generic stat sum, not job-tuned yet.
@@ -171,6 +200,16 @@ auto equipBest(CCharEntity* PChar, const Slots& slots, Scorer&& scoreItem) -> ui
 
         const auto  equipped     = equippedItems(PChar);
         auto*       PCurrent     = PChar->getEquip(slot);
+
+        // Holding something its job shouldn't fight with (a Monk with a
+        // sword): take it off - bare hands, or whatever fits, beat it.
+        if (PCurrent != nullptr && !canWear(PChar, PCurrent))
+        {
+            charutils::UnequipItem(PChar, slot);
+            ++changed;
+            PCurrent = nullptr;
+        }
+
         float       bestScore    = PCurrent ? scoreItem(PCurrent) : -1.0f;
         uint8       bestContainer = 0;
         uint8       bestSlot      = 0;
@@ -999,6 +1038,14 @@ auto EquipBotGearSet(uint32 charId, const std::string& name) -> uint8
         if (PItem == nullptr || PItem->getID() != planned.itemId || PChar->getEquip(slot) == PItem)
         {
             continue; // moved/gone since planning, or already on
+        }
+
+        // Planned before a rule applied (or the job changed since): never put
+        // on something its job shouldn't use, e.g. a Monk's old sword.
+        auto* PEquip = dynamic_cast<CItemEquipment*>(PItem);
+        if (PEquip == nullptr || !canWear(PChar, PEquip))
+        {
+            continue;
         }
 
         // An earring/ring worn in the paired slot has to come off there first

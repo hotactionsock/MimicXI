@@ -171,7 +171,10 @@ struct BotZoneLine
     uint32     zoneLineId;
     uint16     destinationZoneId;
     position_t origin;
-    float      radius; // approximate trigger-area radius around origin (see FindBotZoneLineAt)
+    float      radius;   // approximate trigger-area radius around origin (see FindBotZoneLineAt)
+    position_t approach; // where to walk to take it: the nearest walkable (navmesh) point to origin -
+                         // trigger points often sit just off the mesh, in a wall or over a ledge,
+                         // and a path to them can't be built
 };
 
 // Zone lines in zoneId that bots may use. Excludes Mog House lines, lines back
