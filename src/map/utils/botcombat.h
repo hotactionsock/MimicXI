@@ -48,14 +48,23 @@ struct BotTarget
 };
 
 // The mob a bot should fight, if any: first anything currently attacking it,
-// otherwise the nearest unclaimed, idle, normal (non-NM) mob within `radius`
-// that's prey for the bot (Easy Prey .. Even Match solo; tougher for a party of
-// partySize - see botutils::IsBotPrey).
-auto FindBotTarget(uint32 charId, float radius, uint8 partySize = 1) -> std::optional<BotTarget>;
+// otherwise the best unclaimed, idle, normal (non-NM) mob within `radius` that's
+// prey for the group (Easy Prey .. Even Match solo; tougher for a party of
+// partySize - see botutils::IsBotPrey), judged at huntLevel (0 = the bot's own
+// level; a party passes its EXP level - its highest member's). "Best" is EXP
+// per hour: the con the group kills most efficiently at its size, then distance.
+auto FindBotTarget(uint32 charId, float radius, uint8 partySize = 1, uint8 huntLevel = 0) -> std::optional<BotTarget>;
 
 // Like FindBotTarget, but only mobs already attacking the bot. Cheap enough to
 // check while travelling, so bots fight back instead of being chased across zones.
 auto FindBotAttacker(uint32 charId) -> std::optional<BotTarget>;
+
+// For a bot in a party: the mob the party should be fighting because it's
+// attacking one of them (any member in the bot's zone, the bot included),
+// within `radius` of the bot - or nullopt. Focus fire: a mob the leader is
+// already fighting first, then whoever is attacking the most hurt member, then
+// the nearest. `attacking` = that mob is attacking this bot.
+auto FindBotPartyThreat(uint32 charId, float radius) -> std::optional<BotTarget>;
 
 // Engages mobId via the bot's controller (same rules as a player's /attack).
 auto EngageBotTarget(uint32 charId, uint32 mobId) -> bool;

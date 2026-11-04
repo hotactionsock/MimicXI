@@ -63,6 +63,7 @@ local function usage(player)
     player:printToPlayer('!worldbot populate <count> - create+spawn that many new bots, each in a random starting city like a new character')
     player:printToPlayer('!worldbot populate <count> here - create+spawn them at your position instead, levelling in this zone')
     player:printToPlayer('!worldbot spawn <charid>')
+    player:printToPlayer('!worldbot online [all] - bring every resting bot online now; all = parked (despawned) ones too')
     player:printToPlayer('!worldbot despawn <charid> - parks it (not respawned on restart)')
     player:printToPlayer('!worldbot delete <charid> - permanently deletes the bot and its account')
     player:printToPlayer('!worldbot delete all - permanently deletes every bot (bot accounts only)')
@@ -645,6 +646,23 @@ commandObj.onTrigger = function(player, args)
 
             player:printToPlayer(string.format('%d zone(s) held awake by bots (limit: map.WORLDBOTS_MAX_AWAKE_ZONES).', held))
         end
+    elseif sub == 'online' then
+        -- Brings offline bots back now: those resting between play sessions,
+        -- and with "all" also those parked by !worldbot despawn.
+        local includeParked = rest == 'all'
+        local brought, failed = 0, 0
+        for _, bot in ipairs(GetBotList()) do
+            if not bot.spawned and (bot.active or includeParked) then
+                if SpawnBotCharacter(bot.charId) ~= nil then
+                    brought = brought + 1
+                else
+                    failed = failed + 1
+                end
+            end
+        end
+
+        player:printToPlayer(string.format('Brought %d bot(s) online%s.%s', brought, includeParked and ' (parked ones included)' or '',
+            failed > 0 and string.format(' %d failed - see the map server log.', failed) or ''))
     elseif sub == 'population' then
         local pop = GetBotPopulation()
         if pop.target == 0 then

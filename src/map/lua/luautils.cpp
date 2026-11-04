@@ -353,6 +353,7 @@ void init(IPP mapIPP, bool isRunningInCI)
     lua.set_function("GetBotItems", &luautils::GetBotItems);
     lua.set_function("FindBotTarget", &luautils::FindBotTarget);
     lua.set_function("FindBotAttacker", &luautils::FindBotAttacker);
+    lua.set_function("FindBotPartyThreat", &luautils::FindBotPartyThreat);
     lua.set_function("EngageBotTarget", &luautils::EngageBotTarget);
     lua.set_function("SetBotHealing", &luautils::SetBotHealing);
     lua.set_function("LotBotTreasure", &luautils::LotBotTreasure);
@@ -2690,11 +2691,11 @@ auto botTargetToLua(const std::optional<botutils::BotTarget>& target) -> sol::ob
 
 } // namespace
 
-sol::object FindBotTarget(uint32 charId, float radius, sol::optional<uint8> partySize)
+sol::object FindBotTarget(uint32 charId, float radius, sol::optional<uint8> partySize, sol::optional<uint8> huntLevel)
 {
     TracyZoneScoped;
 
-    return botTargetToLua(botutils::FindBotTarget(charId, radius, partySize.value_or(1)));
+    return botTargetToLua(botutils::FindBotTarget(charId, radius, partySize.value_or(1), huntLevel.value_or(0)));
 }
 
 sol::object FindBotAttacker(uint32 charId)
@@ -2702,6 +2703,13 @@ sol::object FindBotAttacker(uint32 charId)
     TracyZoneScoped;
 
     return botTargetToLua(botutils::FindBotAttacker(charId));
+}
+
+sol::object FindBotPartyThreat(uint32 charId, float radius)
+{
+    TracyZoneScoped;
+
+    return botTargetToLua(botutils::FindBotPartyThreat(charId, radius));
 }
 
 bool EngageBotTarget(uint32 charId, uint32 mobId)

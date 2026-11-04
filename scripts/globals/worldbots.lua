@@ -762,6 +762,11 @@ local function pickGoal(bot, charId, state, zoneId)
     if levelZone then
         setGoal(charId, state, 'level', levelZone)
 
+        -- A party leader's pick is the whole party's destination.
+        if inParty then
+            xi.worldbots.party.setDestination(bot, charId, levelZone, now)
+        end
+
         -- Keep levelling solo, but look for a party meanwhile (worldbots_party.lua).
         if not inParty then
             xi.worldbots.party.maybeSeek(bot, charId, GetSystemTime())
@@ -786,6 +791,9 @@ local function pickSettleSpot(bot, state)
             return GetBotHuntSpot(zoneId, xi.worldbots.party.huntLevel(bot, bot:getID(), now), xi.worldbots.party.huntSize(bot),
                 { x = bot:getXPos(), y = bot:getYPos(), z = bot:getZPos() }, avoidPos)
         end)
+
+        -- A party leader's camp spot is where the party gathers.
+        xi.worldbots.party.setCampSpot(bot, bot:getID(), state.goal.spot, now)
         return state.goal.spot
     end
 
@@ -1299,7 +1307,8 @@ local function combatStep(bot, charId, state, now, moving)
     if now >= (state.nextTargetCheckAt or 0) then
         state.nextTargetCheckAt = now + TARGET_CHECK_SEC
 
-        local target = FindBotTarget(charId, HUNT_RADIUS, xi.worldbots.party.huntSize(bot))
+        -- Judged at the party's EXP level (its highest member), best EXP/hour first.
+        local target = FindBotTarget(charId, HUNT_RADIUS, xi.worldbots.party.huntSize(bot), xi.worldbots.party.huntLevel(bot, charId, now))
 
         -- Levelling at a camp: stay there. Prey further out is left alone (the
         -- bot drifts back to camp instead), so it doesn't chase mob after mob
@@ -2020,12 +2029,16 @@ xi.worldbots.onZoneTick = function(zone, bots)
             end
         end
 
-        if state.inCombat or combatStep(bot, charId, state, now, moving) then
+        if xi.worldbots.party.assistStep(bot, charId, state, now) then
+            -- a party member is under attack: everyone helps, ahead of anything else (worldbots_party.lua)
+        elseif state.inCombat or combatStep(bot, charId, state, now, moving) then
             -- fighting, resting or closing in on prey this tick
         elseif xi.worldbots.nm.step(bot, charId, state, now, zoneId) then
             -- camping an NM: killing placeholders, popping it, or going for it (worldbots_nm.lua)
         elseif xi.worldbots.party.step(bot, charId, state, now, moving) then
             -- a party member following, assisting or resting (worldbots_party.lua)
+        elseif (state.travel or state.walk) and xi.worldbots.party.holdForParty(bot, charId, state, now) then
+            -- a party leader waiting for the party to catch up before walking on (worldbots_party.lua)
         elseif state.travel then
             -- Sneak/Invisible past danger, or wait for it to roam off (worldbots_travel.lua).
             if not xi.worldbots.travel.step(bot, charId, state, now) then

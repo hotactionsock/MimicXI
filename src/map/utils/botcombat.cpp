@@ -51,6 +51,8 @@
 #include "ability.h"
 #include "items/item_weapon.h"
 #include "party.h"
+
+#include <unordered_map>
 #include "recast_container.h"
 #include "enums/emote.h"
 #include "packets/c2s/0x05d_motion.h"
@@ -138,7 +140,63 @@ auto FindBotAttacker(uint32 charId) -> std::optional<BotTarget>
     return findAttacker(PChar);
 }
 
-auto FindBotTarget(uint32 charId, float radius, uint8 partySize) -> std::optional<BotTarget>
+namespace
+{
+
+// How efficiently a group of partySize turns a mob of this con into EXP per
+// hour - EXP per kill against how long the kill takes. A solo bot kills Easy
+// Prey fast but for little; a full party chews through Tough mobs. Only cons
+// inside the group's prey band are ever asked about (IsBotPrey).
+auto expPerHourWeight(EMobDifficulty con, uint8 partySize) -> float
+{
+    if (partySize >= 5)
+    {
+        switch (con)
+        {
+            case EMobDifficulty::EvenMatch:
+                return 0.9f;
+            case EMobDifficulty::Tough:
+                return 1.0f;
+            case EMobDifficulty::VeryTough:
+                return 0.85f;
+            default:
+                return 0.3f;
+        }
+    }
+
+    if (partySize >= 3)
+    {
+        switch (con)
+        {
+            case EMobDifficulty::DecentChallenge:
+                return 0.75f;
+            case EMobDifficulty::EvenMatch:
+                return 1.0f;
+            case EMobDifficulty::Tough:
+                return 0.9f;
+            default:
+                return 0.3f;
+        }
+    }
+
+    switch (con)
+    {
+        case EMobDifficulty::EasyPrey:
+            return 0.45f;
+        case EMobDifficulty::DecentChallenge:
+            return 0.9f;
+        case EMobDifficulty::EvenMatch:
+            return 1.0f;
+        default:
+            return 0.3f;
+    }
+}
+
+constexpr float kTargetTravelYalms = 30.0f; // a mob this far away is worth half as much (walking time)
+
+} // namespace
+
+auto FindBotTarget(uint32 charId, float radius, uint8 partySize, uint8 huntLevel) -> std::optional<BotTarget>
 {
     auto* PChar = liveBot(charId);
     if (PChar == nullptr)
@@ -151,8 +209,9 @@ auto FindBotTarget(uint32 charId, float radius, uint8 partySize) -> std::optiona
         return attacker;
     }
 
-    const uint8              level = PChar->GetMLevel();
+    const uint8              level     = huntLevel > 0 ? huntLevel : PChar->GetMLevel();
     std::optional<BotTarget> best;
+    float                    bestScore = 0.0f;
 
     // clang-format off
     PChar->loc.zone->GetZoneEntities()->ForEachMob([&](CMobEntity* PMob)
@@ -169,9 +228,89 @@ auto FindBotTarget(uint32 charId, float radius, uint8 partySize) -> std::optiona
         }
 
         const float d = distance(PChar->loc.p, PMob->loc.p);
-        if (d <= radius && (!best || d < best->distance))
+        if (d > radius)
         {
-            best = BotTarget{ PMob->id, PMob->loc.p, d, false };
+            return;
+        }
+
+        const auto  con   = charutils::CheckMobLevel(level, PMob->GetMLevel() + PMob->getMod(xi::Mod::EXP_LVL_MOD));
+        const float score = expPerHourWeight(con, partySize) / (1.0f + d / kTargetTravelYalms);
+        if (!best || score > bestScore)
+        {
+            best      = BotTarget{ PMob->id, PMob->loc.p, d, false };
+            bestScore = score;
+        }
+    });
+    // clang-format on
+
+    return best;
+}
+
+auto FindBotPartyThreat(uint32 charId, float radius) -> std::optional<BotTarget>
+{
+    auto* PChar = liveBot(charId);
+    if (PChar == nullptr || PChar->PParty == nullptr || PChar->isDead())
+    {
+        return std::nullopt;
+    }
+
+    // Party members in this zone, by id, and the leader's current target.
+    std::unordered_map<uint32, CBattleEntity*> members;
+    for (auto* PMember : PChar->PParty->members)
+    {
+        if (PMember != nullptr && PMember->loc.zone == PChar->loc.zone && PMember->isAlive())
+        {
+            members[PMember->id] = PMember;
+        }
+    }
+
+    if (members.size() <= 1)
+    {
+        return std::nullopt;
+    }
+
+    uint32 leaderTarget = 0;
+    if (auto* PLeader = PChar->PParty->GetLeader(); PLeader != nullptr && PLeader->PAI->IsEngaged())
+    {
+        if (auto* PLeaderTarget = PLeader->GetBattleTarget())
+        {
+            leaderTarget = PLeaderTarget->id;
+        }
+    }
+
+    std::optional<BotTarget> best;
+    int                      bestRank = 0;
+    uint8                    bestHpp  = 255;
+
+    // clang-format off
+    PChar->loc.zone->GetZoneEntities()->ForEachMob([&](CMobEntity* PMob)
+    {
+        if (!isFightable(PMob) || !PMob->PAI->IsEngaged())
+        {
+            return;
+        }
+
+        auto* PVictim = PMob->GetBattleTarget();
+        if (PVictim == nullptr || !members.contains(PVictim->id))
+        {
+            return;
+        }
+
+        const float d = distance(PChar->loc.p, PMob->loc.p);
+        if (d > radius)
+        {
+            return;
+        }
+
+        // Rank: the leader's fight > anything else on the party. Then the most
+        // hurt victim, then the nearest.
+        const int   rank = PMob->id == leaderTarget ? 2 : 1;
+        const uint8 hpp  = PVictim->GetHPP();
+        if (!best || rank > bestRank || (rank == bestRank && (hpp < bestHpp || (hpp == bestHpp && d < best->distance))))
+        {
+            best     = BotTarget{ PMob->id, PMob->loc.p, d, PVictim == PChar };
+            bestRank = rank;
+            bestHpp  = hpp;
         }
     });
     // clang-format on

@@ -67,6 +67,8 @@ local READY_RANGE_YALMS    = 20      -- everyone this close to the leader before
 local READY_HPP            = 70
 local READY_MPP            = 50      -- for members who use MP
 local READY_WAIT_MAX_SEC   = 3 * 60  -- a leader waits this long for stragglers, then pulls anyway
+local REGROUP_YALMS        = 15      -- moving as a unit: everyone this close to the leader before it walks on
+local REGROUP_WAIT_MAX_SEC = 2 * 60  -- ...but a leader waits at most this long for someone stuck
 local MEMBER_REST_HPP      = 50
 local MEMBER_REST_MPP      = 40
 local PARTY_GOAL_HOPS      = 6
@@ -181,7 +183,7 @@ local function adoptEngineParty(charId, now)
         return nil
     end
 
-    local leaderId, members, list, minLevel = nil, {}, {}, 99
+    local leaderId, members, list, maxLevel = nil, {}, {}, 0
     for _, m in ipairs(engine) do
         if m.isLeader then
             leaderId = m.charId
@@ -189,7 +191,7 @@ local function adoptEngineParty(charId, now)
 
         table.insert(members, m.charId)
         table.insert(list, { charId = m.charId, job = m.mainJob })
-        minLevel = math.min(minLevel, m.level)
+        maxLevel = math.max(maxLevel, m.level)
     end
 
     if leaderId == nil then
@@ -201,7 +203,7 @@ local function adoptEngineParty(charId, now)
         leaderId  = leaderId,
         members   = members,
         roles     = designateRoles(list),
-        level     = minLevel,
+        level     = maxLevel, -- the party's EXP level: its highest member (see party.huntLevel)
         size      = #members,
         formedAt  = now,
         untilTime = now + math.random(PARTY_SESSION_MIN, PARTY_SESSION_MAX),
@@ -242,7 +244,11 @@ function party.huntSize(bot)
     return math.max(1, bot:getPartySize())
 end
 
--- Level used for prey and camps: the party's lowest, so nobody's out of their depth.
+-- Level used for prey, camps and zones: the party's EXP level. FFXI works a
+-- party's EXP out from its highest-level member, so mobs that con Decent
+-- Challenge .. Tough to the highest member are what pay - a 14/10/14 party
+-- hunts as a level 14 party, not a level 10 one. (The level spread is capped by
+-- PARTY_LEVEL_SPREAD, so the lowest member isn't out of their depth.)
 function party.huntLevel(bot, charId, now)
     local record = party.get(bot, charId, now)
     return record and record.level or bot:getMainLvl()
@@ -399,10 +405,10 @@ local function formParty(chosen, now, keepFirstAsLeader)
 
     local leader    = chosen[1]
     local memberIds = {}
-    local minLevel  = leader.level
+    local maxLevel  = leader.level
     for i = 2, #chosen do
         table.insert(memberIds, chosen[i].charId)
-        minLevel = math.min(minLevel, chosen[i].level)
+        maxLevel = math.max(maxLevel, chosen[i].level)
     end
 
     local joined = FormBotParty(leader.charId, memberIds)
@@ -431,7 +437,7 @@ local function formParty(chosen, now, keepFirstAsLeader)
         leaderId  = leader.charId,
         members   = members,
         roles     = designateRoles(list),
-        level     = minLevel,
+        level     = maxLevel, -- the party's EXP level: its highest member (see party.huntLevel)
         size      = #members,
         wantSize  = #members, -- the matchmaker raises this to what the party was formed for
         formedAt  = now,
@@ -468,6 +474,10 @@ local function sendToCamp(record, now)
     if leaderBot == nil then
         return
     end
+
+    -- Getting to the first camp, everyone makes their own way there. Once
+    -- they've all met up the party moves as one (party.holdForParty).
+    record.assembled = false
 
     -- The leader's pick, scored as a party (worldbots.lua levelingOptions):
     -- bolder and further afield than solo, more so when everyone's well geared.
@@ -688,32 +698,59 @@ end
 -----------------------------------
 
 -- Is everyone here, alive and rested enough for the leader to pull?
+-- Stragglers: a member who held the party up for a whole wait (stuck, lost,
+-- dead far away) is excused from the waits until they're back with the group,
+-- so one lost member can't make the rest stand around wait after wait.
+local function isExcused(record, memberId)
+    return record.excused ~= nil and record.excused[memberId] ~= nil
+end
+
+local function excuse(record, memberIds)
+    record.excused = record.excused or {}
+    for _, id in ipairs(memberIds) do
+        record.excused[id] = true
+    end
+end
+
+local function nearLeader(m, here, zoneId, range)
+    if m.zoneId ~= zoneId then
+        return false
+    end
+
+    local dx, dz = m.x - here.x, m.z - here.z
+    return math.sqrt(dx * dx + dz * dz) <= range
+end
+
+-- Everyone (not excused) close by and rested enough to pull? Second value:
+-- the members holding things up.
 local function everyoneReady(bot, charId, record)
     local engine = GetBotParty(charId)
     if engine == nil then
-        return true
+        return true, {}
     end
 
-    local here = { x = bot:getXPos(), z = bot:getZPos() }
+    local here    = { x = bot:getXPos(), z = bot:getZPos() }
+    local zoneId  = bot:getZoneID()
+    local waiting = {}
     for _, m in ipairs(engine) do
         if m.charId ~= charId then
-            if m.dead or m.zoneId ~= bot:getZoneID() then
-                return false
+            local close = not m.dead and nearLeader(m, here, zoneId, READY_RANGE_YALMS)
+            if close and record.excused then
+                record.excused[m.charId] = nil -- back with the group
             end
 
-            local dx, dz = m.x - here.x, m.z - here.z
-            if math.sqrt(dx * dx + dz * dz) > READY_RANGE_YALMS or m.hpp < READY_HPP then
-                return false
-            end
-
-            local role = record.roles[m.charId]
-            if (role == 'healer' or role == 'support') and m.mpp < READY_MPP then
-                return false
+            if not isExcused(record, m.charId) then
+                local role  = record.roles[m.charId]
+                local ready = close and m.hpp >= READY_HPP and
+                              not ((role == 'healer' or role == 'support') and m.mpp < READY_MPP)
+                if not ready then
+                    table.insert(waiting, m.charId)
+                end
             end
         end
     end
 
-    return true
+    return #waiting == 0, waiting
 end
 
 -- The leader's pull check. A straggler (stuck, lost, or dead far away) only
@@ -724,13 +761,17 @@ function party.readyToPull(bot, charId, now)
         return true
     end
 
-    if everyoneReady(bot, charId, record) then
+    local ready, waiting = everyoneReady(bot, charId, record)
+    if ready then
         record.waitSince = nil
         return true
     end
 
     record.waitSince = record.waitSince or now
     if now >= record.waitSince + READY_WAIT_MAX_SEC then
+        -- Waited long enough: carry on, and stop waiting on these ones until
+        -- they're back (else every pull would wait the full time again).
+        excuse(record, waiting)
         record.waitSince = nil
         return true
     end
@@ -759,12 +800,38 @@ local function leaderCheck(record, now)
 
     record.size = #engine
 
-    -- Someone out-levelled the rest: re-aim at the new lowest level, or end it.
+    -- Someone out-levelled the rest: end it; else keep aiming at the highest
+    -- level (it rises as members level up).
     if high - low > PARTY_LEVEL_SPREAD + 2 then
         party.disband(record, now)
-    elseif low ~= record.level then
-        record.level = low
+    elseif high ~= record.level then
+        record.level = high
     end
+end
+
+-- The party's destination: the camp zone the leader chose, and the camp spot
+-- once the leader has picked it. Every member knows it (record.zoneId /
+-- record.spot), so while the party is still gathering everyone heads straight
+-- there instead of chasing the leader around.
+function party.setDestination(bot, charId, zoneId, now)
+    local record = party.get(bot, charId, now)
+    if record == nil or record.leaderId ~= charId then
+        return
+    end
+
+    if record.zoneId ~= zoneId then
+        record.zoneId = zoneId
+        record.spot   = nil
+    end
+end
+
+function party.setCampSpot(bot, charId, spot, now)
+    local record = party.get(bot, charId, now)
+    if record == nil or record.leaderId ~= charId or spot == nil then
+        return
+    end
+
+    record.spot = { x = spot.x, y = spot.y, z = spot.z }
 end
 
 -- Points the bot's goal at the leader's zone (if it isn't already).
@@ -815,7 +882,34 @@ local function memberStep(bot, charId, state, now, moving, record)
         end
     end
 
+    -- Still gathering: everyone makes for the party's camp, and whoever gets
+    -- there first waits at the camp spot for the rest.
+    if not record.assembled and record.zoneId and leader.zoneId ~= bot:getZoneID() then
+        if bot:getZoneID() ~= record.zoneId then
+            followGoal(charId, state, record.zoneId)
+            return false
+        end
+
+        followGoal(charId, state, record.zoneId)
+        state.goal.settled   = true
+        state.goal.untilTime = now + 24 * 60 * 60
+        state.travel, state.walk = nil, nil
+
+        local spot = record.spot
+        if spot and not moving and not bot:isEngaged() then
+            local dx, dz = spot.x - bot:getXPos(), spot.z - bot:getZPos()
+            if math.sqrt(dx * dx + dz * dz) > FOLLOW_FAR_YALMS then
+                local zone   = bot:getZone()
+                local target = zone and zone:getRandomNavmeshPoint(spot, FOLLOW_NEAR_YALMS / 2) or spot
+                WalkBotTo(charId, target.x, target.y, target.z)
+            end
+        end
+
+        return not bot:isEngaged()
+    end
+
     -- Leader in another zone: travel there (the normal goal routing does it).
+    -- Moving as a unit, it's only a step behind.
     if leader.zoneId ~= bot:getZoneID() then
         followGoal(charId, state, leader.zoneId)
 
@@ -915,6 +1009,139 @@ local function memberStep(bot, charId, state, now, moving, record)
     end
 
     return false
+end
+
+-- Everyone alive in the party, in the leader's zone and within `range` of it?
+-- Dead members don't count - they make their own way back after homepointing.
+local function together(bot, charId, range, record)
+    local engine = GetBotParty(charId)
+    if engine == nil then
+        return true, {}
+    end
+
+    local here   = { x = bot:getXPos(), z = bot:getZPos() }
+    local zoneId = bot:getZoneID()
+    local behind = {}
+    for _, m in ipairs(engine) do
+        if m.charId ~= charId and not m.dead then
+            local close = nearLeader(m, here, zoneId, range)
+            if close and record and record.excused then
+                record.excused[m.charId] = nil
+            end
+
+            if not close and not (record and isExcused(record, m.charId)) then
+                table.insert(behind, m.charId)
+            end
+        end
+    end
+
+    return #behind == 0, behind
+end
+
+-- Moving as a unit. For a party leader about to walk on (to a new camp, or
+-- toward a zone line), true = hold still this tick: someone has fallen behind.
+-- Members follow close behind the leader (memberStep), so the party crosses
+-- zones and changes camps together. Not before the party has first met up
+-- (each makes their own way to the first camp), never for pulls (those don't
+-- come through here), and a straggler only holds things up for
+-- REGROUP_WAIT_MAX_SEC.
+function party.holdForParty(bot, charId, state, now)
+    local record = party.get(bot, charId, now)
+    if record == nil or record.leaderId ~= charId or bot:isEngaged() then
+        return false
+    end
+
+    if not record.assembled then
+        if together(bot, charId, READY_RANGE_YALMS, record) then
+            record.assembled = true
+        end
+
+        return false
+    end
+
+    local ready, behind = together(bot, charId, REGROUP_YALMS, record)
+    if ready then
+        if record.regroupSince then
+            record.regroupSince = nil
+            state.walkOrderAt   = nil -- set off again straight away
+        end
+
+        return false
+    end
+
+    if record.regroupSince == nil then
+        record.regroupSince = now
+        StopBot(charId)
+    elseif now >= record.regroupSince + REGROUP_WAIT_MAX_SEC then
+        -- Someone's stuck: carry on, and don't wait on them again until
+        -- they've caught up.
+        excuse(record, behind)
+        record.regroupSince = nil
+        return false
+    end
+
+    return true
+end
+
+-- Party first: if anything is attacking a party member (this bot included),
+-- everyone in the party fights it - before resting, pulling, travel or errands.
+-- Runs ahead of the rest of the tick for every bot in a party, leader too.
+-- True = it handled the bot this tick (engaging, or closing in).
+local ASSIST_CHECK_SEC   = 1
+local PARTY_ENGAGE_RANGE = 25 -- engage from here (the engine allows < 30); further = walk in first
+
+function party.assistStep(bot, charId, state, now)
+    if bot:getPartySize() <= 1 then
+        state.assistUntil = nil
+        return false
+    end
+
+    -- Between checks: keep closing in on the threat it's heading for.
+    if now < (state.nextAssistCheckAt or 0) then
+        return state.assistUntil ~= nil and now < state.assistUntil and not bot:isEngaged()
+    end
+
+    state.assistUntil = nil
+
+    state.nextAssistCheckAt = now + ASSIST_CHECK_SEC
+
+    local threat = FindBotPartyThreat(charId, ASSIST_RANGE_YALMS)
+    if threat == nil then
+        return false
+    end
+
+    -- Already on a mob that's attacking one of us: carry on (no ping-pong).
+    local current = bot:isEngaged() and bot:getTarget() or nil
+    if current and current:getID() == threat.mobId then
+        return false
+    end
+
+    if current and current:isMob() then
+        local victim = current:getTarget()
+        if victim then
+            for _, m in ipairs(GetBotParty(charId) or {}) do
+                if m.charId == victim:getID() then
+                    return false
+                end
+            end
+        end
+    end
+
+    if state.healing then
+        SetBotHealing(charId, false)
+        state.healing = false
+    end
+
+    state.chat = nil
+
+    if threat.distance <= PARTY_ENGAGE_RANGE then
+        EngageBotTarget(charId, threat.mobId)
+    else
+        WalkBotTo(charId, threat.x, threat.y, threat.z)
+    end
+
+    state.assistUntil = now + ASSIST_CHECK_SEC + 1
+    return true
 end
 
 -- Per-tick entry point from xi.worldbots.onZoneTick (after combat handling).
