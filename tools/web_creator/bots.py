@@ -923,12 +923,108 @@ def _auctions(cur, charid):
     return {'charid': charid, 'purse': int(row[0] or 0), 'listings': listings, 'limit': 7, 'recent_sales': sales}
 
 
+def _market(cur):
+    """Every bot's Auction House activity, for the Adventurers page: what's up
+    for sale right now (cheapest of its kind marked) and the latest trades."""
+    cur.execute(
+        'SELECT a.itemid, a.stack, a.price, a.date, a.seller, c.charname, ib.name, ib.stackSize, '
+        '  (SELECT MIN(o.price) FROM auction_house o WHERE o.itemid = a.itemid AND o.stack = a.stack AND o.sale = 0) AS cheapest '
+        'FROM auction_house a '
+        'INNER JOIN world_bots w ON w.charid = a.seller '
+        'LEFT JOIN chars c ON c.charid = a.seller '
+        'LEFT JOIN item_basic ib ON ib.itemid = a.itemid '
+        'WHERE a.sale = 0 ORDER BY a.date DESC, a.id DESC LIMIT 200')
+    listings = []
+    for item_id, stack, price, date, seller, seller_name, name, stack_size, cheapest in cur.fetchall():
+        listings.append({
+            'item_id': item_id, 'name': _item_label(name) or 'Item #{}'.format(item_id), 'stack': bool(stack),
+            'quantity': int(stack_size or 1) if stack else 1, 'price': int(price), 'listed_at': int(date),
+            'seller_id': seller, 'seller': seller_name or '?', 'cheapest': cheapest is not None and int(price) <= int(cheapest),
+        })
+
+    cur.execute(
+        "SELECT l.ts, l.charid, c.charname, l.event, JSON_VALUE(l.data, '$.item_id'), JSON_VALUE(l.data, '$.item'), "
+        "  JSON_VALUE(l.data, '$.price') "
+        "FROM world_bot_log l LEFT JOIN chars c ON c.charid = l.charid "
+        "WHERE l.event IN ('ah_sold', 'ah_bought', 'ah_listed') ORDER BY l.id DESC LIMIT 40")
+    trades = [{
+        'ts': r[0], 'charid': r[1], 'name': r[2] or '?',
+        'kind': {'ah_sold': 'sold', 'ah_bought': 'bought', 'ah_listed': 'listed'}.get(r[3], r[3]),
+        'item_id': int(r[4] or 0), 'item': r[5] or '', 'price': int(r[6] or 0),
+    } for r in cur.fetchall()]
+
+    return {'listings': listings, 'trades': trades}
+
+
+@bots.route('/api/bots/market')
+def api_bots_market():
+    return jsonify(_with_connection(_market))
+
+
 @bots.route('/api/bots/<int:charid>/auctions')
 def api_bot_auctions(charid):
     result = _with_connection(lambda cur: _auctions(cur, charid))
     if result is None:
         abort(404)
     return jsonify(result)
+
+
+PARTY_LEADER_FLAG    = 0x0004  # src/map/party.h
+ALLIANCE_LEADER_FLAG = 0x0008
+
+
+def _party(cur, charid):
+    """Who the bot is grouped with right now (accounts_parties - the engine's
+    own party table): its party, and the other parties of its alliance."""
+    cur.execute('SELECT partyid, allianceid FROM accounts_parties WHERE charid = ?', (charid,))
+    row = cur.fetchone()
+    if not row:
+        return {'charid': charid, 'parties': []}
+
+    party_id, alliance_id = row
+    if alliance_id:
+        where, param = 'p.allianceid = ?', alliance_id
+    else:
+        where, param = 'p.partyid = ?', party_id
+
+    cur.execute(
+        'SELECT p.partyid, p.charid, p.partyflag, c.charname, cs.mjob, cs.mlvl, cs.sjob, cs.slvl, z.name,'
+        ' (w.charid IS NOT NULL) AS is_bot, (s.charid IS NOT NULL) AS online'
+        ' FROM accounts_parties p'
+        ' INNER JOIN chars c ON c.charid = p.charid'
+        ' LEFT JOIN char_stats cs ON cs.charid = p.charid'
+        ' LEFT JOIN zone_settings z ON z.zoneid = c.pos_zone'
+        ' LEFT JOIN world_bots w ON w.charid = p.charid'
+        ' LEFT JOIN accounts_sessions s ON s.charid = p.charid'
+        ' WHERE ' + where + ' ORDER BY p.partyid, (p.partyflag & ?) DESC, p.timestamp, c.charname',
+        (param, PARTY_LEADER_FLAG),
+    )
+
+    parties = {}
+    for pid, cid, flag, name, mjob, mlvl, sjob, slvl, zone, is_bot, online in cur.fetchall():
+        parties.setdefault(pid, []).append({
+            'charid':     cid,
+            'name':       name,
+            'main_abbr':  _abbr(mjob),
+            'main_level': mlvl or 0,
+            'sub_abbr':   _abbr(sjob),
+            'sub_level':  slvl or 0,
+            'zone':       _zone_name(zone),
+            'leader':     bool(flag & PARTY_LEADER_FLAG),
+            'alliance_leader': bool(flag & ALLIANCE_LEADER_FLAG),
+            'bot':        bool(is_bot),
+            'online':     bool(online),
+            'me':         cid == charid,
+        })
+
+    # The bot's own party first, then the rest of the alliance.
+    ordered = sorted(parties.items(), key=lambda kv: kv[0] != party_id)
+    return {'charid': charid, 'parties': [members for _, members in ordered]}
+
+
+@bots.route('/api/bots/<int:charid>/party')
+def api_bot_party(charid):
+    return jsonify(_with_connection(lambda cur: _party(cur, charid)))
 
 
 @bots.route('/api/bots/<int:charid>/live')

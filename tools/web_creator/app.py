@@ -1656,6 +1656,121 @@ def _sf_icon_path(item_id: int):
     return sf_path if os.path.isfile(sf_path) else None
 
 
+# ── Item cards (gear hover: stats + augments) ─────────────────────────────────
+
+# item_equipment.slot bitmask -> slot name, for an item that isn't equipped.
+_SLOT_BITS = [
+    (0x0001, 'Main'), (0x0002, 'Sub'), (0x0004, 'Ranged'), (0x0008, 'Ammo'), (0x0010, 'Head'),
+    (0x0020, 'Body'), (0x0040, 'Hands'), (0x0080, 'Legs'), (0x0100, 'Feet'), (0x0200, 'Neck'),
+    (0x0400, 'Waist'), (0x1800, 'Ear'), (0x6000, 'Ring'), (0x8000, 'Back'),
+]
+
+
+def _slot_name_from_mask(mask: int) -> str:
+    names = [name for bit, name in _SLOT_BITS if mask & bit]
+    return ' / '.join(dict.fromkeys(names))
+
+
+def _parse_augments(extra) -> list:
+    """[(augment_id, value), ...] from a char_inventory.extra blob.
+
+    Layout (packed): byte 0 AugmentKind flags, byte 1 AugmentSubKind flags,
+    bytes 2-11 Augments[5], each uint16 = Id (11 bits) | Value (5 bits)."""
+    if extra is None:
+        return []
+    blob = bytes(extra)
+    pairs = []
+    for i in range(5):
+        offset = 2 + i * 2
+        if offset + 2 > len(blob):
+            break
+        raw16   = struct.unpack_from('<H', blob, offset)[0]
+        aug_id  = raw16 & 0x07FF
+        aug_val = (raw16 >> 11) & 0x1F
+        if aug_id != 0:
+            pairs.append((aug_id, aug_val))
+    return pairs
+
+
+def _augment_mods(cur, aug_ids) -> dict:
+    """augmentId -> [(multiplier, modId, base_value), ...]"""
+    mods: dict = {}
+    if not aug_ids:
+        return mods
+    ph = ','.join('?' * len(aug_ids))
+    cur.execute(f"SELECT augmentId, multiplier, modId, value FROM augments"
+                f" WHERE augmentId IN ({ph}) ORDER BY augmentId, multiplier", list(aug_ids))
+    for aug_id, mult, mod_id, base_val in cur.fetchall():
+        mods.setdefault(int(aug_id), []).append((int(mult), int(mod_id), int(base_val)))
+    return mods
+
+
+def _augment_stat_dict(pairs, aug_mods) -> dict:
+    """{'STR': '+3', ...} using the server's formula:
+    mod_value = (base +/- aug_val) * max(multiplier, 1)"""
+    combined: dict = {}
+    for aug_id, aug_val in pairs:
+        for mult, mod_id, base_val in aug_mods.get(aug_id, []):
+            mod_value = (base_val + aug_val) if base_val > 0 else (base_val - aug_val)
+            if mult > 1:
+                mod_value *= mult
+            key = _MOD_NAMES.get(mod_id, f'Mod{mod_id}')
+            combined[key] = combined.get(key, 0) + mod_value
+    return {k: ('+' if v >= 0 else '') + str(v) for k, v in combined.items()}
+
+
+def _gear_card(item_id, name, req_level, ilevel, su_level, slot_name, aug_stats) -> dict:
+    """What a gear hover shows: name, rarity, level, slot, stats, augments, jobs."""
+    sf        = _sf_item_detail(item_id)
+    item_name = (sf['name'] if sf else None) or name
+    if item_id in EXCEPTIONAL_ITEM_IDS:
+        rarity = 'exceptional'
+    else:
+        rarity = _item_rarity(item_name, su_level, ilevel, sf['sf_flags'] if sf else '', req_level)
+    return {
+        'item_id':     item_id,
+        'name':        item_name,
+        'slot_name':   slot_name,
+        'req_level':   req_level,
+        'ilevel':      ilevel,
+        'rarity':      rarity,
+        'stats':       sf['stats'] if sf else {},
+        'augments':    [aug_stats] if aug_stats else [],
+        'description': (sf.get('description') or '') if sf else '',
+        'jobs':        (sf.get('jobs') or []) if sf else [],
+    }
+
+
+@app.route('/api/character/<int:charid>/item-cards')
+def api_item_cards(charid):
+    """Hover cards for every piece of gear in the character's bags, keyed
+    "<container>:<slot>" (the inventory API's location and slot)."""
+    conn = get_connection()
+    cur  = conn.cursor()
+    try:
+        cur.execute(
+            "SELECT ci.location, ci.slot, ci.itemId, COALESCE(ie.name, ib.name),"
+            "  COALESCE(ie.level, 0), COALESCE(ie.ilevel, 0), COALESCE(ie.su_level, 0), COALESCE(ie.slot, 0), ci.extra"
+            " FROM char_inventory ci"
+            " INNER JOIN item_equipment ie ON ie.itemId = ci.itemId"
+            " LEFT JOIN item_basic ib ON ib.itemId = ci.itemId"
+            " WHERE ci.charid = ?",
+            (charid,),
+        )
+        rows = cur.fetchall()
+        augs = {(r[0], r[1]): _parse_augments(r[8]) for r in rows}
+        aug_mods = _augment_mods(cur, {a for pairs in augs.values() for a, _ in pairs})
+    finally:
+        cur.close()
+        conn.close()
+
+    cards = {}
+    for loc, slot, item_id, name, req, ilvl, su, mask, _extra in rows:
+        cards[f'{loc}:{slot}'] = _gear_card(item_id, name or f'Item #{item_id}', int(req), int(ilvl), int(su),
+                                            _slot_name_from_mask(int(mask)), _augment_stat_dict(augs[(loc, slot)], aug_mods))
+    return jsonify({'cards': cards})
+
+
 @app.route('/api/character/<int:charid>/equipment')
 def api_equipment(charid):
     conn = get_connection()
@@ -1794,7 +1909,8 @@ def api_equipment(charid):
             'rarity':      rarity,
             'stats':       base_stats,
             'augments':    aug_list,
-            'description': '',
+            'description': (sf.get('description') or '') if sf else '',
+            'jobs':        (sf.get('jobs') or []) if sf else [],
         })
     return jsonify({'slots': slots})
 

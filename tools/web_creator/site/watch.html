@@ -96,6 +96,11 @@
             <p class="watch-target" id="watch-target"></p>
           </section>
 
+          <section class="watch-card" id="party-card" hidden>
+            <h2 class="section-label" id="party-title">Party</h2>
+            <div id="party-list"></div>
+          </section>
+
           <section class="watch-card">
             <h2 class="section-label">Monsters nearby</h2>
             <ul class="watch-list" id="mob-list"><li class="feed-empty">–</li></ul>
@@ -257,7 +262,18 @@
         if (!showMap || !zoneMaps || !snap || zoneMaps.zone_id !== snap.zone_id || !zoneMaps.maps.length) return null;
         const fits = zoneMaps.maps.filter(m =>
           (m.ymin === undefined || snap.y >= m.ymin) && (m.ymax === undefined || snap.y <= m.ymax));
-        const entry = fits[0] || zoneMaps.maps[0];
+        // Zones split side by side (e.g. Windurst Waters North/South) share a
+        // height range: take the map whose middle is nearest the bot.
+        const centreDist = m => {
+          const im = mapImages.get(m.file);
+          const W  = im && im.naturalWidth  ? im.naturalWidth  : 2048;
+          const H  = im && im.naturalHeight ? im.naturalHeight : 2048;
+          const cx = (W / 2 - m.bx) / m.ax, cz = (H / 2 - m.bz) / m.az;
+          return (snap.x - cx) ** 2 + (snap.z - cz) ** 2;
+        };
+        const entry = fits.length
+          ? fits.reduce((best, m) => (centreDist(m) < centreDist(best) ? m : best))
+          : zoneMaps.maps[0];
         const img   = mapImages.get(entry.file);
         return img && img.complete && img.naturalWidth ? { entry, img } : null;
       }
@@ -647,6 +663,29 @@
       const RARITY_HUE = { common: "#9b94a8", uncommon: "#7fbf94", rare: "#6dadd8", exceptional: "#b787c9", relic: "#e8c785", mythic: "#f0a85b" };
       const gearTip = document.getElementById("gear-tip");
       let equipJson = "", invJson = "", invData = null, invTab = 0;
+      let gearSlots = {}; // slot_id -> equipped item (stats, augments) for the hover card
+      let itemCards = {}; // "<bag>:<slot>" -> the same card for gear sitting in a bag
+
+      // "STR":"+3" -> STR+3, "DMG":"5" -> DMG:5, "Store TP":"+2%" -> "Store TP"+2%.
+      function statText(key, value) {
+        const k = /\s/.test(key) && !/^".*"$/.test(key) ? `"${key}"` : key;
+        if (value === "" || value == null) return k;
+        return /^[+-]/.test(value) ? `${k}${value}` : `${k}:${value}`;
+      }
+
+      // The hover card for a piece of gear: name, level and jobs, stats, augments.
+      function gearCard(sl) {
+        const stats = Object.entries(sl.stats || {}).map(([k, v]) => statText(k, v));
+        const augs  = (sl.augments || []).flatMap(a => Object.entries(a).map(([k, v]) => statText(k, v)));
+        const jobs  = (sl.jobs || []).length >= 22 ? "All jobs" : (sl.jobs || []).join(" ");
+        const meta  = [sl.slot_name, sl.req_level ? `Lv ${sl.req_level}` : "", sl.ilevel ? `iLv ${sl.ilevel}` : ""].filter(Boolean).join(" · ");
+        return `
+          <div class="tip-name" style="color:${RARITY_HUE[sl.rarity] || RARITY_HUE.common}">${B.esc(sl.name)}</div>
+          <div class="tip-meta">${B.esc(meta)}</div>
+          ${stats.length ? `<div class="tip-stats">${stats.map(s => `<span>${B.esc(s)}</span>`).join("")}</div>` : ""}
+          ${augs.length ? `<div class="tip-augs"><span class="tip-label">Augments</span>${augs.map(s => `<span>${B.esc(s)}</span>`).join("")}</div>` : ""}
+          ${jobs ? `<div class="tip-jobs">${B.esc(jobs)}</div>` : ""}`;
+      }
 
       function icon(itemId, alt) {
         return `<img src="/item-icon/${itemId}" alt="${B.esc(alt)}" loading="lazy" onerror="this.style.visibility='hidden'">`;
@@ -658,14 +697,22 @@
           const text = JSON.stringify(eq);
           if (text !== equipJson) {
             equipJson = text;
-            document.getElementById("equip-4x4").innerHTML = (eq.slots || []).map(sl => sl.item_id ? `
-              <div class="eq-cell is-filled" style="--hue:${RARITY_HUE[sl.rarity] || RARITY_HUE.common}"
-                   data-tip="${B.esc(sl.name)}${sl.req_level ? ` · Lv ${sl.req_level}` : ""}${(sl.augments || []).length ? " · augmented" : ""}">
+            gearSlots = {};
+            document.getElementById("equip-4x4").innerHTML = (eq.slots || []).map(sl => {
+              if (sl.item_id) gearSlots[sl.slot_id] = sl;
+              return sl.item_id ? `
+              <div class="eq-cell is-filled ${(sl.augments || []).length ? "is-augmented" : ""}" style="--hue:${RARITY_HUE[sl.rarity] || RARITY_HUE.common}"
+                   data-slot="${sl.slot_id}" data-tip="${B.esc(sl.name)}">
                 ${icon(sl.item_id, sl.name)}
               </div>` : `
-              <div class="eq-cell" data-tip="${B.esc(sl.slot_name)}: empty"><span class="eq-slot">${B.esc(SLOT_SHORT[sl.slot_name] || sl.slot_name)}</span></div>`).join("");
+              <div class="eq-cell" data-tip="${B.esc(sl.slot_name)}: empty"><span class="eq-slot">${B.esc(SLOT_SHORT[sl.slot_name] || sl.slot_name)}</span></div>`;
+            }).join("");
           }
         } catch (e) { /* keep what's shown */ }
+
+        try {
+          itemCards = (await B.getJson(`/api/character/${charid}/item-cards`)).cards || {};
+        } catch (e) { /* keep the cards we have */ }
 
         try {
           const inv = await B.getJson(`/api/bots/${charid}/inventory`);
@@ -679,6 +726,11 @@
         } catch (e) { /* keep what's shown */ }
       }
 
+      function cardAugmented(bagId, slot) {
+        const c = itemCards[`${bagId}:${slot}`];
+        return !!(c && (c.augments || []).length);
+      }
+
       function renderItems() {
         const containers = invData.containers || [];
         document.getElementById("gear-tabs").innerHTML = containers.map(c => `
@@ -690,7 +742,8 @@
         const grid  = document.getElementById("inv-grid");
         if (!bag) { grid.innerHTML = `<p class="feed-empty">No items.</p>`; return; }
         const cells = bag.items.map(it => `
-          <div class="inv-cell" data-tip="${B.esc(it.name)}${it.quantity > 1 ? ` ×${it.quantity}` : ""}${it.equipped ? " · equipped" : ""}">
+          <div class="inv-cell ${cardAugmented(bag.id, it.slot) ? "is-augmented" : ""}" data-card="${bag.id}:${it.slot}"
+               data-qty="${it.quantity}" data-equipped="${it.equipped ? 1 : 0}" data-tip="${B.esc(it.name)}${it.quantity > 1 ? ` ×${it.quantity}` : ""}${it.equipped ? " · equipped" : ""}">
             ${icon(it.item_id, it.name)}
             ${it.equipped ? `<span class="inv-e">E</span>` : ""}
             ${it.quantity > 1 ? `<span class="inv-qty">${it.quantity}</span>` : ""}
@@ -698,6 +751,48 @@
         const empty = Math.max(0, (bag.size || 0) - bag.items.length);
         for (let i = 0; i < empty; i++) cells.push(`<div class="inv-cell is-empty"></div>`);
         grid.innerHTML = cells.join("") || `<p class="feed-empty">Empty.</p>`;
+      }
+
+      // ── Party ────────────────────────────────────────────────────────────
+      const PARTY_MS = 10000;
+      let partyJson = "";
+
+      function partyMember(m) {
+        const job  = `${B.esc(m.main_abbr || "?")} ${m.main_level}${m.sub_abbr ? `/${B.esc(m.sub_abbr)} ${m.sub_level}` : ""}`;
+        const name = m.me ? `<strong>${B.esc(m.name)}</strong>`
+                   : m.bot ? `<a href="watch.html?id=${m.charid}">${B.esc(m.name)}</a>`
+                   : B.esc(m.name);
+        const tags = [m.leader ? `<span class="party-tag is-leader" title="Party leader">Leader</span>` : "",
+                      m.bot ? "" : `<span class="party-tag is-player" title="A real player">Player</span>`].join("");
+        return `
+          <li class="party-row ${m.me ? "is-me" : ""}">
+            <span class="bot-presence ${m.online ? "is-online" : ""}" title="${m.online ? "Online" : "Offline"}"></span>
+            <span class="party-name">${name}${tags}</span>
+            <span class="party-job">${job}</span>
+            <span class="party-zone">${B.esc(m.zone)}</span>
+          </li>`;
+      }
+
+      async function loadParty() {
+        try {
+          const d = await B.getJson(`/api/bots/${charid}/party`);
+          const text = JSON.stringify(d);
+          if (text === partyJson) return;
+          partyJson = text;
+
+          // A "party" of one (left over after the others went) isn't worth a card.
+          const parties = (d.parties || []).filter(p => p.length > 1 || (d.parties || []).length > 1);
+          const card = document.getElementById("party-card");
+          card.hidden = !parties.length;
+          if (!parties.length) return;
+
+          const total = parties.reduce((n, p) => n + p.length, 0);
+          document.getElementById("party-title").textContent =
+            parties.length > 1 ? `Alliance · ${total}` : `Party · ${total}/6`;
+          document.getElementById("party-list").innerHTML = parties.map((p, i) => `
+            ${parties.length > 1 ? `<div class="party-sub">${i === 0 ? "Their party" : `Party ${i + 1}`}</div>` : ""}
+            <ul class="watch-list">${p.map(partyMember).join("")}</ul>`).join("");
+        } catch (e) { /* keep what's shown */ }
       }
 
       // ── Auction House listings ───────────────────────────────────────────
@@ -748,11 +843,36 @@
       document.addEventListener("mouseover", (ev) => {
         const cell = ev.target.closest(".eq-cell, .inv-cell");
         if (!cell || !cell.dataset.tip) { gearTip.hidden = true; return; }
-        const r = cell.getBoundingClientRect();
-        gearTip.textContent = cell.dataset.tip;
+        const sl = (cell.dataset.slot && gearSlots[cell.dataset.slot]) || (cell.dataset.card && itemCards[cell.dataset.card]);
+        if (sl) {
+          // In a bag: say how many, and whether it's worn.
+          const extra = cell.dataset.card
+            ? [Number(cell.dataset.qty) > 1 ? `×${cell.dataset.qty}` : "", cell.dataset.equipped === "1" ? "equipped" : ""].filter(Boolean).join(" · ")
+            : "";
+          gearTip.innerHTML = gearCard(sl) + (extra ? `<div class="tip-meta tip-extra">${B.esc(extra)}</div>` : "");
+          gearTip.classList.add("is-card");
+        } else {
+          gearTip.textContent = cell.dataset.tip;
+          gearTip.classList.remove("is-card");
+        }
         gearTip.hidden = false;
-        gearTip.style.left = Math.min(window.scrollX + r.left, window.scrollX + document.documentElement.clientWidth - 240) + "px";
-        gearTip.style.top  = (window.scrollY + r.bottom + 6) + "px";
+        placeTip(ev);
+      });
+
+      // Just below-right of the cursor, flipped to the other side near the
+      // window's edges. The tooltip is position: fixed, so viewport coordinates.
+      function placeTip(ev) {
+        const gap = 14, vw = document.documentElement.clientWidth, vh = window.innerHeight;
+        const w = gearTip.offsetWidth, h = gearTip.offsetHeight;
+        let x = ev.clientX + gap, y = ev.clientY + gap;
+        if (x + w > vw - 8) x = ev.clientX - gap - w;
+        if (y + h > vh - 8) y = ev.clientY - gap - h;
+        gearTip.style.left = Math.max(8, x) + "px";
+        gearTip.style.top  = Math.max(8, y) + "px";
+      }
+
+      document.addEventListener("mousemove", (ev) => {
+        if (!gearTip.hidden && ev.target.closest(".eq-cell, .inv-cell")) placeTip(ev);
       });
 
       // ── Interaction ──────────────────────────────────────────────────────
@@ -803,6 +923,8 @@
       setInterval(loadGear, GEAR_MS);
       loadAuctions();
       setInterval(loadAuctions, GEAR_MS);
+      loadParty();
+      setInterval(loadParty, PARTY_MS);
       setInterval(() => B.refreshTimes(document), 30000);
     })();
   </script>

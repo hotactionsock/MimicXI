@@ -62,6 +62,31 @@
         </aside>
       </div>
 
+      <section class="market" aria-labelledby="market-title">
+        <div class="market-head">
+          <h2 id="market-title">Auction House</h2>
+          <span class="market-sub" id="market-sub">What the adventurers are selling</span>
+        </div>
+        <div class="market-layout">
+          <div class="market-listings">
+            <div class="bots-toolbar">
+              <input type="search" id="market-search" class="bots-input" placeholder="Find an item…" aria-label="Find an item">
+              <select id="market-sort" class="bots-input" aria-label="Sort listings">
+                <option value="new">Newest</option>
+                <option value="cheap">Cheapest</option>
+                <option value="dear">Most expensive</option>
+                <option value="name">Item name</option>
+              </select>
+            </div>
+            <div id="market-table" class="market-table"><div class="bots-loading">Checking the auction house…</div></div>
+          </div>
+          <aside class="market-trades">
+            <h3 class="section-label">Latest trades</h3>
+            <ol class="feed-list" id="market-trades"><li class="feed-empty">No trades yet.</li></ol>
+          </aside>
+        </div>
+      </section>
+
     </div>
   </section>
 
@@ -163,6 +188,65 @@
       ["bot-search", "bot-job", "bot-sort"].forEach(id =>
         document.getElementById(id).addEventListener("input", renderGrid));
 
+      // ── Auction House ────────────────────────────────────────────────────
+      const MARKET_REFRESH_MS = 60000;
+      let market = { listings: [], trades: [] };
+
+      const gil = n => `${Number(n || 0).toLocaleString()} gil`;
+      const itemIcon = id => `<img class="market-icon" src="/item-icon/${id}" alt="" loading="lazy" onerror="this.style.visibility='hidden'">`;
+
+      function renderMarket() {
+        const query = document.getElementById("market-search").value.trim().toLowerCase();
+        const sort  = document.getElementById("market-sort").value;
+        const list  = market.listings.filter(l => !query || l.name.toLowerCase().includes(query));
+        list.sort(sort === "cheap" ? (a, b) => a.price - b.price
+                : sort === "dear"  ? (a, b) => b.price - a.price
+                : sort === "name"  ? (a, b) => a.name.localeCompare(b.name)
+                :                    (a, b) => b.listed_at - a.listed_at);
+
+        const total   = market.listings.length;
+        const sellers = new Set(market.listings.map(l => l.seller_id)).size;
+        B.setText("market-sub", total
+          ? `${total.toLocaleString()} listing${total === 1 ? "" : "s"} from ${sellers} adventurer${sellers === 1 ? "" : "s"}`
+          : "Nothing for sale from the adventurers right now");
+
+        const table = document.getElementById("market-table");
+        if (!total) {
+          table.innerHTML = `<div class="bots-loading">The adventurers have nothing listed at the moment. Check back once they find something worth selling.</div>`;
+        } else if (!list.length) {
+          table.innerHTML = `<div class="bots-loading">No listings match that search.</div>`;
+        } else {
+          table.innerHTML = `
+            <div class="market-row market-row-head"><span></span><span>Item</span><span>Price</span><span>Seller</span><span>Listed</span></div>
+            ${list.map(l => `
+              <div class="market-row">
+                ${itemIcon(l.item_id)}
+                <span class="market-item">${B.esc(l.name)}${l.stack ? ` <span class="market-stack">×${l.quantity}</span>` : ""}</span>
+                <span class="market-price">${gil(l.price)}${l.cheapest ? `<span class="market-best" title="The cheapest listing of its kind - it sells first">lowest</span>` : ""}</span>
+                <a class="market-seller" href="bot.html?id=${l.seller_id}">${B.esc(l.seller)}</a>
+                <time class="market-when" data-ts="${l.listed_at}">${B.ago(l.listed_at)}</time>
+              </div>`).join("")}`;
+        }
+
+        const trades = document.getElementById("market-trades");
+        trades.innerHTML = market.trades.length ? market.trades.map(t => `
+          <li class="feed-item">
+            <p class="feed-msg"><a class="feed-name" href="bot.html?id=${t.charid}">${B.esc(t.name)}</a>
+              <span class="trade-${B.esc(t.kind)}">${B.esc(t.kind)}</span> ${B.esc(t.item)}${t.price ? ` for ${gil(t.price)}` : ""}</p>
+            <time class="feed-time" data-ts="${t.ts}">${B.ago(t.ts)}</time>
+          </li>`).join("") : `<li class="feed-empty">No trades yet.</li>`;
+      }
+
+      async function loadMarket() {
+        try {
+          market = await B.getJson("/api/bots/market");
+          renderMarket();
+        } catch (e) { /* keep what's shown */ }
+      }
+
+      ["market-search", "market-sort"].forEach(id =>
+        document.getElementById(id).addEventListener("input", renderMarket));
+
       // ── Live feed ────────────────────────────────────────────────────────
       function feedItem(e, fresh) {
         return `
@@ -196,6 +280,8 @@
 
       loadBots();
       loadFeed();
+      loadMarket();
+      setInterval(loadMarket, MARKET_REFRESH_MS);
       setInterval(loadBots, LIST_REFRESH_MS);
       setInterval(loadFeed, FEED_REFRESH_MS);
       setInterval(() => B.refreshTimes(document), 30000);
