@@ -382,6 +382,8 @@ auto GetRealPlayersNearBot(uint32 charId, float radius) -> sol::table;
 auto CountRealPlayersNear(uint16 zoneId, float x, float y, float z, float radius) -> uint32;
 void SetBotAway(uint32 charId, bool away);
 void LogOffBot(uint32 charId, uint32 offlineSec, const std::string& where);
+bool ReserveBotLogOff(uint32 charId);
+auto GetBotPopulation() -> sol::table;
 auto PlanBotGear(uint32 charId, sol::table sets, std::string const& weaponSet) -> uint8;
 auto EquipBotGearSet(uint32 charId, std::string const& name) -> uint8;
 auto GetBotJobInfo(uint32 charId) -> sol::object;
@@ -404,6 +406,7 @@ auto TradeBotItemToNpc(uint32 charId, uint32 npcId, uint16 itemId, uint32 quanti
 auto BrowseBotShop(uint32 charId, uint32 npcId) -> sol::table;
 auto BuyBotShopItem(uint32 charId, uint8 index, uint32 quantity) -> bool;
 auto EvaluateBotGearItem(uint32 charId, uint16 itemId) -> float;
+auto GetBotGearReadiness(uint32 charId) -> sol::table;
 auto IsUsefulBotScroll(uint32 charId, uint16 itemId) -> bool;
 auto GetBotPendingInvite(uint32 charId) -> sol::object;
 auto AnswerBotInvite(uint32 charId, bool accept) -> bool;

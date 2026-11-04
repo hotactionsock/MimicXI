@@ -402,6 +402,8 @@ void init(IPP mapIPP, bool isRunningInCI)
     lua.set_function("CountRealPlayersNear", &luautils::CountRealPlayersNear);
     lua.set_function("SetBotAway", &luautils::SetBotAway);
     lua.set_function("LogOffBot", &luautils::LogOffBot);
+    lua.set_function("ReserveBotLogOff", &luautils::ReserveBotLogOff);
+    lua.set_function("GetBotPopulation", &luautils::GetBotPopulation);
     lua.set_function("PlanBotGear", &luautils::PlanBotGear);
     lua.set_function("EquipBotGearSet", &luautils::EquipBotGearSet);
     lua.set_function("GetBotJobInfo", &luautils::GetBotJobInfo);
@@ -424,6 +426,7 @@ void init(IPP mapIPP, bool isRunningInCI)
     lua.set_function("BrowseBotShop", &luautils::BrowseBotShop);
     lua.set_function("BuyBotShopItem", &luautils::BuyBotShopItem);
     lua.set_function("EvaluateBotGearItem", &luautils::EvaluateBotGearItem);
+    lua.set_function("GetBotGearReadiness", &luautils::GetBotGearReadiness);
     lua.set_function("IsUsefulBotScroll", &luautils::IsUsefulBotScroll);
     lua.set_function("GetBotPendingInvite", &luautils::GetBotPendingInvite);
     lua.set_function("AnswerBotInvite", &luautils::AnswerBotInvite);
@@ -2564,6 +2567,7 @@ sol::table GetBotLevelingZones(uint8 level, uint16 fromZone, uint8 maxHops, sol:
         row["suitable"] = zone.suitable;
         row["hops"]      = zone.hops;
         row["dangerous"] = zone.dangerous;
+        row["value"]     = zone.value;
         table.add(row);
     }
 
@@ -3234,6 +3238,32 @@ void LogOffBot(uint32 charId, uint32 offlineSec, const std::string& where)
     botutils::LogOffBot(charId, offlineSec, where);
 }
 
+// May this bot end its play session now, given the online population
+// (see botutils::ReserveBotLogOff)? A yes holds its place until it logs off.
+bool ReserveBotLogOff(uint32 charId)
+{
+    TracyZoneScoped;
+
+    return botutils::ReserveBotLogOff(charId);
+}
+
+// { target, online, leaving, standby, resting, early, floor } - for !worldbot population.
+sol::table GetBotPopulation()
+{
+    TracyZoneScoped;
+
+    const auto population = botutils::GetBotPopulation();
+    auto       result     = lua.create_table();
+    result["target"]      = population.target;
+    result["online"]      = population.online;
+    result["leaving"]     = population.leaving;
+    result["standby"]     = population.standby;
+    result["resting"]     = population.resting;
+    result["early"]       = population.early;
+    result["floor"]       = population.floor;
+    return result;
+}
+
 // emote: xi.emote id; targetId (optional): who at; textToo (optional, default true).
 bool BotEmote(uint32 charId, uint8 emote, sol::optional<uint32> targetId, sol::optional<bool> textToo)
 {
@@ -3567,6 +3597,20 @@ bool BuyBotShopItem(uint32 charId, uint8 index, uint32 quantity)
     TracyZoneScoped;
 
     return botutils::BuyBotShopItem(charId, index, quantity);
+}
+
+// { weapon, armour, score } 0..1 each - how up to date its gear is for its
+// level (botutils::GetBotGearReadiness).
+sol::table GetBotGearReadiness(uint32 charId)
+{
+    TracyZoneScoped;
+
+    const auto readiness = botutils::GetBotGearReadiness(charId);
+    auto       result    = lua.create_table();
+    result["weapon"]     = readiness.weapon;
+    result["armour"]     = readiness.armour;
+    result["score"]      = readiness.score;
+    return result;
 }
 
 float EvaluateBotGearItem(uint32 charId, uint16 itemId)

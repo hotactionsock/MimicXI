@@ -463,6 +463,113 @@ void destroyBotSession(uint32 charId, bool zoning = false)
 
 } // namespace
 
+namespace
+{
+
+// Bots on their way out (ReserveBotLogOff): charid -> held until (timestamp).
+// A hold lapses if the bot stops asking (its log-off was called off).
+constexpr uint32 kLeavingHoldSec = 20 * 60;
+
+auto botsLeaving() -> std::unordered_map<uint32, uint32>&
+{
+    static std::unordered_map<uint32, uint32> leaving;
+    return leaving;
+}
+
+void pruneBotsLeaving(uint32 now)
+{
+    auto& leaving = botsLeaving();
+    std::erase_if(leaving, [now](const auto& entry)
+                  { return entry.second < now || g_PMapEngine == nullptr || g_PMapEngine->networking().sessions().getSessionByCharId(entry.first) == nullptr; });
+}
+
+// With a gap to fill and nobody rested, a bot away at least this long cuts its
+// break short and comes back early - as players do when friends need them.
+constexpr uint32 kMinRestSec = 60 * 60;
+
+auto populationTarget() -> uint32
+{
+    return settings::get<uint32>("map.WORLDBOTS_POPULATION");
+}
+
+// How far below the target log-offs may take the online count while it waits
+// for rested bots to come back: 5%, at least one.
+auto populationFloor(uint32 target) -> uint32
+{
+    const uint32 dip = std::max<uint32>(1, target / 20);
+    return target > dip ? target - dip : 0;
+}
+
+// Online / standby / resting counts for active bots, across every map process
+// (accounts_sessions holds a row for each live bot session).
+auto countBotPopulation(uint32 now) -> BotPopulation
+{
+    BotPopulation population{};
+    const auto    rset = db::preparedStmt("SELECT CAST(COALESCE(SUM(s.charid IS NOT NULL), 0) AS UNSIGNED) AS online, "
+                                          "CAST(COALESCE(SUM(s.charid IS NULL AND w.logged_out_until <= ?), 0) AS UNSIGNED) AS standby, "
+                                          "CAST(COALESCE(SUM(s.charid IS NULL AND w.logged_out_until > ?), 0) AS UNSIGNED) AS resting, "
+                                          "CAST(COALESCE(SUM(s.charid IS NULL AND w.logged_out_until > ? AND w.logged_out_at + ? <= ?), 0) AS UNSIGNED) AS early "
+                                          "FROM world_bots w LEFT JOIN accounts_sessions s ON s.charid = w.charid WHERE w.active = 1",
+                                          now, now, now, kMinRestSec, now);
+    FOR_DB_SINGLE_RESULT(rset)
+    {
+        population.online  = rset->get<uint32>("online");
+        population.standby = rset->get<uint32>("standby");
+        population.resting = rset->get<uint32>("resting");
+        population.early   = rset->get<uint32>("early");
+    }
+
+    return population;
+}
+
+} // namespace
+
+auto ReserveBotLogOff(uint32 charId) -> bool
+{
+    const uint32 target = populationTarget();
+    if (target == 0)
+    {
+        return true;
+    }
+
+    const uint32 now     = earth_time::timestamp();
+    auto&        leaving = botsLeaving();
+    pruneBotsLeaving(now);
+
+    if (auto it = leaving.find(charId); it != leaving.end())
+    {
+        it->second = now + kLeavingHoldSec;
+        return true;
+    }
+
+    // Once this bot and everyone already leaving have gone: can bots waiting
+    // offline (rested, or away long enough to come back early) refill the
+    // target? If not, it may still go while the dip stays small - so a pool
+    // barely bigger than the target still gets its breaks.
+    const auto    population = countBotPopulation(now);
+    const int64_t remaining  = static_cast<int64_t>(population.online) - static_cast<int64_t>(leaving.size()) - 1;
+    if (remaining + population.standby + population.early < static_cast<int64_t>(target) &&
+        remaining < static_cast<int64_t>(populationFloor(target)))
+    {
+        return false;
+    }
+
+    leaving[charId] = now + kLeavingHoldSec;
+    return true;
+}
+
+auto GetBotPopulation() -> BotPopulation
+{
+    const uint32 now = earth_time::timestamp();
+    pruneBotsLeaving(now);
+
+    auto population    = countBotPopulation(now);
+    population.target  = populationTarget();
+    population.leaving = static_cast<uint32>(botsLeaving().size());
+    population.floor   = population.target > 0 ? populationFloor(population.target) : 0;
+    return population;
+}
+
 void DespawnBotCharacter(uint32 charId)
 {
     destroyBotSession(charId);
@@ -490,7 +597,8 @@ void LogOffBot(uint32 charId, uint32 offlineSec, const std::string& where)
                 std::format(R"({{"where":"{}","zone_id":{},"offline_sec":{}}})", JsonEscape(where), static_cast<uint16>(PChar->getZone()), offlineSec));
 
     destroyBotSession(charId);
-    db::preparedStmt("UPDATE world_bots SET logged_out_until = ? WHERE charid = ?", until, charId);
+    botsLeaving().erase(charId);
+    db::preparedStmt("UPDATE world_bots SET logged_out_until = ?, logged_out_at = ? WHERE charid = ?", until, earth_time::timestamp(), charId);
 }
 
 auto DeleteBotCharacter(uint32 charId) -> bool
@@ -601,12 +709,30 @@ void SpawnPersistentBots()
     std::vector<uint32> toSpawn;
 
     // Bots that are logged off (a play session ended) stay offline until their
-    // time is up - UpdateBotLogins brings them back.
+    // time is up - UpdateBotLogins brings them back. With an online population
+    // set, only that many come back now (those that were online before the
+    // restart first); the rest wait on standby.
+    const uint32 now    = earth_time::timestamp();
+    const uint32 target = populationTarget();
+    uint32       room   = std::numeric_limits<uint32>::max();
+    if (target > 0)
+    {
+        const auto online = countBotPopulation(now).online;
+        room              = online < target ? target - online : 0;
+    }
+
     const auto rset = db::preparedStmt("SELECT w.charid, c.pos_zone FROM world_bots w JOIN chars c ON c.charid = w.charid "
-                                       "WHERE w.active = 1 AND w.logged_out_until <= ?",
-                                       earth_time::timestamp());
+                                       "LEFT JOIN accounts_sessions s ON s.charid = w.charid "
+                                       "WHERE w.active = 1 AND s.charid IS NULL AND w.logged_out_until <= ? "
+                                       "ORDER BY w.logged_out_until ASC, RAND()",
+                                       now);
     FOR_DB_MULTIPLE_RESULTS(rset)
     {
+        if (toSpawn.size() >= room)
+        {
+            break;
+        }
+
         const auto zoneId = rset->get<uint16>("pos_zone");
         if (managedZones.empty() || std::find(managedZones.begin(), managedZones.end(), zoneId) != managedZones.end())
         {
@@ -643,12 +769,41 @@ void UpdateBotLogins()
     }
 
     std::vector<uint32> due;
+    const uint32        now    = earth_time::timestamp();
+    const uint32        target = populationTarget();
 
-    const auto rset = db::preparedStmt("SELECT w.charid, c.pos_zone FROM world_bots w JOIN chars c ON c.charid = w.charid "
-                                       "WHERE w.active = 1 AND w.logged_out_until > 0 AND w.logged_out_until <= ? LIMIT 20",
-                                       earth_time::timestamp());
+    // No target: everyone whose time away is up. With one: just enough to
+    // bring the online count back up - rested bots first, longest away first,
+    // then bots away at least kMinRestSec coming back early.
+    uint32 wanted = 20;
+    if (target > 0)
+    {
+        pruneBotsLeaving(now);
+        const auto online = countBotPopulation(now).online;
+        wanted            = online < target ? std::min<uint32>(20, target - online) : 0;
+        if (wanted == 0)
+        {
+            return;
+        }
+    }
+
+    const auto rset = target > 0
+                          ? db::preparedStmt("SELECT w.charid, c.pos_zone FROM world_bots w JOIN chars c ON c.charid = w.charid "
+                                             "LEFT JOIN accounts_sessions s ON s.charid = w.charid "
+                                             "WHERE w.active = 1 AND s.charid IS NULL AND (w.logged_out_until <= ? OR w.logged_out_at + ? <= ?) "
+                                             "ORDER BY w.logged_out_until > ? ASC, IF(w.logged_out_until > ?, w.logged_out_at, w.logged_out_until) ASC, RAND() "
+                                             "LIMIT 200",
+                                             now, kMinRestSec, now, now, now)
+                          : db::preparedStmt("SELECT w.charid, c.pos_zone FROM world_bots w JOIN chars c ON c.charid = w.charid "
+                                             "WHERE w.active = 1 AND w.logged_out_until > 0 AND w.logged_out_until <= ? LIMIT 20",
+                                             now);
     FOR_DB_MULTIPLE_RESULTS(rset)
     {
+        if (due.size() >= wanted)
+        {
+            break;
+        }
+
         const auto zoneId = rset->get<uint16>("pos_zone");
         if (managedZones.empty() || std::find(managedZones.begin(), managedZones.end(), zoneId) != managedZones.end())
         {
@@ -1060,6 +1215,24 @@ void ensureHuntData()
     g_huntBuilt = true;
 }
 
+// The EXP a spawn is worth on average over the levels it can spawn at that are
+// prey for the bot (see BotPreyValue).
+auto preyValue(const HuntMob& mob, uint8 level, uint8 partySize) -> float
+{
+    float total = 0.0f;
+    int   count = 0;
+    for (int mobLevel = mob.minLevel; mobLevel <= mob.maxLevel; ++mobLevel)
+    {
+        if (IsBotPrey(level, mobLevel, partySize))
+        {
+            total += BotPreyValue(level, mobLevel);
+            ++count;
+        }
+    }
+
+    return count > 0 ? total / count : 0.0f;
+}
+
 // A mob suits a bot if any level it can spawn at is prey for the bot.
 auto suitsLevel(const HuntMob& mob, uint8 level, uint8 partySize) -> bool
 {
@@ -1132,6 +1305,29 @@ auto nearestHomeCity(uint8 nation, uint16 from) -> std::pair<uint16, uint8>
 
 } // namespace
 
+auto BotPreyValue(uint8 botLevel, int32 mobLevel) -> float
+{
+    switch (charutils::CheckMobLevel(botLevel, mobLevel))
+    {
+        case EMobDifficulty::IncrediblyEasyPrey:
+            return 0.15f;
+        case EMobDifficulty::EasyPrey:
+            return 0.3f;
+        case EMobDifficulty::DecentChallenge:
+            return 0.7f;
+        case EMobDifficulty::EvenMatch:
+            return 1.0f;
+        case EMobDifficulty::Tough:
+            return 1.15f;
+        case EMobDifficulty::VeryTough:
+            return 1.25f;
+        case EMobDifficulty::IncrediblyTough:
+            return 1.3f;
+        default:
+            return 0.0f;
+    }
+}
+
 auto IsBotPrey(uint8 botLevel, int32 mobLevel, uint8 partySize) -> bool
 {
     const auto [lowest, highest] = preyBand(partySize);
@@ -1181,11 +1377,13 @@ auto GetBotLevelingZones(uint8 level, xi::ZoneId fromZone, uint8 maxHops, uint8 
 
         uint32 suitable  = 0;
         uint32 dangerous = 0;
+        float  value     = 0.0f;
         for (const auto& mob : it->second)
         {
             if (suitsLevel(mob, level, partySize))
             {
                 ++suitable;
+                value += preyValue(mob, level, partySize);
             }
             else if (threatens(mob, level, partySize))
             {
@@ -1195,16 +1393,17 @@ auto GetBotLevelingZones(uint8 level, xi::ZoneId fromZone, uint8 maxHops, uint8 
 
         if (suitable > 0)
         {
-            result.push_back({ zoneId, suitable, reach.hops, dangerous });
+            result.push_back({ zoneId, suitable, reach.hops, dangerous, value });
         }
     }
 
-    // More prey, fewer hops - and a zone crawling with aggressive mobs that
-    // outclass the bot counts for much less, however much prey it has.
+    // More (EXP-weighted) prey, fewer hops - and a zone crawling with
+    // aggressive mobs that outclass the bot counts for much less, however
+    // much prey it has.
     const auto score = [](const BotLevelingZone& z)
     {
         const float safety = static_cast<float>(z.suitable) / static_cast<float>(z.suitable + 2 * z.dangerous);
-        return static_cast<float>(z.suitable) / (1 + z.hops) * safety;
+        return z.value / (1 + z.hops) * safety;
     };
 
     std::sort(result.begin(), result.end(),
