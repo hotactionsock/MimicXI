@@ -93,7 +93,7 @@ end
 -----------------------------------
 -- Weapon item IDs per tier and family
 -- Tier I–IV: 20001–20036 (9 families × 4 tiers)
--- Kite Shields (PLD armor line): 23936–23939
+-- Kite Shields (PLD armor line): 29912–29915
 -- Tier V capstones: 20037–20046
 -- Tutela (PLD shield capstone): pending
 -----------------------------------
@@ -110,7 +110,7 @@ xi.provingArms.WEAPONS =
         falchion = 20006,
         sceptre  = 20007,
         spatha   = 20008,
-        kite     = 23936,
+        kite     = 29912,
         caligo   = 20002, -- shares nodachi blank
     },
     -- Tier II: Tempered (equip Lv38)
@@ -124,7 +124,7 @@ xi.provingArms.WEAPONS =
         falchion = 20015,
         sceptre  = 20016,
         spatha   = 20017,
-        kite     = 23937,
+        kite     = 29913,
         caligo   = 20011,
     },
     -- Tier III: Forged (equip Lv48)
@@ -138,7 +138,7 @@ xi.provingArms.WEAPONS =
         falchion = 20024,
         sceptre  = 20025,
         spatha   = 20026,
-        kite     = 23938,
+        kite     = 29914,
         caligo   = 20020,
     },
     -- Tier IV: Resolute (equip Lv58)
@@ -152,7 +152,7 @@ xi.provingArms.WEAPONS =
         falchion = 20033,
         sceptre  = 20034,
         spatha   = 20035,
-        kite     = 23939,
+        kite     = 29915,
         caligo   = 20029,
     },
     -- Tier V: Proven capstones (equip Lv73, augment slot)

@@ -29,6 +29,7 @@
 #include "ai/states/range_state.h"
 #include "ai/states/weaponskill_state.h"
 #include "enmity_container.h"
+#include "entities/trust_entity.h"
 #include "notoriety_container.h"
 #include "spell.h"
 #include "utils/battleutils.h"
@@ -498,6 +499,16 @@ auto CGambitsContainer::Tick(timer::time_point tick) -> Task<void>
                 if (action.select == G_SELECT::SPECIFIC)
                 {
                     if (ability::GetAbility(action.select_arg) == nullptr)
+                    {
+                        canExecute[i] = false;
+                    }
+                    // Player-authored (mimic) trusts can pick any ability from the
+                    // client's list, so gate on the trust's real main/sub job and
+                    // level - i.e. its level-sync - the same way a player's learned
+                    // ability table is. Scripted trusts are curated and skip this.
+                    else if (POwner->objtype == TYPE_TRUST &&
+                             static_cast<CTrustEntity*>(POwner)->m_MimicSourceCharId != 0 &&
+                             !ability::CanLearnAbility(POwner, action.select_arg))
                     {
                         canExecute[i] = false;
                     }

@@ -22,6 +22,13 @@
 #pragma once
 
 #include "common/cbasetypes.h"
+#include "common/types/position.h"
+
+#include <optional>
+#include <string>
+
+class CBasicPacket;
+class CCharEntity;
 
 // Live view of world bots for the website (tools/web_creator: watch.html).
 //
@@ -37,5 +44,25 @@ namespace botutils
 
 // Writes snapshots for every bot being watched (map engine timer).
 void UpdateBotWatch();
+
+// Is this bot being watched right now (as of the last update)? Lets the Lua
+// AI spend effort on a debug note only for watched bots.
+auto IsBotWatched(uint32 charId) -> bool;
+
+// Battle log for the live view: a combat packet the game would have sent to
+// this watched bot's client (0x028 actions, 0x029 / 0x02D battle messages) -
+// kept if it involves the bot, its party or their pets, and sent with its
+// snapshot as "battle" for the website to print as the in-game log would.
+// Called from CCharEntity::pushPacket, where a bot's packets are dropped.
+void CaptureBotBattlePacket(CCharEntity* PChar, CBasicPacket& packet);
+
+// The Lua AI's own account of what a watched bot is doing (goal, travel,
+// party state, recent decisions) - sent with its snapshot as "ai".
+void SetBotWatchNote(uint32 charId, const std::string& note);
+
+// Where a watched bot's party is camping - or heading to camp - for EXP: the
+// zone, and the spot once its leader has picked one. Sent with its snapshot as
+// "camp" for the live view's map pin. zoneId 0 = none.
+void SetBotWatchCamp(uint32 charId, uint16 zoneId, std::optional<position_t> spot);
 
 } // namespace botutils

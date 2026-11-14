@@ -69,4 +69,13 @@ public:
     {
         return std::nullopt;
     }
+
+    // Which island of the navmesh `pos` is on: polygons joined by walkable
+    // links share one, so two points with different islands have no route
+    // between them at all (a cliff the mesh doesn't climb). 0 = unknown - no
+    // polygon near it, or no navmesh. Labelled once, on first use.
+    virtual auto islandOf([[maybe_unused]] const position_t& pos) const -> uint32
+    {
+        return 0;
+    }
 };

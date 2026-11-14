@@ -11,7 +11,7 @@ xi.fate.zones = xi.fate.zones or {}
 xi.fate.zones[xi.zone.EAST_RONFAURE] =
 {
     zoneName    = "East_Ronfaure",
-    spawnChance = 0.35,
+    spawnChance = 0.15,
     minCooldown = 600,
     region      = "STARTER_ZULKHEIM",
 
@@ -858,7 +858,7 @@ xi.fate.zones[xi.zone.EAST_RONFAURE] =
 
             area = { 733, -59, 400, 110 },
 
-            entryPos = {{ 733.415, -59.684, 400.727, 129 }, -- !pos 733.415 -59.684 400.727 101
+            entryPos = { 733.415, -59.684, 400.727, 129 }, -- !pos 733.415 -59.684 400.727 101
 
             mobs =
             {
@@ -922,5 +922,4 @@ xi.fate.zones[xi.zone.EAST_RONFAURE] =
             },
         },
     },
-	},
 }

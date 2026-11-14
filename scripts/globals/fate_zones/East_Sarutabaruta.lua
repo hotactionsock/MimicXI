@@ -11,7 +11,7 @@ xi.fate.zones = xi.fate.zones or {}
 xi.fate.zones[xi.zone.EAST_SARUTABARUTA] =
 {
     zoneName    = "East_Sarutabaruta",
-    spawnChance = 0.35,
+    spawnChance = 0.15,
     minCooldown = 600,
     region      = "STARTER_ZULKHEIM",
 
@@ -303,7 +303,7 @@ xi.fate.zones[xi.zone.EAST_SARUTABARUTA] =
         -----------------------------------
         {
             id          = "ES_BOSS_01",
-            name        = "Savanna Matriarch",
+            name        = "Womandragora!",
             level       = 16,
             duration    = 900,
             chainOnly   = false,
@@ -348,7 +348,8 @@ xi.fate.zones[xi.zone.EAST_SARUTABARUTA] =
                     -- rabbit) - clearly a mismatch for "an ancient Mandragora
                     -- of immense size"; using the adult Mandragora template
                     -- instead, matching the flavour text.
-                    templateName = "Mandragora",
+                    templateName = "Korrigan",
+                    templateZoneId = 153,
                     name         = string.char(0xA6) .. "The Matriarch",
                     count        = 1,
                     isBoss       = true,
@@ -394,24 +395,16 @@ xi.fate.zones[xi.zone.EAST_SARUTABARUTA] =
                 victory =
                 {
                     guaranteed = { xi.item.THREE_LEAF_MANDRAGORA_BUD },
-                    bronze = { { xi.item.THREE_LEAF_MANDRAGORA_BUD, 240 },
-                               { xi.item.TWO_LEAF_MANDRAGORA_BUD,  150 } },
-                    silver = { { xi.item.THREE_LEAF_MANDRAGORA_BUD, 240 },
-                               { xi.item.FOUR_LEAF_MANDRAGORA_BUD, 150 },
-                               { xi.item.TWO_LEAF_MANDRAGORA_BUD,  200 } },
-                    gold   = { { xi.item.FOUR_LEAF_MANDRAGORA_BUD, 200 },
-                               { xi.item.THREE_LEAF_MANDRAGORA_BUD, 240 },
-                               { xi.item.TWO_LEAF_MANDRAGORA_BUD,  200 },
-							   { xi.item.FIELDWARDEN_CAP,  100 },
-                               { xi.item.YAGUDO_BEAD_NECKLACE,     100 } },
+                    bronze = { { xi.item.THREE_LEAF_MANDRAGORA_BUD, 240 }, { xi.item.TWO_LEAF_MANDRAGORA_BUD, 150 } },
+                    silver = { { xi.item.THREE_LEAF_MANDRAGORA_BUD, 240 }, { xi.item.FOUR_LEAF_MANDRAGORA_BUD, 150 }, { xi.item.TWO_LEAF_MANDRAGORA_BUD, 240 } },
+                    gold   = { { xi.item.FOUR_LEAF_MANDRAGORA_BUD, 240 }, { xi.item.THREE_LEAF_MANDRAGORA_BUD, 240 }, { xi.item.TWO_LEAF_MANDRAGORA_BUD, 240 }, { xi.item.FIELDWARDEN_CAP, 100 }, { xi.item.YAGUDO_BEAD_NECKLACE, 100 } },
                 },
                 fail =
                 {
                     guaranteed = {},
                     bronze = {},
-                    silver = { { xi.item.TWO_LEAF_MANDRAGORA_BUD,   50 } },
-                    gold   = { { xi.item.THREE_LEAF_MANDRAGORA_BUD, 100 },
-                               { xi.item.TWO_LEAF_MANDRAGORA_BUD,   50 } },
+                    silver = { { xi.item.TWO_LEAF_MANDRAGORA_BUD, 50 } },
+                    gold   = { { xi.item.THREE_LEAF_MANDRAGORA_BUD, 100 }, { xi.item.TWO_LEAF_MANDRAGORA_BUD, 50 } },
                 },
             },
         },
@@ -912,6 +905,71 @@ xi.fate.zones[xi.zone.EAST_SARUTABARUTA] =
                     silver = { { xi.item.YAGUDO_FEATHER,           50 } },
                     gold   = { { xi.item.YAGUDO_BEAD_NECKLACE,    100 },
                                { xi.item.YAGUDO_FEATHER,           50 } },
+                },
+            },
+        },
+
+        -----------------------------------
+        -- Honey Bee Lovely
+        -----------------------------------
+        {
+            id          = "ES_BEE_01",
+            name        = "Honey Bee Lovely",
+            level       = 7,
+            duration    = 600,
+            chainOnly   = false,
+            progressVal = 1,
+            mapPos      = "H-11",
+
+            objective = { type = "kill", count = 12 },
+
+            area = { -1.339, -3.500, -425.616, 50 },
+
+            entryPos = { -1.339, -3.500, -425.616, 112 }, -- !pos -1.339 -3.500 -425.616 116
+
+            mobs =
+            {
+                {
+                    templateName = "Bumblebee",
+                    name        = string.char(0xA6) .. "Honeybee",
+                    count       = 12,
+                    spawnPoints =
+                    {
+                    },
+                },
+            },
+
+            rewards =
+            {
+                victory =
+                {
+                    gold   = { exp = 750 },
+                    silver = { exp = 400 },
+                    bronze = { exp = 200 },
+                },
+                fail =
+                {
+                    gold   = { exp = 250 },
+                    silver = { exp = 125 },
+                    bronze = { exp = 60 },
+                },
+            },
+
+            loot =
+            {
+                victory =
+                {
+                    guaranteed = { xi.item.GIANT_STINGER },
+                    bronze = { { xi.item.INSECT_WING, 100 } },
+                    silver = { { xi.item.INSECT_WING, 150 }, { xi.item.BEEHIVE_CHIP, 50 } },
+                    gold   = { { xi.item.BEEHIVE_CHIP, 100 }, { xi.item.INSECT_WING, 240 } },
+                },
+                fail =
+                {
+                    guaranteed = {},
+                    bronze = {},
+                    silver = { { xi.item.BEEHIVE_CHIP, 10 } },
+                    gold   = { { xi.item.BEEHIVE_CHIP, 50 } },
                 },
             },
         },

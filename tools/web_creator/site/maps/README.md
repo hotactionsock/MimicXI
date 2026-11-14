@@ -17,6 +17,12 @@ NPC markers on their zone pages. Any map without enough markers is downloaded
 but listed for calibrating by hand. Calibrations you make by hand are never
 overwritten (unless you pass `--overwrite`).
 
+**Maps the wiki doesn't have:** run `python tools/extract_remapster_dats.py
+<pack.zip>` with a Remapster DAT pack (the client-side one, e.g.
+`remapster-dats-pack-1-2-2048.zip`). It writes every map that isn't already
+here as `<zoneid>_<floor>.png`. The pack has no coordinates, so calibrate
+these by hand (below).
+
 Otherwise, line each image up with the game's coordinates on `mapcal.html` (signed
 in as an admin account): click three or more spots on the map and enter their
 in-game positions (`!where` shows yours in game), or use the spawn points it

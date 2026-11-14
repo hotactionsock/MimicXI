@@ -30,9 +30,11 @@
 #include "utils/botcombat.h"
 #include "map_constants.h"
 #include "navmesh/navmesh.h"
+#include "party.h"
 #include "zone.h"
 
 #include <algorithm>
+#include <cmath>
 #include <utility>
 
 namespace
@@ -98,6 +100,13 @@ auto CWorldBotController::Tick(const timer::time_point tick) -> Task<void>
         co_return;
     }
 
+    // On the move: open any door it walks through (twice a second).
+    if (wanderTarget_ && tick >= doorCheckAt_)
+    {
+        doorCheckAt_ = tick + std::chrono::milliseconds(500);
+        botutils::OpenBotDoorsNear(PChar);
+    }
+
     if (wanderTarget_ && POwner->PAI->PathFind)
     {
         if (!POwner->PAI->PathFind->IsFollowingPath())
@@ -143,6 +152,81 @@ namespace
 constexpr auto   kChaseStallTime = std::chrono::seconds(8); // no closer in this long = can't get there
 constexpr uint32 kUnreachableSec = 180;                     // ...then leave that mob alone this long
 
+// Melee spacing: stand at the edge of the target's reach, not inside it.
+constexpr float kStandInset     = 1.0f;                     // stand this far inside melee range (the edge, not the centre)
+constexpr float kTooCloseInset  = 2.2f;                     // closer than range minus this = inside its body: step out
+constexpr float kSpreadYalms    = 1.6f;                     // party members closer than this to the spot crowd it
+constexpr auto  kStandOffEvery  = std::chrono::milliseconds(2500); // at most one step out this often
+
+// Where to stand: on the target's reach circle, on the bot's side of it -
+// turned a little (up to 60 degrees) away from party members already there,
+// so a party fans out round the mob rather than piling into one spot.
+// atBack: right behind it (the way it faces, reversed - worldAngle's
+// convention: rotation r faces atan2 angle -r * pi / 128).
+auto meleeSpot(CCharEntity* PChar, CBattleEntity* PTarget, float standDist, bool atBack = false) -> position_t
+{
+    const float dx    = PChar->loc.p.x - PTarget->loc.p.x;
+    const float dz    = PChar->loc.p.z - PTarget->loc.p.z;
+    const float facing = -static_cast<float>(PTarget->loc.p.rotation) * 3.14159265f / 128.0f;
+    const float base  = atBack                       ? facing + 3.14159265f
+                        : (dx * dx + dz * dz) > 0.01f ? std::atan2(dz, dx)
+                                                      : static_cast<float>(PChar->id % 628) / 100.0f;
+    const auto  spotAt = [&](float angle)
+    {
+        position_t p = PTarget->loc.p;
+        p.x += std::cos(angle) * standDist;
+        p.z += std::sin(angle) * standDist;
+        return p;
+    };
+
+    const auto crowding = [&](const position_t& spot)
+    {
+        int crowd = 0;
+        if (PChar->PParty)
+        {
+            for (auto* PMember : PChar->PParty->members)
+            {
+                if (PMember != nullptr && PMember != PChar && PMember->loc.zone == PChar->loc.zone &&
+                    distance(PMember->loc.p, spot) < kSpreadYalms)
+                {
+                    ++crowd;
+                }
+            }
+        }
+        return crowd;
+    };
+
+    constexpr float kStep = 0.5236f; // 30 degrees
+    position_t best      = spotAt(base);
+    int        bestCrowd = crowding(best);
+    for (const float offset : { kStep, -kStep, 2 * kStep, -2 * kStep })
+    {
+        if (bestCrowd == 0)
+        {
+            break;
+        }
+
+        const auto spot  = spotAt(base + offset);
+        const int  crowd = crowding(spot);
+        if (crowd < bestCrowd)
+        {
+            best      = spot;
+            bestCrowd = crowd;
+        }
+    }
+
+    // Onto the floor (a spot over a ledge or in a wall is no use).
+    if (auto* zone = PChar->loc.zone; zone && zone->navMesh())
+    {
+        if (const auto floor = zone->navMesh()->findClosestValidPoint(best); floor && distance(*floor, best) < 1.5f)
+        {
+            best = *floor;
+        }
+    }
+
+    return best;
+}
+
 } // namespace
 
 void CWorldBotController::tickCombatMovement()
@@ -186,12 +270,49 @@ void CWorldBotController::tickCombatMovement()
         return;
     }
 
+    // Melee: inside the target's body (it walked onto it, or it ran in
+    // too far) - step back out to the edge of its reach, round the side
+    // other party members aren't on. Not while the target is moving (it'd
+    // only follow), and not for casters standing off.
+    const bool meleeStance = combatRange_ <= melee;
+    const bool targetStill = PTarget->PAI == nullptr || PTarget->PAI->PathFind == nullptr || !PTarget->PAI->PathFind->IsFollowingPath();
+
+    // Flanking (Sneak Attack): in reach but not at its back - walk round to
+    // it. Only while it stands still (it faces whoever it's fighting).
+    const bool flanking = meleeStance && m_Tick < flankUntil_;
+    if (flanking && targetStill && dist <= range + 1.0f && !behind(PChar->loc.p, PTarget->loc.p, 64) &&
+        (!path->IsFollowingPath() || m_Tick - flankMovedAt_ > std::chrono::seconds(2)))
+    {
+        flankMovedAt_ = m_Tick;
+        if (path->PathTo(meleeSpot(PChar, PTarget, range - kStandInset, true), PATHFLAG_NONE))
+        {
+            path->FollowPath(m_Tick);
+            return;
+        }
+    }
+    if (meleeStance && targetStill && dist < range - kTooCloseInset && !path->IsFollowingPath() && m_Tick - standOffAt_ > kStandOffEvery)
+    {
+        standOffAt_ = m_Tick;
+        if (path->PathTo(meleeSpot(PChar, PTarget, range - kStandInset), PATHFLAG_NONE))
+        {
+            path->FollowPath(m_Tick);
+            return;
+        }
+    }
+
     if (dist <= range - 0.3f)
     {
+        if (path->IsFollowingPath() && dist >= range - kTooCloseInset && (!flanking || behind(PChar->loc.p, PTarget->loc.p, 64)))
+        {
+            path->Clear(); // in reach and clear of its body - stop here
+        }
+
         if (path->IsFollowingPath())
         {
-            path->Clear();
+            path->FollowPath(m_Tick); // still stepping out
+            return;
         }
+
         path->LookAt(PTarget->loc.p);
         return;
     }
@@ -200,7 +321,18 @@ void CWorldBotController::tickCombatMovement()
     if (!path->IsFollowingPath() || distance(chaseAim_, PTarget->loc.p) > 2.0f)
     {
         chaseAim_ = PTarget->loc.p;
-        path->PathAround(PTarget->loc.p, std::max(range - 1.0f, 0.5f), PATHFLAG_RUN);
+        if (meleeStance && dist < 12.0f)
+        {
+            // Close: run to a spot of its own on the reach circle.
+            if (!path->PathTo(meleeSpot(PChar, PTarget, range - kStandInset, flanking), PATHFLAG_RUN))
+            {
+                path->PathAround(PTarget->loc.p, std::max(range - kStandInset, 0.5f), PATHFLAG_RUN);
+            }
+        }
+        else
+        {
+            path->PathAround(PTarget->loc.p, std::max(range - kStandInset, 0.5f), PATHFLAG_RUN);
+        }
     }
 
     if (path->IsFollowingPath())
@@ -284,6 +416,11 @@ void CWorldBotController::ClearWanderTarget()
 void CWorldBotController::SetCombatRange(float yalms)
 {
     combatRange_ = std::max(yalms, 0.0f);
+}
+
+void CWorldBotController::SetFlank(std::chrono::milliseconds duration)
+{
+    flankUntil_ = duration.count() > 0 ? m_Tick + duration : timer::time_point{};
 }
 
 auto CWorldBotController::SenseDue(const timer::time_point now) -> bool

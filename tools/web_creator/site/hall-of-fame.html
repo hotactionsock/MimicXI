@@ -1,0 +1,97 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Hall of Fame - MimicXI</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:ital,wght@0,400;0,500;0,600;1,400&family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="styles.css">
+  <link rel="stylesheet" href="bots.css">
+  <script>window.MIMIC_API_BASE = "";</script>
+</head>
+<body data-screen-label="Hall of Fame">
+
+  <section class="page-hero">
+    <div class="container">
+      <a class="back-link" href="leaderboards.html">← Leaderboards</a>
+      <span class="eyebrow">The living world</span>
+      <h1>Hall of Fame</h1>
+      <p class="lede">The first three adventurers to reach each milestone - first to level 75, first of every job, first masters of their craft. Leaderboards change; these places are kept for good.</p>
+      <p class="hall-season" id="hall-season"></p>
+    </div>
+  </section>
+
+  <section class="bots-shell">
+    <div class="container">
+      <div id="hall" aria-live="polite">
+        <div class="bots-loading">Unrolling the honour rolls…</div>
+      </div>
+    </div>
+  </section>
+
+  <script src="shell.js"></script>
+  <script src="tweaks.js"></script>
+  <script src="bots-common.js"></script>
+  <script>
+    (function () {
+      const B = window.MimicBots;
+      const REFRESH_MS = 60000;
+      const PLACE_NAMES = ["", "1st", "2nd", "3rd"];
+
+      function when(ts) {
+        const d = new Date(ts * 1000);
+        return d.toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" });
+      }
+
+      function place(e) {
+        const name = e.retired
+          ? `<span class="board-name hall-retired" title="Retired">${B.esc(e.name)}</span>`
+          : `<a class="board-name" href="bot.html?id=${e.charid}">${B.esc(e.name)}</a>`;
+        const sub = [e.detail, when(e.ts), e.retired ? "retired" : ""].filter(Boolean).map(B.esc).join(" · ");
+        return `
+          <li class="board-row hall-row hall-place-${e.place}">
+            <span class="hall-medal" title="${PLACE_NAMES[e.place]} place">${e.place}</span>
+            ${B.avatar(e, "board-avatar")}
+            <span class="board-who">${name}<span class="board-sub">${sub}</span></span>
+          </li>`;
+      }
+
+      function open(n) {
+        return `
+          <li class="board-row hall-row hall-open">
+            <span class="hall-medal">${n}</span>
+            <span class="board-who"><span class="board-sub">Unclaimed</span></span>
+          </li>`;
+      }
+
+      function card(m, places) {
+        const rows = m.entries.map(place);
+        for (let n = m.entries.length + 1; n <= places; n++) rows.push(open(n));
+        return `
+          <section class="board-card hall-card${m.entries.length ? "" : " is-unclaimed"}">
+            <h2 class="board-title">${B.esc(m.label)}</h2>
+            <ol class="board-list">${rows.join("")}</ol>
+          </section>`;
+      }
+
+      async function load() {
+        const root = document.getElementById("hall");
+        try {
+          const d = await B.getJson("/api/bots/hall-of-fame");
+          document.getElementById("hall-season").textContent = `Season ${d.season}`;
+          root.innerHTML = (d.groups || []).map(g => `
+            <h2 class="boards-section hall-section">${B.esc(g.label)}</h2>
+            <div class="boards-grid${g.key === "jobs" ? " hall-jobs" : ""}">${g.milestones.map(m => card(m, d.places || 3)).join("")}</div>`).join("");
+        } catch (e) {
+          root.innerHTML = `<div class="bots-loading">The Hall of Fame is unavailable right now.</div>`;
+        }
+      }
+
+      load();
+      setInterval(load, REFRESH_MS);
+    })();
+  </script>
+</body>
+</html>

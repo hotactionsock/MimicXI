@@ -1,0 +1,204 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Chronicle - MimicXI</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:ital,wght@0,400;0,500;0,600;1,400&family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="styles.css">
+  <link rel="stylesheet" href="bots.css">
+  <script>window.MIMIC_API_BASE = "";</script>
+</head>
+<body data-screen-label="Chronicle">
+
+  <section class="page-hero">
+    <div class="container">
+      <a class="back-link" href="bots.html">← Adventurers</a>
+      <span class="eyebrow">The living world</span>
+      <h1>Chronicle</h1>
+      <p class="lede">What the adventurers of Vana'diel have been up to: rare drops and party wipes, new friendships and old grudges, and the day's awards.</p>
+      <p class="bots-hero-links"><a class="btn btn-primary" href="spotlight.html">&#9733; Spotlight →</a> <a class="btn btn-ghost" href="hunts.html">Hunt board →</a> <a class="btn btn-ghost" href="friends.html">Friendships →</a> <a class="btn btn-ghost" href="hall-of-fame.html">Hall of Fame →</a></p>
+    </div>
+  </section>
+
+  <section class="bots-shell">
+    <div class="container"><div class="follow-strip" id="follow-strip" hidden></div></div>
+    <div class="container chron-layout">
+      <div>
+        <h2 class="boards-section">The news</h2>
+        <div class="chron-filters" id="chron-filters"></div>
+        <ol class="chron-feed" id="chron-feed" aria-live="polite"><li class="bots-loading">Gathering the news…</li></ol>
+      </div>
+      <aside>
+        <h2 class="boards-section">Gatherings</h2>
+        <p class="chron-note">Linkshell meetings and the Jeuno social - times in your timezone.</p>
+        <ol class="chron-feed" id="chron-upcoming"><li class="bots-loading">Checking the calendar...</li></ol>
+        <div id="chron-lsr-wrap" hidden>
+          <h2 class="boards-section">Linkshell rivalries</h2>
+          <ol class="chron-feed" id="chron-lsr"></ol>
+        </div>
+        <h2 class="boards-section">Fiercest feuds</h2>
+        <p class="chron-note">The last seven days.</p>
+        <ol class="chron-feed" id="chron-feuds"></ol>
+        <h2 class="boards-section">Today's awards</h2>
+        <p class="chron-note">The last 24 hours, refreshed every few minutes.</p>
+        <div id="chron-awards"><div class="bots-loading">Polishing the trophies…</div></div>
+      </aside>
+    </div>
+  </section>
+
+  <script src="shell.js"></script>
+  <script src="tweaks.js"></script>
+  <script src="bots-common.js"></script>
+  <script>
+    (function () {
+      const B = window.MimicBots;
+      const KINDS = {
+        hall: ["Hall of Fame", "is-hall"], nm: ["Notorious monster", "is-nm"], wipe: ["Wipe", "is-wipe"],
+        level: ["Level", "is-level"], job: ["New job", "is-job"], linkshell: ["Linkshell", "is-ls"],
+        celebration: ["Celebration", "is-cheer"], friendship: ["Friendship", "is-friend"], rivalry: ["Rivalry", "is-rival"],
+        feud: ["Feud", "is-rival"], gathering: ["Gathering", "is-ls"], mentor: ["Mentoring", "is-friend"], ls_rivalry: ["Linkshell rivalry", "is-rival"],
+      };
+      let items = [];
+      let filter = "";
+
+      // The headline, with every adventurer named in it linking to their page.
+      function headline(item) {
+        let html = B.esc(item.text);
+        const people = [...item.people].sort((a, b) => b.name.length - a.name.length);
+        for (const p of people) {
+          const name = B.esc(p.name);
+          html = html.split(name).join(`\u0000${p.charid}\u0001`);
+        }
+        return html.replace(/\u0000(\d+)\u0001/g, (_, id) => {
+          const p = item.people.find(x => String(x.charid) === id);
+          return `<a class="feed-name" href="bot.html?id=${id}">${B.esc(p ? p.name : "?")}</a>`;
+        });
+      }
+
+      function followed(item) {
+        const ids = B.follows();
+        return ids.length && item.people.some(p => ids.includes(Number(p.charid)));
+      }
+      B.followStrip(document.getElementById("follow-strip"));
+      document.addEventListener("mimic:following", () => { if (items.length) { renderFilters(); renderFeed(); } });
+
+      function renderFilters() {
+        const counts = {};
+        for (const i of items) counts[i.kind] = (counts[i.kind] || 0) + 1;
+        const mine = items.filter(followed).length;
+        const chips = [["", "Everything", items.length]].concat(mine ? [["_following", "★ Following", mine]] : []).concat(Object.keys(KINDS).filter(k => counts[k]).map(k => [k, KINDS[k][0], counts[k]]));
+        document.getElementById("chron-filters").innerHTML = chips.map(([k, label, n]) =>
+          `<button type="button" class="filter-chip${filter === k ? " is-active" : ""}" data-kind="${k}">${B.esc(label)} <span class="console-meta">${n}</span></button>`).join("");
+      }
+
+      function renderFeed() {
+        const shown = items.filter(i => !filter || (filter === "_following" ? followed(i) : i.kind === filter));
+        document.getElementById("chron-feed").innerHTML = shown.length ? shown.map(i => {
+          const [label, cls] = KINDS[i.kind] || [i.kind, ""];
+          const lead = i.people[0];
+          return `
+            <li class="chron-item ${cls}">
+              ${lead ? B.avatar(lead, "board-avatar") : ""}
+              <div class="chron-body">
+                <span class="chron-kind">${B.esc(label)}</span>
+                <p class="chron-text">${headline(i)}</p>
+                <time class="chron-time" data-ts="${i.ts}">${B.ago(i.ts)}</time>
+              </div>
+            </li>`;
+        }).join("") : `<li class="bots-loading">Nothing to report yet.</li>`;
+      }
+
+      document.getElementById("chron-filters").addEventListener("click", ev => {
+        const b = ev.target.closest("[data-kind]");
+        if (!b) return;
+        filter = b.dataset.kind;
+        renderFilters();
+        renderFeed();
+      });
+
+      function fmt(n) { return Number(n).toLocaleString(); }
+
+      async function loadAwards() {
+        const root = document.getElementById("chron-awards");
+        try {
+          const d = await B.getJson("/api/chronicle/awards");
+          root.innerHTML = (d.awards || []).map(a => {
+            const [win, ...rest] = a.top;
+            return `
+              <section class="board-card chron-award">
+                <h3 class="board-title">${B.esc(a.title)}</h3>
+                <div class="chron-winner">
+                  ${B.avatar(win, "board-avatar")}
+                  <span class="board-who"><a class="board-name" href="bot.html?id=${win.charid}">${B.esc(win.name)}</a>
+                    <span class="board-sub">${fmt(win.count)} ${B.esc(a.unit)}</span></span>
+                </div>
+                <p class="chron-quip">"${B.esc(a.quip)}"</p>
+                ${rest.length ? `<p class="chron-runners">Runners-up: ${rest.map(r => `<a href="bot.html?id=${r.charid}">${B.esc(r.name)}</a> (${fmt(r.count)})`).join(", ")}</p>` : ""}
+              </section>`;
+          }).join("") || `<div class="bots-loading">No awards yet today.</div>`;
+        } catch (e) {
+          root.innerHTML = `<div class="bots-loading">The awards are unavailable right now.</div>`;
+        }
+      }
+
+      async function loadNews() {
+        try {
+          const d = await B.getJson("/api/chronicle/news");
+          items = d.items || [];
+          renderFilters();
+          renderFeed();
+        } catch (e) {
+          document.getElementById("chron-feed").innerHTML = `<li class="bots-loading">The news is unavailable right now.</li>`;
+        }
+      }
+
+      async function loadSocial() {
+        try {
+          const d = await B.getJson("/api/chronicle/social");
+          const when = ts => new Date(ts * 1000).toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" });
+          document.getElementById("chron-upcoming").innerHTML = (d.upcoming || []).map(u => `
+            <li class="chron-item ${u.kind === "dance" ? "is-cheer" : "is-ls"}">
+              <div class="chron-body">
+                <span class="chron-kind">${u.live ? "Happening now" : when(u.start)}</span>
+                <p class="chron-text"><strong>${B.esc(u.name)}</strong> · ${B.esc(u.zone)}</p>
+                <span class="chron-time">${u.attending ? `${u.attending} adventurer${u.attending === 1 ? "" : "s"} ${u.live ? "there" : "on the way"}` : (u.live ? "nobody's turned up yet" : "")}</span>
+              </div>
+            </li>`).join("") || `<li class="bots-loading">Nothing planned.</li>`;
+          const lsr = d.ls_rivals || [];
+          document.getElementById("chron-lsr-wrap").hidden = !lsr.length;
+          const lsLink = l => `<a class="feed-name" href="linkshell.html?id=${l.id}"${l.color ? ` style="color:${B.esc(l.color)}"` : ""}>${B.esc(l.name)}</a>`;
+          document.getElementById("chron-lsr").innerHTML = lsr.map(r => `
+            <li class="chron-item is-rival">
+              <div class="chron-body">
+                <p class="chron-text">${lsLink(r.a)} <strong class="feud-score">vs</strong> ${lsLink(r.b)}</p>
+                <span class="chron-time">${r.declared ? "Declared rivals" : "Tension building"} · bad blood ${r.value}</span>
+              </div>
+            </li>`).join("");
+          document.getElementById("chron-feuds").innerHTML = (d.feuds || []).map(f => `
+            <li class="chron-item is-rival">
+              <div class="chron-body">
+                <p class="chron-text"><a class="feed-name" href="bot.html?id=${f.a.charid}">${B.esc(f.a.name)}</a>
+                  <strong class="feud-score">${f.score[0]} – ${f.score[1]}</strong>
+                  <a class="feed-name" href="bot.html?id=${f.b.charid}">${B.esc(f.b.name)}</a></p>
+                <span class="chron-time">${B.esc(f.last)} · <time data-ts="${f.ts}">${B.ago(f.ts)}</time></span>
+              </div>
+            </li>`).join("") || `<li class="bots-loading">No feuds this week - yet.</li>`;
+        } catch (e) {
+          document.getElementById("chron-upcoming").innerHTML = `<li class="bots-loading">The calendar is unavailable right now.</li>`;
+        }
+      }
+
+      loadNews();
+      loadAwards();
+      loadSocial();
+      setInterval(loadSocial, 60000);
+      setInterval(loadNews, 60000);
+      setInterval(loadAwards, 180000);
+      setInterval(() => B.refreshTimes(document), 30000);
+    })();
+  </script>
+</body>
+</html>

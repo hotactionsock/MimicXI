@@ -84,39 +84,59 @@ rules.CONDITION_LIST =
     { name = 'random',    label = 'Random chance %' },
 }
 
--- Curated status-effect whitelist for the status/notstatus condition. Kept
--- small on purpose (xi.effect has ~700 entries): this is what the addon's
--- dropdown offers AND what validateRaw accepts from it. A chat-typed rule
--- (resolveCondition below) is limited to the same list, so what you can type
--- and what you can click always agree. Covers both debuffs (has X - dispel/
--- -na triggers) and buffs (LACKS X - e.g. a WHM keeping Haste up checks
--- "party notstatus:haste"): STATUS/NOT_STATUS is the same generic engine
--- condition either way, this list is just which effects are exposed.
-rules.STATUSES =
+-- Status-effect whitelist for the status/notstatus condition. Built from
+-- EVERY entry in xi.effect (~700), not a hand-curated subset - a trust
+-- should be able to react to any buff/debuff a spell or job ability can
+-- actually apply (e.g. self notstatus:focus -> use Focus), and hand-picking
+-- them one at a time just means new content keeps arriving "missing" from
+-- the list. Only a tiny denylist of ids that are not a real appliable
+-- combat status are dropped: KO (the death marker itself), NONE (an
+-- explicit no-effect sentinel), and MACRO_TEST (a QA-only enum entry).
+-- This is what the addon's dropdown offers AND what validateRaw accepts
+-- from it. A chat-typed rule (resolveCondition below) is limited to the
+-- same list, so what you can type and what you can click always agree.
+-- Covers both debuffs (has X - dispel/-na triggers) and buffs (LACKS X -
+-- e.g. a WHM keeping Haste up checks "party notstatus:haste"): STATUS/
+-- NOT_STATUS is the same generic engine condition either way, this list is
+-- just which effects are exposed.
+local STATUS_DENYLIST =
 {
-    { name = 'weakness',      label = 'Weakness',      id = xi.effect.WEAKNESS },
-    { name = 'sleep',         label = 'Sleep',         id = xi.effect.SLEEP_I },
-    { name = 'poison',        label = 'Poison',        id = xi.effect.POISON },
-    { name = 'paralysis',     label = 'Paralysis',     id = xi.effect.PARALYSIS },
-    { name = 'blindness',     label = 'Blindness',     id = xi.effect.BLINDNESS },
-    { name = 'silence',       label = 'Silence',       id = xi.effect.SILENCE },
-    { name = 'petrification', label = 'Petrification', id = xi.effect.PETRIFICATION },
-    { name = 'curse',         label = 'Curse',         id = xi.effect.CURSE_I },
-    { name = 'stun',          label = 'Stun',          id = xi.effect.STUN },
-    { name = 'bind',          label = 'Bind',          id = xi.effect.BIND },
-    { name = 'doom',          label = 'Doom',          id = xi.effect.DOOM },
-    { name = 'haste',         label = 'Haste',         id = xi.effect.HASTE },
-    { name = 'protect',       label = 'Protect',       id = xi.effect.PROTECT },
-    { name = 'shell',         label = 'Shell',         id = xi.effect.SHELL },
-    { name = 'regen',         label = 'Regen',         id = xi.effect.REGEN },
-    { name = 'refresh',       label = 'Refresh',       id = xi.effect.REFRESH },
-    { name = 'blink',         label = 'Blink',         id = xi.effect.BLINK },
-    { name = 'stoneskin',     label = 'Stoneskin',     id = xi.effect.STONESKIN },
+    [xi.effect.KO]         = true,
+    [xi.effect.NONE]       = true,
+    [xi.effect.MACRO_TEST] = true,
 }
 
+-- ENFIRE_II -> "Enfire II", SLEEP_I -> "Sleep I" (roman-numeral words kept
+-- upper-case, everything else title-cased).
+local function autoLabel(key)
+    local words = {}
+    for word in string.gmatch(key, '[^_]+') do
+        if string.match(word, '^[IVX]+$') then
+            words[#words + 1] = word
+        else
+            words[#words + 1] = string.sub(word, 1, 1) .. string.lower(string.sub(word, 2))
+        end
+    end
+    return table.concat(words, ' ')
+end
+
+rules.STATUSES = {}
+do
+    local seen = {}
+    for key, id in pairs(xi.effect) do
+        if not STATUS_DENYLIST[id] and not seen[id] then
+            seen[id] = true
+            rules.STATUSES[#rules.STATUSES + 1] = { name = string.lower(key), label = autoLabel(key), id = id }
+        end
+    end
+    table.sort(rules.STATUSES, function(a, b) return a.label < b.label end)
+end
+
 rules.STATUS_NAME = {}
+rules.STATUS_ID   = {}
 for _, s in ipairs(rules.STATUSES) do
-    rules.STATUS_NAME[s.id] = s.name
+    rules.STATUS_NAME[s.id]   = s.name
+    rules.STATUS_ID[s.name]   = s.id
 end
 
 -- name -> ai.r value. selector is always resolved alongside the action token
@@ -236,12 +256,11 @@ local function resolveConditionArg(kind, token)
     end
 
     if kind == 'status' then
-        for _, s in ipairs(rules.STATUSES) do
-            if s.name == string.lower(token or '') then
-                return s.id
-            end
+        local id = rules.STATUS_ID[string.lower(token or '')]
+        if id == nil then
+            return nil, string.format('unknown status "%s" (see !squad gambit statuses)', tostring(token))
         end
-        return nil, string.format('unknown status "%s" (see !squad gambit statuses)', tostring(token))
+        return id
     end
 
     return nil, 'unknown condition argument kind'

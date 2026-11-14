@@ -17,13 +17,41 @@ xi.worldbotsNames = xi.worldbotsNames or {}
 -- pools never produce one of these, or a variant of it. Once every reserved
 -- name is in use, generation carries on with the pools below; deleting a bot
 -- frees its reserved name for the next generation.
--- Letters only, 3-15 characters, e.g. 'Mithrandir'.
+-- Letters only, 3-15 characters. Each entry is one of:
+--   'Mithrandir'                         any look (a gendered name - one in
+--                                         FEMALE / MALE below - keeps to its gender)
+--   { 'Mithrandir', gender = 'm' }       any look of that gender ('m' / 'f')
+--   { 'Mithrandir', race = 'elvaanmale', face = '4b', size = 'large' }
+--                                         always this look, every time it's generated
+-- race: humemale humefemale elvaanmale elvaanfemale tarutarumale
+--   tarutarufemale mithra galka (or 1-8). face: 1a..8b as on the character
+--   creation screen (or 0-15). size: small medium large (or 0-2). Leave any of
+--   them out and that part is random.
 local RESERVED =
 {
 'Fallen',
 'Doomseer',
 'Xerus',
 'Viridescent',
+'Loxley',
+'Astarta',
+'Soren',
+'Lyra',
+'Luka',
+'Milli',
+'Evil',
+'Raven',
+'Hija',
+'Canon',
+'Claude',
+'Aliks',
+'Jupiter',
+'Magmariver',
+'Xenocide',
+'Yasha',
+'Drake',
+
+
 }
 
 local POOL =
@@ -177,9 +205,161 @@ local PLAYER_POOL =
     'Pepper', 'Ginger', 'Biscuit', 'Waffle', 'Muffin', 'Pudding', 'Sprout',
 }
 
+-- Names that belong to one gender (the character, god or given name they
+-- come from). Anything else - summons, monsters, items, nature words,
+-- compounds, handles - suits anyone. A bot only gets a name that suits its
+-- race's gender (Mithra are female, Galka male).
+local function asSet(list)
+    local set = {}
+    for _, name in ipairs(list) do
+        set[name:lower()] = true
+    end
+
+    return set
+end
+
+local FEMALE = asSet({
+    'Adelle', 'Aerith', 'Agrias', 'Akane', 'Alina', 'Alisaie', 'Alma', 'Alyssa', 'Amaterasu',
+    'Amelia', 'Amethyst', 'Anabella', 'Andromeda', 'Anya', 'Aoi', 'Aranea', 'Aria', 'Ariadne',
+    'Artemis', 'Ashe', 'Ashelia', 'Astrid', 'Asuka', 'Athena', 'Aurora', 'Ayame', 'Ayeta', 'Bastet',
+    'Beatrix', 'Belgemine', 'Benedikta', 'Benten', 'Brigid', 'Brynhild', 'Calypso', 'Cassandra',
+    'Cater', 'Celes', 'Celeste', 'Celestia', 'Chihiro', 'Cindy', 'Cinque', 'Circe', 'Cissnei',
+    'Clara', 'Crystal', 'Dagger', 'Daisy', 'Daryl', 'Dawn', 'Deuce', 'Dona', 'Drace', 'Edea',
+    'Eiko', 'Eira', 'Elara', 'Electra', 'Elena', 'Elise', 'Ellone', 'Elma', 'Eos', 'Evelyn', 'Fang',
+    'Faris', 'Fiona', 'Fran', 'Freya', 'Freyja', 'Frigg', 'Fujin', 'Gaia', 'Garnet', 'Gentiana',
+    'Guinevere', 'Hana', 'Hazel', 'Heather', 'Hecate', 'Helena', 'Hikari', 'Hilda', 'Hotaru',
+    'Hydaelyn', 'Idun', 'Igeyorhm', 'Ingrid', 'Iris', 'Isabella', 'Ishtar', 'Isis', 'Isolde', 'Ivy',
+    'Jasmine', 'Jessie', 'Jihl', 'Jill', 'Josephine', 'Jote', 'Julia', 'Kaede', 'Kaela', 'Kagura',
+    'Kairi', 'Kanaeren', 'Kasumi', 'Katarina', 'Krile', 'Lani', 'Leblanc', 'Lebreau', 'Leila',
+    'Lenna', 'Lenne', 'Lightning', 'Lilia', 'Lilith', 'Lily', 'Liora', 'Lucil', 'Lucrecia', 'Lulu',
+    'Lumina', 'Luna', 'Lunafreya', 'Lyna', 'Lyra', 'Lyse', 'Mai', 'Maren', 'Maria', 'Marilith',
+    'Marina', 'Marlene', 'Matoya', 'Medea', 'Meliadoul', 'Merlwyb', 'Midori', 'Mikoto', 'Minfilia',
+    'Mira', 'Misaki', 'Mjrn', 'Moenbryda', 'Monica', 'Morgana', 'Morrigan', 'Nadia', 'Nanami',
+    'Nanamo', 'Natalia', 'Nora', 'Nyx', 'Opal', 'Ophelia', 'Ovelia', 'Paine', 'Pandemona',
+    'Pandora', 'Pearl', 'Penelo', 'Penelope', 'Persephone', 'Pixie', 'Porom', 'Pryna', 'Queen',
+    'Quistis', 'Rachel', 'Raine', 'Rapha', 'Refia', 'Relm', 'Rem', 'Reynn', 'Rhea', 'Rhiannon',
+    'Rikku', 'Rinoa', 'Rosa', 'Rosalind', 'Rose', 'Ruby', 'Rydia', 'Ryne', 'Sabrina', 'Sakura',
+    'Sakuya', 'Sania', 'Sapphire', 'Sara', 'Sarah', 'Sasha', 'Scarlet', 'Sekhmet', 'Selene',
+    'Selphie', 'Serah', 'Seraphina', 'Shelke', 'Sherlotta', 'Shiva', 'Shizuka', 'Sice', 'Sif',
+    'Siren', 'Skadi', 'Sophia', 'Sphene', 'Stella', 'Syldra', 'Talia', 'Tarja', 'Tataru', 'Tatiana',
+    'Terra', 'Thalia', 'Tiamat', 'Tifa', 'Titania', 'Tomoe', 'Tsubaki', 'Ultimecia', 'Unei',
+    'Valeria', 'Valkyrie', 'Vanille', 'Venat', 'Violet', 'Vivienne', 'Willa', 'Willow', 'Wuklamat',
+    'Xu', 'Yara', 'Yeul', 'Ysayle', 'Yshtola', 'Yuffie', 'Yugiri', 'Yumi', 'Yuna', 'Yvette', 'Zara',
+})
+
+local MALE = asSet({
+    'Ace', 'Achilles', 'Adrian', 'Ajax', 'Alaric', 'Aldric', 'Alexander', 'Alphinaud', 'Amarant',
+    'Angeal', 'Anubis', 'Apollo', 'Arc', 'Ardbert', 'Ardyn', 'Ares', 'Arthur', 'Asmodeus', 'Astos',
+    'Atlas', 'Aurelius', 'Auron', 'Aymeric', 'Azrael', 'Bahamut', 'Baigan', 'Bakool', 'Baku',
+    'Baldur', 'Balthier', 'Banon', 'Baralai', 'Barnabas', 'Barret', 'Barthandelus', 'Bartz',
+    'Basch', 'Bedivere', 'Belias', 'Benkei', 'Beowulf', 'Bergan', 'Biggs', 'Bjorn', 'Blank',
+    'Braska', 'Brother', 'Buddy', 'Byron', 'Caius', 'Cassius', 'Cecil', 'Cedric', 'Ceodore',
+    'Charon', 'Cid', 'Cidolfus', 'Cinna', 'Clarus', 'Clasko', 'Clive', 'Cloud', 'Cole', 'Cor',
+    'Cuchulainn', 'Cyan', 'Daedalus', 'Daisuke', 'Dajh', 'Damien', 'Darian', 'Dave', 'Dax',
+    'Delita', 'Denzel', 'Desch', 'Diabolos', 'Dion', 'Doga', 'Dorgann', 'Dycedarg', 'Edgar', 'Edge',
+    'Edmund', 'Edward', 'Eight', 'Elias', 'Elidibus', 'Elric', 'Elwin', 'Emetselch', 'Enkidu',
+    'Erenville', 'Estinien', 'Exdeath', 'Fandaniel', 'Felix', 'Finn', 'Firion', 'Fratley', 'Fusoya',
+    'Gabranth', 'Gabriel', 'Gadot', 'Gafgarion', 'Gage', 'Gaius', 'Galahad', 'Galuf', 'Gareth',
+    'Garland', 'Garrick', 'Gau', 'Gav', 'Gawain', 'Genesis', 'Ghis', 'Gilgamesh', 'Gippal',
+    'Gladiolus', 'Godric', 'Goetz', 'Golbez', 'Gordon', 'Gosetsu', 'Graha', 'Guy', 'Hades', 'Hanzo',
+    'Harpocrates', 'Hashmal', 'Hattori', 'Haurchefant', 'Hector', 'Heimdall', 'Helios', 'Hermes',
+    'Hien', 'Hiro', 'Hojo', 'Hope', 'Horus', 'Hugo', 'Hythlodaeus', 'Icarus', 'Ichigo', 'Ifrit',
+    'Ignis', 'Ingus', 'Irvine', 'Isaaru', 'Jack', 'Jax', 'Jecht', 'Jett', 'Josef', 'Joshua',
+    'Julian', 'Kadaj', 'Kain', 'Kaito', 'Kane', 'Kefka', 'Kelger', 'Kenji', 'Kenshin', 'Kieran',
+    'Kimahri', 'King', 'Kiros', 'Knox', 'Koana', 'Kojiro', 'Kuja', 'Kupka', 'Kurasame', 'Laguna',
+    'Lahabrea', 'Lancelot', 'Lann', 'Larsa', 'Leif', 'Leo', 'Leon', 'Leoric', 'Locke', 'Logos',
+    'Loki', 'Loz', 'Lucian', 'Lucifer', 'Lucius', 'Luneth', 'Luso', 'Machina', 'Maduin', 'Maechen',
+    'Magnus', 'Maqui', 'Marach', 'Marche', 'Marcus', 'Marduk', 'Mateus', 'Matthias', 'Mephisto',
+    'Merlin', 'Michael', 'Mid', 'Migelo', 'Minwu', 'Mordred', 'Musashi', 'Mustadio', 'Nanaki',
+    'Nash', 'Nero', 'Nida', 'Nine', 'Noctis', 'Noel', 'Nooj', 'Oakenshield', 'Oberon', 'Odin',
+    'Odine', 'Odysseus', 'Ondore', 'Orion', 'Orlandeau', 'Ormi', 'Oscar', 'Osiris', 'Osric', 'Otto',
+    'Palom', 'Papalymo', 'Percival', 'Perseus', 'Prometheus', 'Prompto', 'Puck', 'Ragnar', 'Raiden',
+    'Raijin', 'Ramuh', 'Ramza', 'Raphael', 'Rasler', 'Raubahn', 'Ravus', 'Reddas', 'Reed', 'Regis',
+    'Reks', 'Renji', 'Reno', 'Rex', 'Ricard', 'Riku', 'Roland', 'Ronan', 'Rude', 'Rufus', 'Ryu',
+    'Sabin', 'Sazh', 'Scott', 'Sebastian', 'Seifer', 'Sephiroth', 'Setzer', 'Seymour', 'Shadow',
+    'Shinra', 'Shiro', 'Shuyin', 'Sigurd', 'Silas', 'Snow', 'Squall', 'Steiner', 'Strago',
+    'Susanoo', 'Takeshi', 'Takka', 'Talcott', 'Tellah', 'Terence', 'Tetsu', 'Thancred', 'Theseus',
+    'Thor', 'Tidus', 'Titan', 'Trey', 'Tristan', 'Tseng', 'Tsukuyomi', 'Tyr', 'Umaro', 'Urianger',
+    'Uriel', 'Vaan', 'Vayne', 'Victor', 'Vincent', 'Vivi', 'Wakka', 'Ward', 'Wedge', 'Weskham',
+    'Wiegraf', 'Wulfric', 'Xezat', 'Yaag', 'Yang', 'Yazoo', 'Yojimbo', 'Yuj', 'Zack', 'Zalbaag',
+    'Zalera', 'Zane', 'Zangan', 'Zargabaath', 'Zed', 'Zell', 'Zemus', 'Zenos', 'Zidane', 'Zoraal',
+})
+
+-- 'f', 'm' or nil (suits anyone).
+local function genderOf(name)
+    name = name:lower()
+    if FEMALE[name] then
+        return 'f'
+    elseif MALE[name] then
+        return 'm'
+    end
+
+    return nil
+end
+
+xi.worldbotsNames.genderOf = genderOf
+
+-- Race ids (src/map/entities/char_entity.h) and their gender.
+local RACE_IDS =
+{
+    humemale = 1, humefemale = 2, elvaanmale = 3, elvaanfemale = 4,
+    tarutarumale = 5, tarutarufemale = 6, mithra = 7, galka = 8,
+}
+local RACE_GENDER = { 'm', 'f', 'm', 'f', 'm', 'f', 'f', 'm' }
+local SIZES       = { small = 0, medium = 1, large = 2 }
+
+xi.worldbotsNames.raceGender = function(race)
+    return RACE_GENDER[race]
+end
+
+-- face '4b' -> 7 (1a = 0, 1b = 1, ... 8b = 15), or a number as given.
+local function parseFace(face)
+    if type(face) == 'number' then
+        return (face >= 0 and face <= 23) and face or nil
+    end
+
+    local n, letter = tostring(face):lower():match('^(%d)([ab])$')
+    n = tonumber(n)
+    if n and n >= 1 and n <= 8 then
+        return (n - 1) * 2 + (letter == 'b' and 1 or 0)
+    end
+
+    return nil
+end
+
+-- Reserved entries, read: name -> { gender, race, face, size } (any may be nil).
+local reservedLook = {}
+local reservedNames = {}
+for _, entry in ipairs(RESERVED) do
+    local name, look = entry, {}
+    if type(entry) == 'table' then
+        name = entry[1]
+        look.race = type(entry.race) == 'number' and entry.race or RACE_IDS[tostring(entry.race or ''):lower()]
+        look.face = entry.face ~= nil and parseFace(entry.face) or nil
+        look.size = type(entry.size) == 'number' and entry.size or SIZES[tostring(entry.size or ''):lower()]
+        look.gender = look.race and RACE_GENDER[look.race] or entry.gender
+    end
+
+    if type(name) == 'string' then
+        look.gender = look.gender or genderOf(name)
+        reservedLook[name:lower()] = look
+        table.insert(reservedNames, name)
+    end
+end
+
+-- A reserved name's fixed look: { race, face, size } (any may be nil), or nil.
+xi.worldbotsNames.look = function(name)
+    local look = reservedLook[name:lower()]
+    if look and (look.race or look.face or look.size) then
+        return look
+    end
+
+    return nil
+end
+
 -- Keep the random pools clear of reserved names (and so of their variants).
 local reservedSet = {}
-for _, name in ipairs(RESERVED) do
+for _, name in ipairs(reservedNames) do
     reservedSet[name:lower()] = true
 end
 
@@ -198,7 +378,7 @@ POOL        = withoutReserved(POOL)
 PLAYER_POOL = withoutReserved(PLAYER_POOL)
 
 -- Short tags real players bolt on when their first choice is gone.
-local PREFIXES = { 'X', 'Z', 'Lil', 'Mr', 'Sir', 'Dark', 'Neo', 'Kid', 'Old', 'Big' }
+local PREFIXES = { 'X', 'Z', 'Lil', 'Mr', 'Sir', 'Dark', 'Neo', 'Kid', 'Old', 'Big', 'King' }
 local SUFFIXES = { 'x', 'z', 'y', 'ie', 'ii', 'kun', 'chan', 'xi', 'ffxi', 'jr', 'san' }
 
 local function validName(name)
@@ -236,18 +416,30 @@ local function syllableName()
 end
 
 -- Candidate names for one bot, in the order to try them: every reserved name
--- (shuffled), then a pool name as-is, then player-style variants of pool names,
--- then syllable names. The caller tries each until one isn't taken, so the
--- first free reserved name always wins. count = how many non-reserved names.
-xi.worldbotsNames.candidates = function(count)
+-- (shuffled) that suits it, then a pool name as-is, then player-style variants
+-- of pool names, then syllable names. The caller tries each until one isn't
+-- taken, so the first free reserved name always wins. count = how many
+-- non-reserved names. gender ('m' / 'f', from its race - raceGender): only
+-- names that suit it; a reserved name with a fixed race is always offered
+-- (its look - xi.worldbotsNames.look - overrides the race the caller rolled).
+xi.worldbotsNames.candidates = function(count, gender)
     count = count or 10
+
+    local function suits(name)
+        local g = genderOf(name)
+        return gender == nil or g == nil or g == gender
+    end
 
     local list = {}
 
     local reserved = {}
-    for _, name in ipairs(RESERVED) do
+    for _, name in ipairs(reservedNames) do
+        local look = reservedLook[name:lower()]
         name = capitalise(name)
-        if validName(name) then
+        if
+            validName(name) and
+            (look.race ~= nil or gender == nil or look.gender == nil or look.gender == gender)
+        then
             table.insert(reserved, math.random(#reserved + 1), name)
         end
     end
@@ -264,8 +456,15 @@ xi.worldbotsNames.candidates = function(count)
     end
 
     -- Roughly half of bots pick a Final Fantasy name, half a general player-style
-    -- one; each bot sticks to one style for its variants too.
-    local pool = math.random() < 0.5 and POOL or PLAYER_POOL
+    -- one; each bot sticks to one style for its variants too. Only names that
+    -- suit its gender.
+    local source = math.random() < 0.5 and POOL or PLAYER_POOL
+    local pool = {}
+    for _, name in ipairs(source) do
+        if suits(name) then
+            table.insert(pool, name)
+        end
+    end
 
     add(pool[math.random(#pool)])
     add(pool[math.random(#pool)])

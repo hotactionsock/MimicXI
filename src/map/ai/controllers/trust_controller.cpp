@@ -204,8 +204,52 @@ auto CTrustController::DoCombatTick(timer::time_point tick) -> Task<void>
                 }
                 case TRUST_MOVEMENT_TYPE::MELEE:
                 {
+                    // Stall watchdog. A navmesh path can end short of the target (partial
+                    // path, target off-mesh or on a different level) and nothing above
+                    // retries it, leaving the trust parked outside melee - worst for the
+                    // ones at the back of the follow line. Track whether we're closing
+                    // distance while out of melee range and escalate if we aren't.
+                    const float meleeRange = PTrust->GetMeleeRange(PTarget);
+                    auto        stalledFor = timer::duration::zero();
+                    if (currentDistanceToTarget <= meleeRange)
+                    {
+                        m_MeleeStallSince = timer::time_point{};
+                        m_MeleeDirect     = false;
+                    }
+                    else if (m_MeleeStallSince == timer::time_point{} ||
+                             currentDistanceToTarget < m_MeleeBestDistance - 0.5f ||
+                             currentDistanceToTarget > m_MeleeBestDistance + 2.0f) // closing in, or the target moved away/changed: re-baseline
+                    {
+                        m_MeleeBestDistance = currentDistanceToTarget;
+                        m_MeleeStallSince   = m_Tick;
+                    }
+                    else
+                    {
+                        stalledFor = m_Tick - m_MeleeStallSince;
+                    }
+
+                    if (stalledFor > 3s)
+                    {
+                        m_MeleeDirect = true;
+                    }
+
                     std::unique_ptr<CBasicPacket> err;
-                    if (!PTrust->CanAttack(PTarget, err) && PTrust->GetSpeed() > 0)
+                    if (stalledFor > 8s)
+                    {
+                        // Direct steps didn't get us there either (stuck in geometry / wrong
+                        // floor): rejoin the master and let normal pathing take over again.
+                        PTrust->PAI->PathFind->WarpTo(PMaster->loc.p);
+                        m_MeleeStallSince = timer::time_point{};
+                        m_MeleeDirect     = false;
+                    }
+                    else if (m_MeleeDirect)
+                    {
+                        // The navmesh path isn't getting us closer: drop it and walk straight at
+                        // the target until we're in melee range.
+                        PTrust->PAI->PathFind->Clear();
+                        PTrust->PAI->PathFind->StepTo(PTarget->loc.p, true);
+                    }
+                    else if (!PTrust->CanAttack(PTarget, err) && PTrust->GetSpeed() > 0)
                     {
                         if (currentDistanceToTarget > RoamDistance)
                         {

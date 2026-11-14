@@ -101,4 +101,17 @@ auto GetBotTrueLevel(uint32 charId) -> uint8;
 // "EXP party: seeking party" comment, or clears both.
 void SetBotSeekingParty(uint32 charId, bool seeking, const std::string& comment);
 
+// Bot linkshells as real ones (worldbots_linkshell.lua), worn in the
+// Linkshell 1 slot so they show in game:
+// Registers a linkshell (name: one CamelCase word, unique) and gives the
+// leader its Linkshell, worn. Returns its linkshell id (0 = not made).
+auto CreateBotLinkshell(uint32 leaderId, const std::string& name, uint16 color) -> uint32;
+// Makes sure the bot wears a pearl of that linkshell (the shell it holds, or
+// a new Linkpearl). True if it's on. A no-op when it already is.
+auto EnsureBotLinkpearl(uint32 charId, uint32 lsid) -> bool;
+// Takes off and throws away the bot's shell/pearls of that linkshell.
+void RemoveBotLinkshellItems(uint32 charId, uint32 lsid);
+// Breaks the linkshell (every pearl of it stops working, as in game).
+void BreakBotLinkshell(uint32 lsid);
+
 } // namespace botutils

@@ -13,7 +13,7 @@ xi.fate.zones = xi.fate.zones or {}
 xi.fate.zones[xi.zone.JUGNER_FOREST] =
 {
     zoneName    = "Jugner_Forest",
-    spawnChance = 0.35,
+    spawnChance = 0.15,
     minCooldown = 600,
     region      = "NORVALLEN_QUFIM",
 

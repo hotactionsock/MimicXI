@@ -336,11 +336,35 @@ xi.settings.map =
     -- comes back early. Log-offs never take it more than 5% below the target.
     -- E.g. 200 bots with a target of 100: 100 online, taking turns.
     -- 0 = no target: each bot logs off and on by its own session timer.
-    WORLDBOTS_POPULATION = 0,
+    WORLDBOTS_POPULATION = 105,
+
+    -- World bots: the most bots that log in at once (every 3 seconds). Each
+    -- login loads a whole character on the main thread; a burst of them can
+    -- stall the server long enough for the inactivity watchdog to kill it.
+    -- 2 = up to 40 a minute. !worldbot populate queues new bots the same way.
+    WORLDBOTS_LOGINS_PER_TICK = 2,
+
+    -- World bots: zones they may not walk into (comma-separated zone ids) -
+    -- ones players only reach through a quest or a gate bots can't work yet.
+    -- They can still walk out of one. Read at server start.
+    -- 169 Toraimarai Canal: the Inner Horutoto mage gate, or a Windurst Walls quest.
+    WORLDBOTS_CLOSED_ZONES = '169',
 
     -- World bots: the Auction House. Bots list loot (7 listings max, as for
     -- players), relist what doesn't sell, and buy gear upgrades for their job,
     -- with AH money kept in a separate, capped purse fed only by their sales.
     -- See scripts/globals/worldbots_ah.lua. false = bots stay off the AH.
     WORLDBOTS_AH = true,
+    -- Open Auction House listings a world bot may have (players keep AH_LIST_LIMIT).
+    -- Bots are the market, so they get more room than a player's 7.
+    WORLDBOTS_AH_LIST_LIMIT = 15,
+
+    -- World bots: how much more each crafting skill-up gives a bot than a
+    -- player (a 0.1 skill-up becomes 0.3 at 3), to help bots reach the guild
+    -- ranks. Rank caps are unchanged. 1 = same as players.
+    WORLDBOTS_CRAFT_SKILL_MULTIPLIER = 3,
+
+    -- World bots: how much likelier a synth is to give a bot a skill-up than a
+    -- player (on top of CRAFT_CHANCE_MULTIPLIER). 1 = same as players.
+    WORLDBOTS_CRAFT_CHANCE_MULTIPLIER = 3,
 }

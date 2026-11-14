@@ -194,6 +194,12 @@ auto CMeritPoints::GetMeritCountInSameCategory(const xi::Merit merit) const -> u
     return total;
 }
 
+auto CMeritPoints::GetCategoryMaxUpgrades(const xi::Merit merit) const -> uint16
+{
+    const auto category = categoryById.find(categoryOf(merit));
+    return category == categoryById.end() ? 0 : category->second.MaxUpgrades;
+}
+
 // true - If merit was added
 
 auto CMeritPoints::AddLimitPoints(const uint16 points) -> bool
@@ -276,7 +282,7 @@ auto CMeritPoints::GetMeritPointer(const xi::Merit merit) -> Merit_t*
     return &merits[index->second];
 }
 
-void CMeritPoints::RaiseMerit(const xi::Merit merit)
+void CMeritPoints::RaiseMerit(const xi::Merit merit, const bool ignoreCategoryCap)
 {
     Merit_t* PMerit = GetMeritPointer(merit);
     if (!PMerit)
@@ -290,7 +296,8 @@ void CMeritPoints::RaiseMerit(const xi::Merit merit)
         return;
     }
 
-    if (m_MeritPoints >= PMerit->next && PMerit->count < PMerit->upgrade && GetMeritCountInSameCategory(merit) < category->second.MaxUpgrades)
+    if (m_MeritPoints >= PMerit->next && PMerit->count < PMerit->upgrade &&
+        (ignoreCategoryCap || GetMeritCountInSameCategory(merit) < category->second.MaxUpgrades))
     {
         m_MeritPoints -= PMerit->next;
 

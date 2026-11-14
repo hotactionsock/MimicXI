@@ -25,6 +25,7 @@
 #include "botlog.h"
 #include "botutils.h"
 
+#include "common/earth_time.h"
 #include "common/logging.h"
 #include "common/settings.h"
 #include "common/utils.h"
@@ -45,6 +46,7 @@
 #include "status_effect_container.h"
 #include "treasure_pool.h"
 #include "utils/charutils.h"
+#include "utils/itemutils.h"
 #include "utils/zoneutils.h"
 #include "zone.h"
 #include "zone_entities.h"
@@ -408,6 +410,58 @@ auto FindBotPartyThreat(uint32 charId, float radius) -> std::optional<BotTarget>
     return best;
 }
 
+auto GetBotPartyAdds(uint32 charId, float radius) -> std::vector<uint32>
+{
+    std::vector<uint32> result;
+
+    auto* PChar = liveBot(charId);
+    if (PChar == nullptr || PChar->isDead() || PChar->loc.zone == nullptr)
+    {
+        return result;
+    }
+
+    std::unordered_set<uint32> members{ PChar->id };
+    std::unordered_set<uint32> fought;
+    if (PChar->PParty != nullptr)
+    {
+        for (auto* PMember : PChar->PParty->members)
+        {
+            if (PMember != nullptr && PMember->loc.zone == PChar->loc.zone && PMember->isAlive())
+            {
+                members.insert(PMember->id);
+                if (auto* PTarget = PMember->GetBattleTarget(); PTarget != nullptr && PMember->PAI->IsEngaged())
+                {
+                    fought.insert(PTarget->id);
+                }
+            }
+        }
+    }
+
+    if (auto* PTarget = PChar->GetBattleTarget())
+    {
+        fought.insert(PTarget->id);
+    }
+
+    // clang-format off
+    PChar->loc.zone->GetZoneEntities()->ForEachMob([&](CMobEntity* PMob)
+    {
+        if (!isFightable(PMob) || !PMob->PAI->IsEngaged() || fought.contains(PMob->id) ||
+            distance(PChar->loc.p, PMob->loc.p) > radius)
+        {
+            return;
+        }
+
+        auto* PVictim = PMob->GetBattleTarget();
+        if (PVictim != nullptr && members.contains(PVictim->id))
+        {
+            result.push_back(PMob->id);
+        }
+    });
+    // clang-format on
+
+    return result;
+}
+
 auto EngageBotTarget(uint32 charId, uint32 mobId) -> bool
 {
     auto* PChar = liveBot(charId);
@@ -494,6 +548,14 @@ auto LotBotTreasure(uint32 charId) -> uint8
             break;
         }
 
+        // A Rare item it already holds can't be had twice - pass, as a player
+        // would (lotting it anyway is refused and logged as packet injection).
+        if (const auto* PItem = xi::items::lookup(item.ID); PItem != nullptr && PItem->hasFlag(ItemFlag::Rare) && charutils::HasItem(PChar, item.ID))
+        {
+            PChar->PTreasurePool->passItem(PChar, item.SlotID);
+            continue;
+        }
+
         PChar->PTreasurePool->lotItem(PChar, item.SlotID, static_cast<uint16>(xirand::GetRandomNumber(1, 1000)));
         ++lotted;
     }
@@ -525,6 +587,19 @@ auto UseBotWeaponSkill(uint32 charId, uint16 wsId) -> uint16
     auto* PTarget    = PChar->GetBattleTarget();
     auto* PWeapon    = dynamic_cast<CItemWeapon*>(PChar->m_Weapons[SLOT_MAIN]);
     auto* controller = dynamic_cast<CWorldBotController*>(PChar->PAI->GetController());
+
+    // Rangers and Corsairs fight with their bow or gun: its weapon skills
+    // (Flaming Arrow, Hot Shot...), when it has ammo to fire.
+    if (const auto job = PChar->GetMJob(); job == xi::Job::RNG || job == xi::Job::COR)
+    {
+        auto* PRanged = dynamic_cast<CItemWeapon*>(PChar->m_Weapons[SLOT_RANGED]);
+        if (PRanged != nullptr && PRanged->getSkillType() != xi::SkillType::Throwing && PChar->getEquip(SLOT_AMMO) != nullptr &&
+            (job == xi::Job::RNG || PWeapon == nullptr))
+        {
+            PWeapon = PRanged;
+        }
+    }
+
     if (PTarget == nullptr || PWeapon == nullptr || controller == nullptr)
     {
         return 0;
@@ -553,12 +628,117 @@ auto UseBotWeaponSkill(uint32 charId, uint16 wsId) -> uint16
         }
     }
 
-    if (PBest == nullptr || !controller->WeaponSkill(EntityId(PTarget), PBest->getID()))
+    if (PBest == nullptr)
     {
         return 0;
     }
 
+    // Mid-swing or mid-ability: not yet - the next action check tries again.
+    if (!PChar->PAI->CanChangeState())
+    {
+        return 0;
+    }
+
+    // Turned to face it, as the client turns a player who uses a weapon skill
+    // (the engine refuses one at a target off to the side - a bot that had
+    // drifted round a mob sat on 3000 TP for a whole fight).
+    if (PTarget != PChar)
+    {
+        PChar->loc.p.rotation = worldAngle(PChar->loc.p, PTarget->loc.p);
+        PChar->updatemask |= UPDATE_POS;
+    }
+
+    if (!controller->WeaponSkill(EntityId(PTarget), PBest->getID()))
+    {
+        // Its target died in the same moment: nothing wrong - the TP goes on the next one.
+        if (PTarget->isDead())
+        {
+            return 0;
+        }
+
+        // Why not, now and then (one line per bot every 10 minutes).
+        static std::unordered_map<uint32, uint32> loggedAt;
+        const uint32 now = static_cast<uint32>(earth_time::timestamp());
+        if (now >= loggedAt[charId] + 600)
+        {
+            loggedAt[charId] = now;
+            const float dist   = distance(PChar->loc.p, PTarget->loc.p);
+            const char* reason = !facing(PChar->loc.p, PTarget->loc.p, 64)                      ? "it wasn't facing its target"
+                                 : dist > PTarget->modelHitboxSize + PChar->modelHitboxSize + 4.0f ? "it was out of range"
+                                                                                                  : "the engine refused it";
+            LogBotEvent(charId, BotLogLevel::Notable, "combat", "ws_failed",
+                        std::format("{} could not use a weapon skill: {} ({} TP)", PChar->getName(), reason, PChar->health.tp),
+                        std::format(R"({{"tp":{},"ws":{},"reason":"{}","dist":{:.1f}}})", PChar->health.tp, PBest->getID(), reason, dist));
+        }
+        return 0;
+    }
+
     return PBest->getID();
+}
+
+auto UseBotRangedAttack(uint32 charId, uint32 mobId) -> bool
+{
+    auto* PChar = liveBot(charId);
+    if (PChar == nullptr || PChar->isDead() || (PChar->m_Weapons[SLOT_AMMO] == nullptr && PChar->m_Weapons[SLOT_RANGED] == nullptr))
+    {
+        return false;
+    }
+
+    auto* controller = dynamic_cast<CWorldBotController*>(PChar->PAI->GetController());
+    CBattleEntity* PTarget = nullptr;
+    if (mobId == 0)
+    {
+        PTarget = PChar->GetBattleTarget();
+    }
+    else
+    {
+        auto* PMob = dynamic_cast<CMobEntity*>(PChar->loc.zone->GetEntity(EntityTargId(mobId), TYPE_MOB));
+        PTarget    = PMob != nullptr && PMob->id == mobId ? PMob : nullptr;
+    }
+
+    // As /ra: in range (25 yalms), and not someone else's fight.
+    if (controller == nullptr || PTarget == nullptr || PTarget->isDead() || distance(PChar->loc.p, PTarget->loc.p) > 24.0f)
+    {
+        return false;
+    }
+
+    if (auto* PMob = dynamic_cast<CMobEntity*>(PTarget); PMob != nullptr && PMob->m_OwnerID.isSet() && PMob->m_OwnerID.UniqueNo != PChar->id)
+    {
+        bool party = false;
+        if (PChar->PParty != nullptr)
+        {
+            for (auto* PMember : PChar->PParty->members)
+            {
+                party = party || (PMember != nullptr && PMember->id == PMob->m_OwnerID.UniqueNo);
+            }
+        }
+        if (!party)
+        {
+            return false;
+        }
+    }
+
+    // Shooting is interrupted by moving, like casting.
+    controller->ClearWanderTarget();
+    if (auto* path = PChar->PAI->PathFind.get())
+    {
+        path->Clear();
+    }
+
+    return controller->RangedAttack(EntityId(PTarget));
+}
+
+// Does it have this ability right now? Blood pacts (and other pet commands
+// from Healing Ruby on) live in the pet-command table the engine fills when
+// the avatar is summoned, not in the job ability bits.
+auto botHasAbility(CCharEntity* PChar, CAbility* PAbility) -> bool
+{
+    if (PAbility->isPetAbility() && PAbility->getID() >= ABILITY_HEALING_RUBY)
+    {
+        return charutils::hasPetAbility(PChar, PAbility->getID() - ABILITY_HEALING_RUBY) != 0;
+    }
+
+    return charutils::hasAbility(PChar, PAbility->getID()) != 0;
 }
 
 auto GetBotAbilities(uint32 charId) -> std::vector<BotAbility>
@@ -580,8 +760,11 @@ auto GetBotAbilities(uint32 charId) -> std::vector<BotAbility>
 
         for (auto* PAbility : ability::GetAbilities(job))
         {
-            if (PAbility == nullptr || PAbility->getRecastId() == static_cast<Recast>(0) ||
-                !charutils::hasAbility(PChar, PAbility->getID()))
+            // Recast id 0 is shared by the 2-hours (a real recast time) and by
+            // pet/no-recast entries (none) - only the former are usable.
+            if (PAbility == nullptr ||
+                (PAbility->getRecastId() == static_cast<Recast>(0) && PAbility->getRecastTime() <= std::chrono::seconds(0)) ||
+                !botHasAbility(PChar, PAbility))
             {
                 continue;
             }
@@ -594,17 +777,17 @@ auto GetBotAbilities(uint32 charId) -> std::vector<BotAbility>
     return result;
 }
 
-auto UseBotAbility(uint32 charId, uint16 abilityId) -> bool
+auto UseBotAbility(uint32 charId, uint16 abilityId, uint32 targetId) -> bool
 {
     auto* PChar = liveBot(charId);
-    if (PChar == nullptr || PChar->isDead() || !charutils::hasAbility(PChar, abilityId))
+    if (PChar == nullptr || PChar->isDead())
     {
         return false;
     }
 
     auto* PAbility   = ability::GetAbility(abilityId);
     auto* controller = dynamic_cast<CWorldBotController*>(PChar->PAI->GetController());
-    if (PAbility == nullptr || controller == nullptr)
+    if (PAbility == nullptr || controller == nullptr || !botHasAbility(PChar, PAbility))
     {
         return false;
     }
@@ -614,6 +797,41 @@ auto UseBotAbility(uint32 charId, uint16 abilityId) -> bool
     {
         PTarget = PChar->GetBattleTarget();
         if (PTarget == nullptr)
+        {
+            return false;
+        }
+    }
+    else if (targetId != 0 && PChar->PPet != nullptr && targetId == PChar->PPet->id)
+    {
+        // Its own pet (Sic, Snarl, Reward): the ability must take a pet.
+        if ((PAbility->getValidTarget() & TARGET_PET) == 0 || PChar->PPet->isDead())
+        {
+            return false;
+        }
+
+        PTarget = static_cast<CBattleEntity*>(PChar->PPet);
+    }
+    else if (targetId != 0 && targetId != PChar->id)
+    {
+        // A party member (Curing Waltz on someone else): the ability must
+        // allow it, and they must be here and in its range.
+        if ((PAbility->getValidTarget() & TARGET_PLAYER_PARTY) == 0 || PChar->PParty == nullptr)
+        {
+            return false;
+        }
+
+        PTarget = nullptr;
+        for (auto* PMember : PChar->PParty->members)
+        {
+            if (PMember != nullptr && PMember->id == targetId)
+            {
+                PTarget = PMember;
+                break;
+            }
+        }
+
+        if (PTarget == nullptr || PTarget->isDead() || PTarget->loc.zone != PChar->loc.zone ||
+            distance(PChar->loc.p, PTarget->loc.p) > PAbility->getRange())
         {
             return false;
         }
@@ -717,6 +935,14 @@ auto CastBotSpell(uint32 charId, uint16 spellId, uint32 targetId) -> BotCastResu
     if (PSpell->canTargetEnemy())
     {
         PTarget = PChar->GetBattleTarget();
+
+        // A particular enemy (an add to put to sleep): a live mob in its zone.
+        if (targetId != 0 && (PTarget == nullptr || PTarget->id != targetId))
+        {
+            auto* PMob = dynamic_cast<CMobEntity*>(PChar->loc.zone ? PChar->loc.zone->GetEntity(static_cast<uint16>(targetId & 0xFFF), TYPE_MOB) : nullptr);
+            PTarget    = (PMob != nullptr && PMob->id == targetId && isFightable(PMob)) ? PMob : nullptr;
+        }
+
         if (PTarget == nullptr || distance(PChar->loc.p, PTarget->loc.p) > PSpell->getRange())
         {
             return BotCastResult::NoTarget;
@@ -761,10 +987,149 @@ auto CastBotSpell(uint32 charId, uint16 spellId, uint32 targetId) -> BotCastResu
     return controller->Cast(EntityId(PTarget), static_cast<SpellID>(spellId)) ? BotCastResult::Cast : BotCastResult::NotReady;
 }
 
+namespace
+{
+
+constexpr float kSongReach = 20.0f; // a chosen song target this far off still gets it
+
+struct SongTargets
+{
+    uint16              spellId{};
+    std::vector<uint32> ids;
+};
+
+std::unordered_map<uint32, SongTargets> songTargets;    // bot charId -> its next song's targets
+std::unordered_map<uint32, SongTargets> abilityTargets; // ...its next area ability's (id in spellId)
+
+// The chosen ids as entities: itself or its party, alive, here, within reach.
+auto resolveChosen(CCharEntity* PChar, const std::vector<uint32>& ids) -> std::vector<CBattleEntity*>
+{
+    std::vector<CBattleEntity*> result;
+    for (const uint32 id : ids)
+    {
+        CBattleEntity* PTarget = id == PChar->id ? PChar : nullptr;
+        if (PTarget == nullptr && PChar->PParty != nullptr)
+        {
+            for (auto* PMember : PChar->PParty->members)
+            {
+                if (PMember != nullptr && PMember->id == id)
+                {
+                    PTarget = PMember;
+                    break;
+                }
+            }
+        }
+
+        if (PTarget != nullptr && !PTarget->isDead() && PTarget->loc.zone == PChar->loc.zone &&
+            distance(PChar->loc.p, PTarget->loc.p) <= kSongReach)
+        {
+            result.push_back(PTarget);
+        }
+    }
+
+    return result;
+}
+
+} // namespace
+
+void SetBotAbilityTargets(uint32 charId, uint16 abilityId, const std::vector<uint32>& targetIds)
+{
+    if (targetIds.empty())
+    {
+        abilityTargets.erase(charId);
+        return;
+    }
+
+    abilityTargets[charId] = SongTargets{ abilityId, targetIds };
+}
+
+auto TakeBotAbilityTargets(CBattleEntity* PCaster, uint16 abilityId) -> std::optional<std::vector<CBattleEntity*>>
+{
+    if (PCaster == nullptr || PCaster->objtype != TYPE_PC || abilityTargets.empty())
+    {
+        return std::nullopt;
+    }
+
+    const auto it = abilityTargets.find(PCaster->id);
+    if (it == abilityTargets.end())
+    {
+        return std::nullopt;
+    }
+
+    const auto chosen = std::move(it->second);
+    abilityTargets.erase(it);
+    if (chosen.spellId != abilityId)
+    {
+        return std::nullopt;
+    }
+
+    auto result = resolveChosen(static_cast<CCharEntity*>(PCaster), chosen.ids);
+    if (result.empty())
+    {
+        return std::nullopt;
+    }
+
+    return result;
+}
+
+void SetBotSongTargets(uint32 charId, uint16 spellId, const std::vector<uint32>& targetIds)
+{
+    if (targetIds.empty())
+    {
+        songTargets.erase(charId);
+        return;
+    }
+
+    songTargets[charId] = SongTargets{ spellId, targetIds };
+}
+
+auto TakeBotSongTargets(CBattleEntity* PCaster, CSpell* PSpell) -> std::optional<std::vector<CBattleEntity*>>
+{
+    if (PCaster == nullptr || PSpell == nullptr || PCaster->objtype != TYPE_PC || songTargets.empty())
+    {
+        return std::nullopt;
+    }
+
+    const auto it = songTargets.find(PCaster->id);
+    if (it == songTargets.end())
+    {
+        return std::nullopt;
+    }
+
+    const auto chosen = std::move(it->second);
+    songTargets.erase(it);
+    if (chosen.spellId != static_cast<uint16>(PSpell->getID()) || PSpell->getSpellGroup() != SPELLGROUP_SONG)
+    {
+        return std::nullopt;
+    }
+
+    auto result = resolveChosen(static_cast<CCharEntity*>(PCaster), chosen.ids);
+    if (result.empty())
+    {
+        return std::nullopt;
+    }
+
+    return result;
+}
+
 auto IsBotCasting(uint32 charId) -> bool
 {
     auto* PChar = liveBot(charId);
     return PChar != nullptr && PChar->PAI->IsCurrentState<CMagicState>();
+}
+
+void SetBotFlank(uint32 charId, uint32 seconds)
+{
+    auto* PChar = liveBot(charId);
+    if (PChar == nullptr)
+    {
+        return;
+    }
+
+    if (auto* controller = dynamic_cast<CWorldBotController*>(PChar->PAI->GetController()))
+    {
+        controller->SetFlank(std::chrono::seconds(seconds));
+    }
 }
 
 void SetBotCombatRange(uint32 charId, float yalms)

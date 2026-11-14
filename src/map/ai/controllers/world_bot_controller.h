@@ -53,6 +53,10 @@ public:
     // botutils::SetBotCombatRange.
     void SetCombatRange(float yalms);
 
+    // Fight from behind the target for this long (a THF lining up Sneak
+    // Attack): its melee spot is at the target's back. 0 = stop.
+    void SetFlank(std::chrono::milliseconds duration);
+
     // Zone line the bot walked into since the last call (0 = none), consumed by
     // botutils::ProcessPendingZoneLines at the start of the zone tick - the bot
     // can't be moved to another zone from inside its own Tick().
@@ -77,6 +81,11 @@ private:
     float             chaseBest_{ 0.0f };
     timer::time_point chaseProgressAt_{};
 
+    // Melee spacing: last step out of the target's body (throttled).
+    timer::time_point standOffAt_{};
+    timer::time_point flankUntil_{};
+    timer::time_point flankMovedAt_{};
+
     std::optional<position_t> wanderTarget_;
 
     // A long walk planned as a whole route (NavMesh::findRoute): the corners
@@ -84,6 +93,7 @@ private:
     std::deque<position_t> route_;
     std::optional<position_t> routeDest_;
     timer::time_point      routePlannedAt_{};
+    timer::time_point      doorCheckAt_{};
 
     void clearRoute();
     auto nextRouteLeg() -> bool;

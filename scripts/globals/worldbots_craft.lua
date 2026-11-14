@@ -1,0 +1,783 @@
+-----------------------------------
+-- xi.worldbots.craft - world bots crafting (first pass: phases 1-2).
+--
+-- Who crafts: a share of the bots (CRAFTER_SHARE) are crafters, each with one
+-- main craft, handed out so the crafts stay evenly spread (the craft with the
+-- fewest crafters goes next; the job's affinity breaks ties). The rest never
+-- craft. Other crafts are levelled only as subs, when a recipe of the main
+-- craft needs them. Kept in the char var '[WB]CraftMain' (craft skill id,
+-- 99 = not a crafter).
+--
+-- When: now and then a crafter heads to its guild's town (or its home city)
+-- for a crafting session, keeping crafting to about CRAFT_TIME_SHARE of its
+-- online time. A session:
+--   1. rank-up first, if it's near its rank's cap and holds the guild's test
+--      item: hands it to the guild master (else it makes the test item)
+--   2. picks a recipe to skill up on - 1-3 levels above its skill, made from
+--      what it owns (inventory, carried bags, and its Mog Safe / Storage when
+--      its Mog House is in this town) plus what the town's guild shops,
+--      vendors and Auction House sell (crystals too), within budget - takes
+--      its own out of storage and buys what's missing, walking to each
+--   3. synthesises a batch through the real synthesis (botcrafting.cpp):
+--      success, HQ, breaks and skill-ups all as for players
+-- What it makes is for the Auction House (crafted goods are never sold to a
+-- vendor - botinventory.cpp), listed ahead of other loot (worldbots_ah.lua);
+-- or worn, if it's an upgrade.
+--
+-- Ranks: no guild tests for bots. A craft rises a rank as soon as its skill
+-- reaches the rank's cap (10.0, 20.0...) - craft.rankUp, run at every session
+-- - up to Veteran (100) for its main craft and Craftsman (70) for the rest.
+-----------------------------------
+xi = xi or {}
+xi.worldbots = xi.worldbots or {}
+xi.worldbots.craft = xi.worldbots.craft or {}
+
+local craft = xi.worldbots.craft
+
+local CRAFTER_SHARE     = 0.3       -- of all bots
+local MAIN_VAR          = '[WB]CraftMain'
+local NOT_A_CRAFTER     = 99
+local MAIN_MAX_RANK     = 9         -- Veteran: its main craft can go to 100
+local SUB_MAX_RANK      = 6         -- Craftsman: other crafts stop at 70
+local RANK_NAMES        = { [0] = 'Amateur', 'Recruit', 'Initiate', 'Novice', 'Apprentice', 'Journeyman', 'Craftsman', 'Artisan', 'Adept', 'Veteran' }
+local CRAFT_MIN_LEVEL   = 5         -- a fresh character levels first
+local CRAFT_MIN_GIL     = 1500
+local CRAFT_TIME_SHARE  = 0.12      -- of its online time
+local SESSION_MAX_SEC   = 8 * 60
+local SESSION_GAP_MIN   = 45 * 60   -- between sessions
+local SESSION_GAP_MAX   = 75 * 60
+local MAX_BATCH         = 12
+local BUDGET_SHARE      = 0.4       -- of what it may spend (worldbots_shop.lua budget)
+local SYNTH_GAP_SEC     = 16        -- the engine allows one synth per 15s
+local GUILD_TOWN_HOPS   = 4         -- go to the guild's town if it's this close
+
+-- Crafts by skill id, and synth_recipes' column order (1 = Woodworking .. 8 = Cooking).
+local CRAFTS =
+{
+    [49] = 'Woodworking', [50] = 'Smithing', [51] = 'Goldsmithing', [52] = 'Clothcraft',
+    [53] = 'Leathercraft', [54] = 'Bonecraft', [55] = 'Alchemy', [56] = 'Cooking',
+}
+local function craftIndex(skillId)
+    return skillId - 48
+end
+
+-- Which crafts suit a job (tie-break when handing out main crafts).
+local AFFINITY =
+{
+    WAR = { 50, 53 }, MNK = { 53, 54 }, WHM = { 55, 52 }, BLM = { 55, 51 }, RDM = { 52, 51 }, THF = { 53, 51 },
+    PLD = { 50, 51 }, DRK = { 50, 54 }, BST = { 53, 54 }, BRD = { 49, 52 }, RNG = { 49, 54 }, SAM = { 50, 49 },
+    NIN = { 49, 54 }, DRG = { 50, 53 }, SMN = { 55, 56 }, BLU = { 55, 56 }, COR = { 51, 49 }, PUP = { 51, 49 },
+    DNC = { 52, 56 }, SCH = { 55, 52 }, GEO = { 51, 55 }, RUN = { 53, 50 },
+}
+
+-- What it has made (it lists these first on the AH), by bot.
+local made = {}
+
+local function itemName(itemId)
+    local item = GetReadOnlyItem(itemId)
+    return item and xi.worldbots.log.humanName(item:getName()) or 'something'
+end
+
+local function jobName(jobId)
+    for name, id in pairs(xi.job) do
+        if id == jobId then
+            return name
+        end
+    end
+end
+
+-- Its main craft (skill id), or nil if it isn't a crafter. Handed out on first ask.
+function craft.mainCraft(bot)
+    local main = bot:getCharVar(MAIN_VAR)
+    if main == NOT_A_CRAFTER then
+        return nil
+    end
+    if CRAFTS[main] then
+        return main
+    end
+
+    if GetBotCraftCounts == nil then
+        return nil
+    end
+
+    local counts, crafters = GetBotCraftCounts(), 0
+    for skillId in pairs(CRAFTS) do
+        crafters = crafters + (counts[skillId] or 0)
+    end
+    if crafters >= math.ceil(CRAFTER_SHARE * (counts[0] or 0)) then
+        bot:setCharVar(MAIN_VAR, NOT_A_CRAFTER)
+        return nil
+    end
+
+    -- The craft with the fewest crafters; the job's own crafts break ties.
+    local likes = AFFINITY[jobName(bot:getMainJob())] or {}
+    local best, bestKey = nil, math.huge
+    for skillId in pairs(CRAFTS) do
+        local key = (counts[skillId] or 0) * 10
+        if likes[1] == skillId then
+            key = key - 2
+        elseif likes[2] == skillId then
+            key = key - 1
+        end
+        if key < bestKey or (key == bestKey and skillId < best) then
+            best, bestKey = skillId, key
+        end
+    end
+
+    bot:setCharVar(MAIN_VAR, best)
+    xi.worldbots.log.event(bot, xi.worldbots.log.MILESTONE, 'craft', 'craft_chosen',
+        string.format('%s took up %s', bot:getName(), CRAFTS[best]), { craft = CRAFTS[best], skill_id = best })
+    return best
+end
+
+-- Ranks up every craft whose skill has reached its rank's cap - as many ranks
+-- as it has earned - up to MAIN_MAX_RANK for its main craft and SUB_MAX_RANK
+-- for the others. No guild test: bots skip the test items (a Xiphos needs a
+-- Giant Femur no vendor sells, so Smithing sat at 10.0 for good). Returns
+-- how many ranks it rose.
+function craft.rankUp(bot, charId)
+    if GetBotCraftSkills == nil then
+        return 0
+    end
+
+    local main  = craft.mainCraft(bot)
+    local risen = 0
+    for i, s in ipairs(GetBotCraftSkills(charId)) do
+        local skillId = 48 + i
+        local maxRank = skillId == main and MAIN_MAX_RANK or SUB_MAX_RANK
+        local rank    = s.rank
+        while rank < maxRank and s.level >= (rank + 1) * 10 - 0.05 do
+            rank = rank + 1
+        end
+
+        if rank > s.rank then
+            bot:setSkillRank(skillId, rank)
+            risen = risen + (rank - s.rank)
+            xi.worldbots.log.event(bot, xi.worldbots.log.MILESTONE, 'craft', 'craft_rank_up',
+                string.format('%s became %s %s in %s', bot:getName(), (RANK_NAMES[rank] or ''):match('^[AEIOU]') and 'an' or 'a',
+                    RANK_NAMES[rank] or ('rank ' .. rank), CRAFTS[skillId] or 'a craft'),
+                { craft = CRAFTS[skillId], rank = rank })
+        end
+    end
+
+    return risen
+end
+
+function craft.isMade(charId, itemId)
+    return made[charId] ~= nil and made[charId][itemId] == true
+end
+
+-- Time spent crafting against time online, since it was first seen.
+local function timeShare(state, now)
+    local t = state.craftTime
+    if t == nil then
+        -- An hour's credit to start with, so a fresh crafter can begin.
+        t = { since = now - 3600, used = 0 }
+        state.craftTime = t
+    end
+    return t.used / math.max(1, now - t.since)
+end
+
+-- Time for a crafting session?
+function craft.wantsSession(bot, charId, state, now)
+    if
+        FindBotRecipes == nil or
+        now < (state.nextCraftAt or 0) or
+        bot:getMainLvl() < CRAFT_MIN_LEVEL or
+        bot:getGil() < CRAFT_MIN_GIL or
+        xi.worldbots.hire.isHired(state) or
+        (xi.worldbots.campaign and not xi.worldbots.campaign.allowsCrafting(bot))
+    then
+        return false
+    end
+
+    -- First ask after a restart: spread the crafters' first sessions out
+    -- over the next hour, rather than every crafter heading to town at once.
+    if state.nextCraftAt == nil then
+        state.nextCraftAt = now + math.random(5 * 60, 60 * 60)
+        return false
+    end
+
+    if craft.mainCraft(bot) == nil then
+        state.nextCraftAt = now + 24 * 3600
+        return false
+    end
+
+    -- At the level cap, more of its time (worldbots_capped.lua).
+    local share = (xi.worldbots.capped and xi.worldbots.capped.is(bot)) and xi.worldbots.capped.CRAFT_TIME_SHARE or CRAFT_TIME_SHARE
+    if timeShare(state, now) >= share then
+        state.nextCraftAt = now + 10 * 60
+        return false
+    end
+
+    state.nextCraftAt = now + math.random(SESSION_GAP_MIN, SESSION_GAP_MAX)
+    return true
+end
+
+-- Where to craft: the nearest of its guild's towns (Smithing has two)
+-- within GUILD_TOWN_HOPS, else its home city.
+function craft.zoneFor(bot, zoneId)
+    local main    = craft.mainCraft(bot)
+    local masters = main and xi.worldbots.craftNpcs and xi.worldbots.craftNpcs.guildMasters[main] or {}
+    local best, bestHops = nil, GUILD_TOWN_HOPS + 1
+    for _, master in ipairs(masters) do
+        if master.zoneId == zoneId then
+            return zoneId
+        end
+        local route = GetBotRouteNextLine(zoneId, master.zoneId, bot:getID())
+        if route and route.hops < bestHops then
+            best, bestHops = master.zoneId, route.hops
+        end
+    end
+    return best or (xi.worldbots.nearestTown and xi.worldbots.nearestTown(bot, bot:getID(), zoneId, 'shop')) or GetBotHomeZone(bot:getNation(), zoneId)
+end
+
+-----------------------------------
+-- Material sources in a town: its guild shops (live stock and price) and the
+-- vendors bots have looked in (remembered stock).
+-----------------------------------
+-- Is the guild shop open now (Vana'diel hours, and not its guild's holiday),
+-- as guild_shops.lua rules it? A shop sharing another's stock keeps its hours.
+local function guildOpen(name)
+    local shop = xi.data.guildShops and xi.data.guildShops[name]
+    if shop and shop.sharedStock then
+        shop = xi.data.guildShops[shop.sharedStock]
+    end
+    if shop == nil or shop.hours == nil then
+        return false
+    end
+    if xi.settings.main.GUILD_SHOP_HOLIDAYS and shop.holiday ~= nil and shop.holiday == VanadielDayOfTheWeek() then
+        return false
+    end
+    local hour = VanadielHour()
+    return hour >= shop.hours[1] and hour < shop.hours[2]
+end
+
+local function guildShopsIn(zoneId)
+    local list = {}
+    for name, spot in pairs(xi.worldbots.craftNpcs and xi.worldbots.craftNpcs.guildShops or {}) do
+        if spot.zoneId == zoneId and guildOpen(name) then
+            local npc = GetNPCByID(spot.npcId)
+            if npc then
+                table.insert(list, { name = name, npc = npc, spot = spot })
+            end
+        end
+    end
+    return list
+end
+
+-- itemId -> cheapest { kind = 'guild'|'vendor', price, npcId, spot, stock }.
+-- Town zones bots may have Auction House counters in (San d'Oria, Bastok,
+-- Windurst, Jeuno, Aht Urhgan, Adoulin, the [S] towns) - which do is read
+-- from the zone (GetBotSocialSpots).
+local TOWN_ZONES = { 230, 231, 232, 234, 235, 236, 237, 238, 239, 240, 241, 242, 243, 244, 245, 246, 50, 53, 80, 87, 94, 256, 257 }
+
+-- The nearest town with an Auction House counter within 2 zone hops, or nil.
+local function nearestAuctionTown(zoneId)
+    local best, bestHops = nil, 3
+    for _, z in ipairs(TOWN_ZONES) do
+        if z ~= zoneId then
+            local route = GetBotRouteNextLine(zoneId, z)
+            if route and route.hops < bestHops then
+                for _, spot in ipairs(GetBotSocialSpots(z) or {}) do
+                    if spot.kind == 'ah' then
+                        best, bestHops = z, route.hops
+                        break
+                    end
+                end
+            end
+        end
+    end
+    return best
+end
+
+-- A spot of this kind in the zone ('ah' counter, 'mog' entrance), or nil.
+local function spotOf(zoneId, kind)
+    for _, spot in ipairs(GetBotSocialSpots(zoneId) or {}) do
+        if spot.kind == kind then
+            return spot
+        end
+    end
+end
+
+-- The AH's offer for an item: singles or a stack, whichever is cheaper a
+-- unit - never above the going rate (+15%), never its own listing.
+local function ahOffer(charId, itemId, counter)
+    local best = nil
+    for _, stack in ipairs({ false, true }) do
+        -- Stack size: from the engine (GetItemStackSize), or 12 for crystals
+        -- until that's there (anything else then buys singles).
+        local size = 1
+        if stack then
+            size = GetItemStackSize and GetItemStackSize(itemId) or ((itemId >= 4096 and itemId <= 4103) and 12 or 1)
+        end
+        if not stack or size > 1 then
+            local market = GetBotAuctionMarket(charId, itemId, stack)
+            local supply = (market.listings or 0) + (market.stocked or 0)
+            local going  = (market.median and market.median > 0) and market.median or market.lowest
+            -- (+50% over the recent median: the server's stocker lists above
+            -- what the few past sales went for.)
+            if supply > 0 and market.lowest > 0 and not market.lowestIsMine and market.lowest <= going * 1.5 then
+                local unit = market.lowest / size
+                if best == nil or unit < best.price then
+                    best = { kind = 'ah', price = unit, stack = stack, size = size, limit = math.floor(market.lowest * 1.15),
+                             stock = supply * size, npcId = 0, spot = counter }
+                end
+            end
+        end
+    end
+    return best
+end
+
+local function sourcesIn(bot, charId, zoneId)
+    local sources = {}
+    local function offer(itemId, entry)
+        local cur = sources[itemId]
+        if cur == nil or entry.price < cur.price then
+            sources[itemId] = entry
+        end
+    end
+
+    for _, g in ipairs(guildShopsIn(zoneId)) do
+        for _, item in ipairs(xi.guildShops.onBuyList(bot, g.npc) or {}) do
+            if item.count > 0 and item.price > 0 then
+                offer(item.id, { kind = 'guild', price = item.price, npcId = g.spot.npcId, spot = g.spot, stock = item.count })
+            end
+        end
+    end
+
+    for _, v in ipairs(GetBotShops(zoneId)) do
+        for _, item in ipairs(xi.worldbots.shop.knownStock(v.npcId) or {}) do
+            if item.price > 0 then
+                offer(item.itemId, { kind = 'vendor', price = item.price, npcId = v.npcId, spot = v, stock = 99 })
+            end
+        end
+    end
+
+    -- Anything else: the Auction House, if the town has a counter - looked up
+    -- only for items a recipe actually needs.
+    local counter = spotOf(zoneId, 'ah')
+    if counter then
+        setmetatable(sources, {
+            __index = function(t, itemId)
+                local entry = ahOffer(charId, itemId, counter) or false
+                rawset(t, itemId, entry)
+                return entry
+            end,
+        })
+    end
+
+    return sources
+end
+
+-- Everything a synth uses: the ingredients and its crystal.
+local function needsOf(recipe)
+    local needs = { [recipe.crystal] = 1 }
+    for itemId, qty in pairs(recipe.ingredients) do
+        needs[itemId] = (needs[itemId] or 0) + qty
+    end
+    return needs
+end
+
+-----------------------------------
+-- Choosing what to make
+-----------------------------------
+
+-- The best recipe of a craft to skill up on: 1-3 levels above its skill
+-- (where skill-ups come - the engine gives none at or below it), every other
+-- craft it needs already high enough, and buildable from its bag plus the
+-- town's sellers within money. Returns plan, or nil plus the sub craft that
+-- blocked the most promising recipes.
+-- What a session couldn't get, or a recipe it couldn't start: left alone for
+-- AVOID_SEC so the next session tries something else (in memory, per bot).
+-- Without it a crafter whose best recipe needs something nobody sells (leather
+-- gloves for a Smith's scale finger gauntlets) picks that recipe every session
+-- and never skills up.
+local AVOID_SEC = 4 * 60 * 60
+local avoid     = {} -- charId -> { items = { [itemId] = untilAt }, recipes = { [recipeId] = untilAt } }
+
+local function avoided(charId, kind, id)
+    local a = avoid[charId]
+    return a ~= nil and (a[kind][id] or 0) > GetSystemTime()
+end
+
+local function avoidFor(charId, kind, id)
+    avoid[charId] = avoid[charId] or { items = {}, recipes = {} }
+    avoid[charId][kind][id] = GetSystemTime() + AVOID_SEC
+end
+
+-- Recipes are looked for 1-3 levels above its skill first (the best skill-ups);
+-- failing that, up to WIDE_ABOVE above (harder, but still skill-ups).
+local NEAR_ABOVE = 3
+local WIDE_ABOVE = 6
+
+local function pickRecipe(bot, charId, skillId, skills, held, sources, money, wide)
+    local idx   = craftIndex(skillId)
+    local skill = skills[idx]
+    local level = math.floor(skill.level)
+    local cap   = skill.cap -- its rank's cap (craft.rankUp raises it)
+    if level >= cap then
+        return nil
+    end
+
+    local low, high = level + 1, level + NEAR_ABOVE
+    if wide then
+        low, high = level + NEAR_ABOVE + 1, level + WIDE_ABOVE
+    end
+
+    local best, bestScore, blocker = nil, -math.huge, nil
+    for _, recipe in ipairs(low <= math.min(high, cap) and FindBotRecipes(idx, low, math.min(high, cap)) or {}) do
+        -- Every other craft it needs high enough? (If not, the lowest one
+        -- that stands in the way is noted - but only for a recipe it could
+        -- otherwise make: a sub craft is levelled when it's what's needed.)
+        local blockedBy = nil
+        for j = 1, 8 do
+            local need = recipe.levels[j]
+            if j ~= idx and need > 0 and need > math.floor(skills[j].level) then
+                if blockedBy == nil or need < blockedBy.level then
+                    blockedBy = { skillId = 48 + j, level = need }
+                end
+            end
+        end
+
+        -- How many synths it can do: crystals, then each ingredient from
+        -- the bag first and the sellers after, within money.
+        -- (A recipe that failed lately, or an ingredient it couldn't get
+        -- lately and doesn't hold: not this time.)
+        local needs = needsOf(recipe)
+        local batch = avoided(charId, 'recipes', recipe.id) and 0 or MAX_BATCH
+        local cost  = 0
+        for itemId, qty in pairs(needs) do
+            local have   = held[itemId] or 0
+            local source = not avoided(charId, 'items', itemId) and sources[itemId] or nil
+            local can    = math.floor((have + (source and source.stock or 0)) / qty)
+            batch = math.min(batch, can)
+        end
+
+        -- Money: re-cost at that batch, trimming until it fits.
+        while batch > 0 do
+            cost = 0
+            for itemId, qty in pairs(needs) do
+                local missing = math.max(0, qty * batch - (held[itemId] or 0))
+                if missing > 0 then
+                    cost = cost + missing * sources[itemId].price
+                end
+            end
+            if cost <= money then
+                break
+            end
+            batch = batch - 1
+        end
+
+        if batch > 0 and blockedBy then
+            if blocker == nil or blockedBy.level < blocker.level then
+                blocker = blockedBy
+            end
+        elseif batch > 0 then
+            -- Nearer +1/+2 skills up best without breaking; using what it
+            -- already carries is cheaper still; an upgrade for itself wins.
+            local gap   = recipe.levels[idx] - level
+            local score = 10 - math.abs(gap - 1.5) * 2 - cost / math.max(1, batch) / 200 + batch * 0.3
+            if EvaluateBotGearItem(charId, recipe.result) > 0 then
+                score = score + 5
+            end
+            if score > bestScore then
+                best, bestScore = { recipe = recipe, batch = batch, cost = cost, skillId = skillId }, score
+            end
+        end
+    end
+
+    return best, blocker
+end
+
+-----------------------------------
+-- The session
+-----------------------------------
+
+-- Walk to a spot for the next step.
+local function walkTo(bot, state, spot)
+    local zone   = bot:getZone()
+    local target = zone and zone:getRandomNavmeshPoint({ x = spot.x, y = spot.y, z = spot.z }, 2.5) or spot
+    state.walk = { target = target, attempts = 0, bestDist = math.huge, purpose = 'craft' }
+    state.walking, state.walkOrderAt = false, nil
+end
+
+-- Starts a session in this town. False if there's nothing worth doing here.
+function craft.begin(bot, charId, state, now, zoneId)
+    local main = craft.mainCraft(bot)
+    if main == nil or FindBotRecipes == nil then
+        return false
+    end
+
+    local skills  = GetBotCraftSkills(charId)
+    local inv     = GetBotInventoryCounts(charId)
+    local mog     = spotOf(zoneId, 'mog')
+    local carried = GetBotStoredCounts and GetBotStoredCounts(charId, false) or {}
+    local stored  = (mog and GetBotStoredCounts) and GetBotStoredCounts(charId, true) or carried
+    -- What it owns that it can get at here: its bags, and its Safe and
+    -- Storage when its Mog House is in this town.
+    local held = {}
+    for _, counts in ipairs({ inv, stored }) do
+        for itemId, qty in pairs(counts) do
+            held[itemId] = (held[itemId] or 0) + qty
+        end
+    end
+    local sources = sourcesIn(bot, charId, zoneId)
+    local money   = math.floor(math.max(0, xi.worldbots.shop.budget(bot)) * BUDGET_SHARE)
+    local steps   = {}
+
+    -- Ranks earned (skill at its rank's cap): taken now - no guild test.
+    if craft.rankUp(bot, charId) > 0 then
+        skills = GetBotCraftSkills(charId)
+    end
+
+    local pick = nil
+
+    -- A recipe to skill up on: the main craft, or the sub it needs.
+    do
+        local blocker, wideBlocker
+        pick, blocker = pickRecipe(bot, charId, main, skills, held, sources, money)
+        if pick == nil then
+            pick, wideBlocker = pickRecipe(bot, charId, main, skills, held, sources, money, true)
+            blocker = blocker or wideBlocker
+        end
+        if pick == nil and blocker then
+            pick = pickRecipe(bot, charId, blocker.skillId, skills, held, sources, money) or
+                pickRecipe(bot, charId, blocker.skillId, skills, held, sources, money, true)
+        end
+    end
+
+    if pick then
+        -- Shopping: what's missing, grouped by seller.
+        -- What it owns but isn't carrying: out of the bags now, out of the
+        -- Safe at its Mog House; whatever's still missing, from the sellers.
+        local fromBags, fromHome, bySeller = {}, {}, {}
+        for itemId, qty in pairs(needsOf(pick.recipe)) do
+            local short = math.max(0, qty * pick.batch - (inv[itemId] or 0))
+            local bag   = math.min(short, carried[itemId] or 0)
+            short       = short - bag
+            local home  = math.min(short, math.max(0, (stored[itemId] or 0) - (carried[itemId] or 0)))
+            short       = short - home
+            if bag > 0 then
+                fromBags[itemId] = bag
+            end
+            if home > 0 then
+                fromHome[itemId] = home
+            end
+            if short > 0 then
+                local src = sources[itemId]
+                local key = src.kind .. src.npcId
+                bySeller[key] = bySeller[key] or { kind = 'buy', source = src.kind, npcId = src.npcId, spot = src.spot, items = {} }
+                table.insert(bySeller[key].items, { itemId = itemId, qty = short, offer = src })
+            end
+        end
+
+        if next(fromBags) and RetrieveBotItems then
+            RetrieveBotItems(charId, fromBags, false)
+        end
+        if next(fromHome) then
+            table.insert(steps, { kind = 'safe', spot = mog, items = fromHome })
+        end
+        for _, step in pairs(bySeller) do
+            table.insert(steps, step)
+        end
+        table.insert(steps, { kind = 'synth' })
+    end
+
+    if #steps == 0 then
+        -- Nothing it can make from this town's guild shops and vendors, and no
+        -- Auction House here (Northern San d'Oria, Metalworks...): crafting
+        -- can happen anywhere, so try the nearest town that has one.
+        if spotOf(zoneId, 'ah') == nil and not state.craftMovedOn then
+            local ahZone = nearestAuctionTown(zoneId)
+            if ahZone then
+                state.craftMovedOn = ahZone
+            end
+        end
+        return false
+    end
+
+    state.crafting = {
+        steps = steps, index = 0, pick = pick, made = 0, broke = 0, startedAt = now, untilAt = now + SESSION_MAX_SEC,
+        skillBefore = pick and skills[craftIndex(pick.skillId)].level or nil,
+    }
+    if pick then
+        xi.worldbots.log.event(bot, xi.worldbots.log.NOTABLE, 'craft', 'craft_session',
+            string.format('%s sat down to do some %s (making %s)', bot:getName(), CRAFTS[pick.skillId],
+                itemName(pick.recipe.result)),
+            { craft = CRAFTS[pick.skillId], recipe = pick.recipe.id, batch = pick.batch })
+    end
+    return craft.next(bot, charId, state, now)
+end
+
+-- On to the next step: walks to its seller / guild master, or starts
+-- synthesising. False when the session is over.
+function craft.next(bot, charId, state, now)
+    local c = state.crafting
+    if c == nil or now >= c.untilAt then
+        return false
+    end
+
+    c.index = c.index + 1
+    local step = c.steps[c.index]
+    if step == nil then
+        return false
+    end
+
+    if step.kind == 'synth' then
+        c.synthing = true
+        c.nextSynthAt = now
+        state.walk = nil
+        return true
+    end
+
+    walkTo(bot, state, step.spot)
+    return true
+end
+
+-- At a seller or the guild master (the walk's purpose 'craft' arrived).
+function craft.arrived(bot, charId, state, now)
+    local c    = state.crafting
+    local step = c and c.steps[c.index]
+    if step == nil then
+        return
+    end
+
+    if step.kind == 'safe' then
+        if RetrieveBotItems then
+            RetrieveBotItems(charId, step.items, true)
+        end
+    elseif step.kind == 'buy' and step.source == 'ah' then
+        for _, want in ipairs(step.items) do
+            local o, got = want.offer, 0
+            while got < want.qty do
+                if BuyBotAuctionItem(charId, want.itemId, o.stack, o.limit) <= 0 then
+                    c.short = true
+                    c.missing = c.missing or {}
+                    c.missing[want.itemId] = true
+                    break
+                end
+                got = got + (o.stack and o.size or 1)
+            end
+        end
+    elseif step.kind == 'buy' then
+        if step.source == 'guild' then
+            local npc = GetNPCByID(step.npcId)
+            for _, want in ipairs(step.items) do
+                local r = npc and xi.guildShops.onPlayerBuy(bot, npc, want.itemId, want.qty)
+                if r == nil or (r.tradeCode or -1) <= 0 then
+                    c.short = true -- closed, or sold out since
+                    c.missing = c.missing or {}
+                    c.missing[want.itemId] = true
+                end
+            end
+        else
+            local items = BrowseBotShop(charId, step.npcId)
+            for _, want in ipairs(step.items) do
+                local bought = false
+                for _, item in ipairs(items) do
+                    if item.itemId == want.itemId then
+                        bought = BuyBotShopItem(charId, item.index, want.qty)
+                        break
+                    end
+                end
+                c.short = c.short or not bought
+                if not bought then
+                    c.missing = c.missing or {}
+                    c.missing[want.itemId] = true
+                end
+            end
+        end
+    end
+end
+
+-- Per tick while synthesising. True = it's busy crafting (stands still).
+function craft.step(bot, charId, state, now)
+    local c = state.crafting
+    if c == nil or not c.synthing then
+        return false
+    end
+
+    if IsBotSynthing(charId) then
+        return true
+    end
+
+    if now < c.nextSynthAt then
+        return true
+    end
+
+    if c.made >= c.pick.batch or now >= c.untilAt then
+        state.craftDone = true
+        craft.finish(bot, charId, state, now)
+        return false
+    end
+
+    if StartBotSynth(charId, c.pick.recipe.id) then
+        c.made        = c.made + 1
+        c.nextSynthAt = now + SYNTH_GAP_SEC
+        made[charId]  = made[charId] or {}
+        made[charId][c.pick.recipe.result] = true
+        return true
+    end
+
+    -- Out of something (a break used it up, or a seller ran short).
+    state.craftDone = true
+    craft.finish(bot, charId, state, now)
+    return false
+end
+
+-- The session is over: put new gear on, note the time spent.
+function craft.finish(bot, charId, state, now)
+    local c = state.crafting
+    state.crafting = nil
+    if c == nil then
+        return
+    end
+
+    timeShare(state, now)
+    state.craftTime.used = state.craftTime.used + (now - c.startedAt)
+
+    if c.made == 0 and c.pick then
+        local names = {}
+        for itemId in pairs(c.missing or {}) do
+            table.insert(names, itemName(itemId))
+            avoidFor(charId, 'items', itemId)
+        end
+
+        -- Nothing made: try something else next time.
+        avoidFor(charId, 'recipes', c.pick.recipe.id)
+        xi.worldbots.log.event(bot, xi.worldbots.log.NOTABLE, 'craft', 'craft_failed',
+            string.format('%s could not get everything to make %s%s', bot:getName(), itemName(c.pick.recipe.result),
+                #names > 0 and (' (short of ' .. table.concat(names, ', ') .. ')') or ''),
+            { craft = CRAFTS[c.pick.skillId], recipe = c.pick.recipe.id, missing = names })
+    end
+
+    craft.rankUp(bot, charId) -- reached a cap this session: the next rank, now
+
+    if c.made > 0 and c.pick then
+        local after = GetBotCraftSkills(charId)[craftIndex(c.pick.skillId)].level
+        xi.worldbots.log.event(bot, xi.worldbots.log.NOTABLE, 'craft', 'craft_done',
+            string.format('%s finished crafting: %d synth%s of %s (%s %.1f -> %.1f)', bot:getName(), c.made, c.made == 1 and '' or 's',
+                itemName(c.pick.recipe.result),
+                CRAFTS[c.pick.skillId], c.skillBefore or after, after),
+            { craft = CRAFTS[c.pick.skillId], synths = c.made, from = c.skillBefore, to = after })
+        ManageBotInventory(charId)
+        xi.worldbots.gear.plan(bot, charId, state)
+    end
+end
+
+function craft.describe(bot, charId)
+    local main = craft.mainCraft(bot)
+    if main == nil then
+        return 'not a crafter'
+    end
+    local parts = {}
+    for i, s in ipairs(GetBotCraftSkills(charId)) do
+        if s.level > 0 or 48 + i == main then
+            table.insert(parts, string.format('%s %.1f (rank %d)', CRAFTS[48 + i], s.level, s.rank))
+        end
+    end
+    return string.format('main %s: %s', CRAFTS[main], table.concat(parts, ', '))
+end
+
+return craft

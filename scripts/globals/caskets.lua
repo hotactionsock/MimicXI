@@ -193,6 +193,59 @@ local function removeChest(npc)
 end
 
 -----------------------------------
+-- Casket Hunter (THF job trait - sql/traits.sql, trait 139)
+-----------------------------------
+local CASKET_GOLD_BASE    = 5   -- % of caskets that are Gold
+local CASKET_BROWN_CHANCE = 15  -- % that are brown (locked), on top of Gold
+local CASKET_HUNTER       = 139
+local CASKET_HUNTER_RANKS = { { level = 65, bonus = 30 }, { level = 35, bonus = 15 }, { level = 15, bonus = 7 } }
+local CASKET_HUNTER_RANGE = 50 -- yalms from the monster
+
+-- Its rank's bonus (% Gold) for one character: from its THF level, main or
+-- support (the trait table's levels), if it has the trait at all.
+local function casketHunterRank(member)
+    if not member:hasTrait(CASKET_HUNTER) then
+        return 0
+    end
+
+    local level = 0
+    if member:getMainJob() == xi.job.THF then
+        level = member:getMainLvl()
+    elseif member:getSubJob() == xi.job.THF then
+        level = member:getSubLvl()
+    end
+
+    for _, rank in ipairs(CASKET_HUNTER_RANKS) do
+        if level >= rank.level then
+            return rank.bonus
+        end
+    end
+
+    return 0
+end
+
+-- The best Casket Hunter bonus among the killer and its party/alliance in the
+-- zone, alive and near the fight.
+local function casketHunterBonus(player, mob)
+    if player == nil or not player:isPC() then
+        return 0
+    end
+
+    local best = casketHunterRank(player)
+    for _, member in pairs(player:getAlliance() or {}) do
+        if
+            member:getZoneID() == player:getZoneID() and
+            not member:isDead() and
+            (mob == nil or member:checkDistance(mob) <= CASKET_HUNTER_RANGE)
+        then
+            best = math.max(best, casketHunterRank(member))
+        end
+    end
+
+    return best
+end
+
+-----------------------------------
 -- Desc: Sets all the base localVar's, type of chest and if locked, sets the random number.
 -----------------------------------
 local function setCasketData(player, x, y, z, r, npc, partyID, mob, mobLvl)
@@ -209,26 +262,18 @@ local function setCasketData(player, x, y, z, r, npc, partyID, mob, mobLvl)
     local kupowersBonus = 0 -- TODO: Kupowers add a 20% chance.
     local roll          = math.randomInt(1, 100)
 
-    -- Casket Hunter (THF trait): boost gold casket chance if a THF landed a hit.
-    -- Checks the mob's enmity list so any THF in the party counts, not just the
-    -- killer. Gold caskets are possible in every casket zone; zones without a
-    -- dedicated rare pool fall back to the standard item table in getDrops().
-    local goldChance = 5
-    for _, entry in ipairs(mob and mob:getEnmityList() or {}) do
-        local e = entry.entity
-        if e and e:getMainJob() == xi.job.THF then
-            local lvl   = e:getMainJobLevel()
-            local bonus = lvl >= 65 and 30 or lvl >= 35 and 15 or lvl >= 15 and 7 or 0
-            if bonus > 0 then
-                goldChance = goldChance + bonus
-                break -- use the first qualifying THF found
-            end
-        end
-    end
+    -- Casket Hunter (THF job trait, trait 139: rank I at 15, II at 35, III at
+    -- 65 - main or support job, as for any trait): a better chance of Gold.
+    -- The best in the killer's party or alliance counts, if they're in the
+    -- zone and near the fight. (Not the monster's hate list: the engine clears
+    -- that before the DEATH listener runs.)
+    local goldChance = CASKET_GOLD_BASE + casketHunterBonus(player, mob)
 
+    -- Gold first, then brown above it - so a better Gold chance doesn't
+    -- crowd brown caskets out.
     if roll <= goldChance then
         chestStyle = 969 -- Gold: rare HQ casket
-    elseif roll <= 20 + kupowersBonus then
+    elseif roll <= goldChance + CASKET_BROWN_CHANCE + kupowersBonus then
         chestStyle = 966 -- Brown locked
     else
         chestStyle = 965 -- Blue
@@ -389,6 +434,102 @@ end
 -----------------------------------
 -- Grab random drops from zone item or temp tables depending on type of chest
 -----------------------------------
+-----------------------------------
+-- Gold casket gear, capped by monster level
+-----------------------------------
+-- One global list: every zone's pool (xi.caskets.rarePools) plus
+-- xi.caskets.rareGlobal (gear that belongs to no zone), merged. Where a
+-- casket drops doesn't matter - only the level of the monster that left it.
+local RARE_LEVEL_ABOVE = 5  -- gear up to this many levels over the monster
+local RARE_LEVEL_BELOW = 8  -- and down to this many under it
+
+local rareLevels   = {}   -- itemId -> required level (cached)
+local rareCombined = nil  -- the global list (built on first use)
+
+local function rareLevel(itemId)
+    local level = rareLevels[itemId]
+    if level == nil then
+        level = GetItemLevelRequirementsByID(itemId) or 0
+        rareLevels[itemId] = level
+    end
+
+    return level
+end
+
+local function combinedRarePool()
+    if rareCombined == nil then
+        local byId = {}
+        local function add(pool)
+            for _, entry in ipairs(pool) do
+                if entry.itemId and (byId[entry.itemId] == nil or byId[entry.itemId].weight < entry.weight) then
+                    byId[entry.itemId] = entry
+                end
+            end
+        end
+
+        for _, zonePool in pairs(xi.caskets.rarePools or {}) do
+            add(zonePool)
+        end
+
+        add(xi.caskets.rareGlobal or {})
+
+        rareCombined = {}
+        for _, entry in pairs(byId) do
+            table.insert(rareCombined, entry)
+        end
+    end
+
+    return rareCombined
+end
+
+local function filterPool(pool, minLevel, maxLevel)
+    local out = {}
+    for _, entry in ipairs(pool) do
+        local level = rareLevel(entry.itemId)
+        if level >= minLevel and level <= maxLevel then
+            table.insert(out, entry)
+        end
+    end
+
+    return #out > 0 and out or nil
+end
+
+-- Gear near the monster's level from the global list, else (a gap in the
+-- list) the highest-level gear it may drop at all.
+local function rarePoolForLevel(mobLvl)
+    local cap      = mobLvl + RARE_LEVEL_ABOVE
+    local combined = combinedRarePool()
+    local near     = filterPool(combined, mobLvl - RARE_LEVEL_BELOW, cap)
+    if near then
+        return near
+    end
+
+    local best = 0
+    for _, entry in ipairs(combined) do
+        local level = rareLevel(entry.itemId)
+        if level <= cap and level > best then
+            best = level
+        end
+    end
+
+    return best > 0 and filterPool(combined, best - RARE_LEVEL_BELOW, cap) or nil
+end
+
+-- Augment tier (casket_augment_tiers) for an item of this level.
+local function augmentTierForLevel(level)
+    if level == nil or level <= 0 then
+        return nil
+    end
+
+    if level < 15 then return 1 end
+    if level < 30 then return 2 end
+    if level < 45 then return 3 end
+    if level < 60 then return 4 end
+    if level < 70 then return 5 end
+    if level < 75 then return 6 end
+    return 7
+end
+
 local function getDrops(npc, dropType, zoneId)
     if npc:getLocalVar('[caskets]ITEMS_SET') == 1 then
         return
@@ -458,15 +599,23 @@ local function getDrops(npc, dropType, zoneId)
     -- Rare HQ item drops (Gold casket)
     -----------------------------------
     elseif dropType == casketInfo.dropTypes.RARE_ITEM then
-        -- Primary source: xi.caskets.rarePools, populated by the casket loot
-        -- modules at load time. Falls back to the zone's regular item pool so a
-        -- Gold casket is never permanently empty even where no rare pool exists.
-        local pool = xi.caskets.rarePools and xi.caskets.rarePools[zoneId]
+        -- Drawn from the global list by the level of the monster that left
+        -- it, wherever it is: gear from RARE_LEVEL_BELOW under to
+        -- RARE_LEVEL_ABOVE over (a level 52 monster draws lv44-57 HQ gear).
+        -- Without a known level, the zone's own pool; failing that, the
+        -- zone's regular item pool, so a Gold casket is never empty.
+        local mobLvl = npc:getLocalVar('[caskets]MOBLVL')
+        local pool
+        if mobLvl > 0 then
+            pool = rarePoolForLevel(mobLvl)
+        else
+            pool = xi.caskets.rarePools and xi.caskets.rarePools[zoneId]
+        end
+
         if not pool then
             local zoneItems = xi.casket_loot.casketItems[zoneId]
             if zoneItems then
                 if casketInfo.splitZones[zoneId] then
-                    local mobLvl = npc:getLocalVar('[caskets]MOBLVL')
                     pool = mobLvl > 50 and zoneItems.itemsHi or zoneItems.itemsLow
                 else
                     pool = zoneItems.items
@@ -491,13 +640,17 @@ local function getDrops(npc, dropType, zoneId)
         -- Pre-roll augments now so the preview and the grant always match.
         -- Per-item pool (xi.caskets.augmentPools) overrides the zone tier pool;
         -- augment count comes from sequential tier probability rolls.
+        -- Augment tier: the item's level bracket (not the zone's), so a
+        -- capped draw also rolls augments for its level.
         local zoneTier = xi.caskets.zoneTier and xi.caskets.zoneTier[zoneId]
-        local tierDef  = zoneTier and xi.caskets.augmentTiers and xi.caskets.augmentTiers[zoneTier]
         for slot = 1, itemCount do
             local itemId = items[slot]
             if itemId == 0 then
                 break
             end
+
+            local itemTier = augmentTierForLevel(GetItemLevelRequirementsByID(itemId)) or zoneTier
+            local tierDef  = itemTier and xi.caskets.augmentTiers and xi.caskets.augmentTiers[itemTier]
 
             local itemPool = xi.caskets.augmentPools and xi.caskets.augmentPools[itemId]
             local augPool  = itemPool or (tierDef and tierDef.pool)
@@ -1020,6 +1173,10 @@ local function botOpenCasket(charId, npc)
     xi.worldbots.log.event(bot, level, 'item', 'casket',
         string.format('%s opened %s in %s and found %s', bot:getName(), chestName, zoneName, found),
         { chest = dropType, zone = zoneName, items = table.concat(taken, ', ') })
+
+    if xi.worldbots.campaign and xi.worldbots.campaign.onCasketOpened then
+        xi.worldbots.campaign.onCasketOpened(bot, dropType) -- a treasure hunt counts it
+    end
 
     npc:timer(3000, function(chest)
         removeChest(chest)

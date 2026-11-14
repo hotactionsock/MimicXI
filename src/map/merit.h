@@ -64,11 +64,12 @@ public:
     auto GetMeritPoints() const -> uint8;
     auto GetMeritValue(xi::Merit merit, const CCharEntity* PChar) -> int32;
     auto GetMeritCountInSameCategory(xi::Merit merit) const -> uint16;
+    auto GetCategoryMaxUpgrades(xi::Merit merit) const -> uint16; // how many upgrades its category allows in all
 
     auto AddLimitPoints(uint16 points) -> bool;
     auto IsMeritExist(xi::Merit merit) const -> bool;
 
-    void RaiseMerit(xi::Merit merit);
+    void RaiseMerit(xi::Merit merit, bool ignoreCategoryCap = false); // ignoreCategoryCap: world bots (botjobs.cpp RaiseBotMerit)
     void LowerMerit(xi::Merit merit);
 
     void SetLimitPoints(uint16 points); // used for loading player limit points on login

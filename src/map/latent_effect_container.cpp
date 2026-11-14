@@ -29,11 +29,46 @@
 #include "items/item_weapon.h"
 #include "latent_effect.h"
 #include "modifier.h"
+#include "party.h"
 #include "status_effect_container.h"
 #include "utils/battleutils.h"
 #include "utils/zoneutils.h"
 
 #include "time_server.h"
+
+namespace
+{
+
+// The party's leader as a character - but only while it's still one of the
+// party's members and a player character. World bots log off and zone all the
+// time, and the leader pointer can briefly outlive the leader leaving: reading
+// through it then crashed the map server (CheckLatentsEquip while a bot changed
+// gear). The pointer is only compared here, never followed, until it's known good.
+auto liveLeader(CParty* party) -> CCharEntity*
+{
+    if (party == nullptr)
+    {
+        return nullptr;
+    }
+
+    CBattleEntity* leader = party->GetLeader();
+    if (leader == nullptr)
+    {
+        return nullptr;
+    }
+
+    for (auto* member : party->members)
+    {
+        if (member == leader)
+        {
+            return member->objtype == TYPE_PC ? static_cast<CCharEntity*>(member) : nullptr;
+        }
+    }
+
+    return nullptr;
+}
+
+} // namespace
 
 CLatentEffectContainer::CLatentEffectContainer(CCharEntity* PEntity)
 : m_POwner(PEntity)
@@ -519,7 +554,7 @@ void CLatentEffectContainer::CheckLatentsPartyMembers(size_t members, size_t tru
                             }
                         }
 
-                        auto* PLeader = dynamic_cast<CCharEntity*>(m_POwner->PParty->GetLeader());
+                        auto* PLeader = liveLeader(m_POwner->PParty);
                         if (PLeader != nullptr && m_POwner->getZone() == PLeader->getZone())
                         {
                             inZone = inZone + static_cast<int>(trustCount);
@@ -886,7 +921,7 @@ auto CLatentEffectContainer::ProcessLatentEffect(CLatentEffect& latentEffect, bo
             size_t partyCount = 0;
             size_t trustCount = 0;
             auto*  PParty     = m_POwner->PParty;
-            auto*  PLeader    = PParty ? dynamic_cast<CCharEntity*>(PParty->GetLeader()) : nullptr;
+            auto*  PLeader    = liveLeader(PParty);
             if (PLeader)
             {
                 trustCount = PLeader->PTrusts.size();
@@ -899,7 +934,7 @@ auto CLatentEffectContainer::ProcessLatentEffect(CLatentEffect& latentEffect, bo
         case xi::Latent::PartyMembersInZone:
         {
             auto inZone = 0;
-            if (m_POwner->PParty && dynamic_cast<CCharEntity*>(m_POwner->PParty->GetLeader()))
+            if (liveLeader(m_POwner->PParty) != nullptr)
             {
                 for (auto* member : m_POwner->PParty->members)
                 {
@@ -909,8 +944,8 @@ auto CLatentEffectContainer::ProcessLatentEffect(CLatentEffect& latentEffect, bo
                     }
                 }
 
-                auto PLeader = (CCharEntity*)m_POwner->PParty->GetLeader();
-                if (m_POwner->getZone() == PLeader->getZone())
+                auto* PLeader = liveLeader(m_POwner->PParty);
+                if (PLeader != nullptr && m_POwner->getZone() == PLeader->getZone())
                 {
                     inZone = inZone + static_cast<int>(PLeader->PTrusts.size());
                 }
@@ -963,7 +998,7 @@ auto CLatentEffectContainer::ProcessLatentEffect(CLatentEffect& latentEffect, bo
                     }
                 }
 
-                auto leader = (CCharEntity*)m_POwner->PParty->GetLeader();
+                auto* leader = liveLeader(m_POwner->PParty);
 
                 if (leader == nullptr)
                 {

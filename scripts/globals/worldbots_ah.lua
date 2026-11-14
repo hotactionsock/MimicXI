@@ -59,7 +59,9 @@ local VISIT_MIN_SEC      = 60 * 60      -- between AH trips
 local VISIT_MAX_SEC      = 2 * 60 * 60
 local FIRST_VISIT_MIN    = 10 * 60      -- first trip after it's first seen
 local FIRST_VISIT_MAX    = 30 * 60
-local MAX_LISTINGS       = 7
+-- Open listings at once: map.WORLDBOTS_AH_LIST_LIMIT (bots are the market -
+-- more than a player's 7; the AH handler enforces the same number).
+local MAX_LISTINGS       = (xi.settings.map and xi.settings.map.WORLDBOTS_AH_LIST_LIMIT) or 15
 local STALE_SEC          = 24 * 60 * 60 -- an undercut listing older than this comes down
 local DAY_SEC            = 24 * 60 * 60
 
@@ -77,9 +79,23 @@ local UNDERCUT_MIN       = 0.01
 local UNDERCUT_MAX       = 0.05
 
 -- Supply
-local SUPPLY_CAP_SINGLE  = 5            -- don't add to an item with this many listed...
-local SUPPLY_CAP_STACK   = 3
-local BOT_SHARE_CAP      = 2            -- ...or that bots already list this many of
+local SUPPLY_CAP_SINGLE  = 8            -- don't add to an item with this many listed...
+local SUPPLY_CAP_STACK   = 5
+local BOT_SHARE_CAP      = 4            -- ...or that bots already list this many of
+
+-- Commodities - the elemental crystals - sell in volume (every crafter burns
+-- through them), so they get far looser caps: up to this many stacks on the
+-- market from players and bots, this many from bots in all, and up to two
+-- stacks from one bot. A crafter keeps CRAFTER_KEEPS_STACKS stacks of each
+-- crystal for its own synths and sells the rest.
+local COMMODITY = {}
+for id = 4096, 4103 do
+    COMMODITY[id] = true
+end
+local COMMODITY_CAP_STACK  = 20
+local COMMODITY_BOT_CAP    = 18
+local COMMODITY_PER_BOT    = 3
+local CRAFTER_KEEPS_STACKS = 2
 
 -- Failing to sell
 local GIVE_UP_FAILS      = 3
@@ -240,18 +256,27 @@ function ah.wantsTrip(bot, charId, state, now)
 
     state.nextAHAt = now + math.random(VISIT_MIN_SEC, VISIT_MAX_SEC)
 
-    -- Something to do there: listings to look after, or things to sell.
+    -- Something to do there: listings to look after, things to sell - or a
+    -- shooter with nothing to shoot that no vendor can serve (ah.buyRanged).
+    local gear = xi.worldbots.gear
+    if gear.needsRanged then
+        local short, vendorBest = gear.needsRanged(bot, charId)
+        if short and vendorBest == nil then
+            return true
+        end
+    end
+
     return #GetBotAuctionListings(charId) > 0 or #GetBotAuctionCandidates(charId) > 0
 end
 
--- A city with an Auction Counter to go to: its home city if that has one,
--- else nil. hasCounter(zoneId) tells.
+-- A town with an Auction Counter to go to: the nearest (worldbots.lua
+-- nearestTown - Jeuno, its own nation's cities...), else nil. hasCounter(zoneId) tells.
 function ah.tripZone(bot, zoneId, hasCounter)
     if hasCounter(zoneId) then
         return zoneId
     end
 
-    local home = GetBotHomeZone(bot:getNation(), zoneId)
+    local home = xi.worldbots.nearestTown and xi.worldbots.nearestTown(bot, bot:getID(), zoneId, 'ah') or GetBotHomeZone(bot:getNation(), zoneId)
     if home ~= 0 and hasCounter(home) then
         return home
     end
@@ -302,8 +327,43 @@ local function review(charId, now)
 end
 
 -- 3. Fill free listing slots with what's most worth selling.
-local function list(bot, charId, now, freeSlots)
+-- Room on the market for one more of this? Ordinary items: none of its own
+-- up, and few listed by anyone. Crystals: looser (COMMODITY caps), keeping a
+-- crafter's own supply back.
+local function withinSupply(bot, charId, c, market)
+    if COMMODITY[c.itemId] and c.stack then
+        if xi.worldbots.craft and xi.worldbots.craft.mainCraft(bot) then
+            local held = (GetBotInventoryCounts(charId)[c.itemId] or 0)
+            if held <= CRAFTER_KEEPS_STACKS * 12 then
+                return false
+            end
+        end
+        return market.mine < COMMODITY_PER_BOT and market.listings < COMMODITY_CAP_STACK and market.botListings < COMMODITY_BOT_CAP
+    end
+
+    return market.mine == 0 and
+        market.listings < (c.stack and SUPPLY_CAP_STACK or SUPPLY_CAP_SINGLE) and
+        market.botListings < BOT_SHARE_CAP
+end
+
+-- Junk its sponsor wants gone goes to a vendor instead of waiting for the AH.
+local function junkToVendor(bot, charId, c, why)
+    ReleaseBotKeptItem(charId, c.itemId)
+    xi.worldbots.log.event(bot, xi.worldbots.log.DETAIL, 'item', 'junk_vendor',
+        string.format('%s set %s aside for a vendor (%s)', bot:getName(), c.name, why),
+        { item_id = c.itemId, item = c.name })
+end
+
+-- onlyJunk: just its sponsor's junk (a shopping trip's stop - ah.sortJunk).
+local function list(bot, charId, now, freeSlots, onlyJunk)
+    -- Listings full: its sponsor's junk can't wait for a slot - vendor it all.
     if freeSlots <= 0 then
+        for _, c in ipairs(GetBotAuctionCandidates(charId)) do
+            if c.junk then
+                junkToVendor(bot, charId, c, 'its auction listings are full')
+            end
+        end
+
         return 0
     end
 
@@ -312,11 +372,23 @@ local function list(bot, charId, now, freeSlots)
     local scored  = {}
     local seen    = {}
 
+    -- The item an NM campaign is hunting: kept, not sold.
+    local hunt = xi.worldbots.campaign and xi.worldbots.campaign.get(bot)
+    if hunt and hunt.item and hunt.item > 0 then
+        exclude[hunt.item] = true
+    end
+
     for _, c in ipairs(GetBotAuctionCandidates(charId)) do
+        if onlyJunk and not c.junk then
+            goto continue
+        end
+
         local key = c.itemId * 2 + (c.stack and 1 or 0)
         -- (An item the server owner set to "off" is never listed.)
         local start = not exclude[c.itemId] and not seen[key] and GetBotAuctionStartPrice(c.itemId) or nil
-        if start and start.allow then
+        if c.junk and not seen[key] and (start == nil or not start.allow) then
+            junkToVendor(bot, charId, c, "it can't go on the auction house")
+        elseif start and start.allow then
             seen[key] = true
 
             local market            = GetBotAuctionMarket(charId, c.itemId, c.stack)
@@ -333,18 +405,30 @@ local function list(bot, charId, now, freeSlots)
                 xi.worldbots.log.event(bot, xi.worldbots.log.DETAIL, 'item', 'ah_gave_up',
                     string.format('%s gave up selling %s on the auction house', bot:getName(), c.name),
                     { item_id = c.itemId, item = c.name })
+            elseif c.junk and not withinSupply(bot, charId, c, market) then
+                junkToVendor(bot, charId, c, 'the auction house has plenty of it')
             elseif
-                market.mine == 0 and
-                market.listings < (c.stack and SUPPLY_CAP_STACK or SUPPLY_CAP_SINGLE) and
-                market.botListings < BOT_SHARE_CAP
+                withinSupply(bot, charId, c, market)
             then
                 local price = c.scroll and scrollPrice(market, c, reference) or (not c.scroll and askingPrice(market, reference, c.stack))
+                -- Its sponsor's junk: the AH only if it nets more than a vendor pays.
+                if c.junk and (not price or price - auctionFee(price, c.stack) <= c.vendorPrice) then
+                    junkToVendor(bot, charId, c, 'a vendor pays more')
+                    price = nil
+                end
+
                 if price then
                     local demand = (1 + market.sales7d) / (1 + market.listings)
-                    table.insert(scored, { c = c, price = price, score = price * demand * 0.5 ^ failCount })
+                    -- What it crafted itself is what it's there to sell (worldbots_craft.lua).
+                    local crafted = xi.worldbots.craft and xi.worldbots.craft.isMade(charId, c.itemId) and 3 or 1
+                    -- Junk first: its sponsor wants it gone.
+                    local junk = c.junk and 4 or 1
+                    table.insert(scored, { c = c, price = price, score = price * demand * crafted * junk * 0.5 ^ failCount })
                 end
             end
         end
+
+        ::continue::
     end
 
     table.sort(scored, function(a, b)
@@ -453,10 +537,172 @@ function ah.buyUpgrades(bot, charId, state)
     return bought, lastName
 end
 
+-- A shooter (RNG, COR) with nothing to shoot that no vendor can serve - a
+-- Corsair, mostly: few vendor guns are theirs - buys the best bow, crossbow
+-- or gun it can use from the Auction House (worldbots_vendor_ranged.lua
+-- rangedWeapons: every one up to 75). Ammo follows on its next shopping trip
+-- (worldbots_ranged.lua lowOnAmmo). Returns its name, or nil.
+local RANGED_TRIES = 8 -- listings looked at per visit
+
+function ah.buyRanged(bot, charId, state)
+    local gear = xi.worldbots.gear
+    if not enabled() or gear.needsRanged == nil or xi.worldbots.rangedWeapons == nil then
+        return nil
+    end
+
+    local short, vendorBest = gear.needsRanged(bot, charId)
+    if not short or vendorBest ~= nil then
+        return nil -- fine, or a vendor sells one (gear.orderRanged)
+    end
+
+    local job, level = bot:getMainJob(), bot:getMainLvl()
+    local bitOf = bit.lshift(1, job - 1)
+    local list = {}
+    for _, skillList in pairs(xi.worldbots.rangedWeapons) do
+        for _, entry in ipairs(skillList) do
+            local itemId = xi.item[entry.item]
+            if itemId and entry.level <= level and bit.band(entry.jobs, bitOf) ~= 0 then
+                table.insert(list, { itemId = itemId, level = entry.level, name = entry.item })
+            end
+        end
+    end
+
+    table.sort(list, function(a, b)
+        return a.level > b.level
+    end)
+
+    local money = xi.worldbots.shop.budget(bot)
+    for i = 1, math.min(#list, RANGED_TRIES) do
+        local w = list[i]
+        if money <= 0 then
+            break
+        end
+
+        local market    = GetBotAuctionMarket(charId, w.itemId, false)
+        local reference = referencePrice(market, GetBotAuctionStartPrice(w.itemId), false)
+        local limit     = math.min(money, reference > 0 and math.floor(reference * BUY_OVER_REFERENCE) or money)
+        if BuyBotAuctionItem(charId, w.itemId, false, limit) > 0 then
+            ManageBotInventory(charId)
+            if state then
+                gear.plan(bot, charId, state)
+                if xi.worldbots.ranged then
+                    xi.worldbots.ranged.forget(state)
+                end
+            end
+
+            return (w.name:lower():gsub('_', ' '))
+        end
+    end
+
+    return nil
+end
+
+-- A Bard: the instrument it wants most for its songs that the AH may have
+-- (worldbots_songs.lua instrumentWishes). One per visit. Returns its name, or nil.
+local INSTRUMENT_TRIES = 4
+
+function ah.buyInstrument(bot, charId, state)
+    local songs = xi.worldbots.songs
+    if not enabled() or songs == nil or songs.instrumentWishes == nil then
+        return nil
+    end
+
+    local money = xi.worldbots.shop.budget(bot)
+    local tried = 0
+    for _, wish in ipairs(songs.instrumentWishes(bot, 'ah')) do
+        if money <= 0 or tried >= INSTRUMENT_TRIES then
+            break
+        end
+
+        tried = tried + 1
+        local itemId    = wish.entry.id
+        local market    = GetBotAuctionMarket(charId, itemId, false)
+        local reference = referencePrice(market, GetBotAuctionStartPrice(itemId), false)
+        local limit     = math.min(money, reference > 0 and math.floor(reference * BUY_OVER_REFERENCE) or money)
+        if BuyBotAuctionItem(charId, itemId, false, limit) > 0 then
+            ManageBotInventory(charId)
+            songs.forgetInstruments(charId)
+            local item = GetItemByID(itemId)
+            return item and (item:getName():gsub('_', ' ')) or 'an instrument'
+        end
+    end
+
+    return nil
+end
+
+-- A Corsair's Quick Draw cards: one stack of 99 per visit, of an element it
+-- has fewest of, for no more than CARD_STACK_MAX (worldbots_abilities.lua).
+local CARD_STACK_MAX = 15000
+local CARDS          = { 'FIRE_CARD', 'ICE_CARD', 'WIND_CARD', 'EARTH_CARD', 'THUNDER_CARD', 'WATER_CARD' }
+
+function ah.buyCards(bot, charId, state)
+    if not enabled() or bot:getMainJob() ~= xi.job.COR or bot:getMainLvl() < 40 then
+        return nil
+    end
+
+    local wants = {}
+    for _, name in ipairs(CARDS) do
+        local id = xi.item[name]
+        if id and bot:getItemCount(id) < 10 then
+            table.insert(wants, { id = id, have = bot:getItemCount(id) })
+        end
+    end
+
+    table.sort(wants, function(a, b) return a.have < b.have end)
+    local money = xi.worldbots.shop.budget(bot)
+    for _, w in ipairs(wants) do
+        if money < 1 then
+            break
+        end
+
+        if BuyBotAuctionItem(charId, w.id, true, math.min(money, CARD_STACK_MAX)) > 0 then
+            ManageBotInventory(charId)
+            local item = GetItemByID(w.id)
+            return item and (item:getName():gsub('_', ' ')) or 'cards'
+        end
+    end
+
+    return nil
+end
+
+-- A Beastmaster's jugs: the best ones for its level, up to what it keeps
+-- (worldbots_pets.lua pets.jugWishes).
+function ah.buyJugs(bot, charId, state)
+    local pets = xi.worldbots.pets
+    if not enabled() or pets == nil or pets.jugWishes == nil then
+        return nil
+    end
+
+    local list, missing, cap = pets.jugWishes(bot)
+    local bought = nil
+    for _, j in ipairs(list) do
+        if missing <= 0 then
+            break
+        end
+
+        local money = xi.worldbots.shop.budget(bot)
+        if money < 1 then
+            break
+        end
+
+        if BuyBotAuctionItem(charId, j[1], false, math.min(money, cap)) > 0 then
+            missing = missing - 1
+            local item = GetItemByID(j[1])
+            bought = item and (item:getName():gsub('_', ' ')) or 'a jug'
+        end
+    end
+
+    return bought
+end
+
 local function buy(bot, charId, state)
     ah.buyScrolls(bot, charId, state)
-    local _, name = ah.buyUpgrades(bot, charId, state)
-    return name
+    local ranged     = ah.buyRanged(bot, charId, state)
+    local instrument = ah.buyInstrument(bot, charId, state)
+    local cards      = ah.buyCards(bot, charId, state)
+    local jugs       = ah.buyJugs(bot, charId, state)
+    local _, name    = ah.buyUpgrades(bot, charId, state)
+    return name or ranged or instrument or cards or jugs
 end
 
 -- At the Auction Counter.
@@ -476,6 +722,18 @@ function ah.visit(bot, charId, state, now)
     end
 
     return { sold = #deliveries.sold, returned = #deliveries.returned, listed = listed, bought = bought }
+end
+
+-- A shopping trip's stop at the Auction Counter (before the vendors): its
+-- sponsor's junk first - listed where the AH pays more, else set aside for
+-- the vendors the trip goes on to. Sales collected while it's there.
+function ah.sortJunk(bot, charId, now)
+    if not enabled() then
+        return 0
+    end
+
+    collect(bot, charId, now)
+    return list(bot, charId, now, MAX_LISTINGS - review(charId, now), true)
 end
 
 

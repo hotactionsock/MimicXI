@@ -97,6 +97,143 @@ function social.onChatStart(bot, charId, state, now)
     socialState(state).nextChatEmoteAt = now + math.random(CHAT_EMOTE_MIN_SEC, CHAT_EMOTE_MAX_SEC)
 end
 
+-- A milestone (worldbots_log.lua: a level 10/20/.../75, an NM beaten, a rare
+-- casket, artifact gear, a linkshell founded): friends, linkshell mates and
+-- party members close by - and not busy fighting - cheer, clap or praise it,
+-- and it bows back. Logged ('celebrated') when anyone joined in.
+local CELEBRATE_RADIUS   = 30
+local CELEBRATE_AFFINITY = 20 -- how much a bot must like it to bother
+local CELEBRATE_EMOTES   = { 'CHEER', 'CLAP', 'PRAISE', 'CHEER', 'CLAP' }
+
+function social.celebrate(bot, charId, what, now)
+    local zone = bot:getZone()
+    if zone == nil then
+        return
+    end
+
+    local partyIds = {}
+    for _, m in ipairs(GetBotParty(charId) or {}) do
+        partyIds[m.charId] = true
+    end
+
+    local who, whoIds = {}, {}
+    for _, other in pairs(zone:getPlayers() or {}) do
+        local otherId    = other:getID()
+        local otherState = otherId ~= charId and xi.worldbots.internal.peekState(otherId) -- (bots only)
+        if
+            otherState and
+            not other:isDead() and
+            not other:isEngaged() and
+            bot:checkDistance(other) <= CELEBRATE_RADIUS
+        then
+            local close = partyIds[otherId] or
+                (xi.worldbots.linkshell and xi.worldbots.linkshell.mates(charId, otherId)) or
+                (xi.worldbots.relations and xi.worldbots.relations.affinity(other, charId) >= CELEBRATE_AFFINITY)
+            if close and social.emote(other, otherId, otherState, now, CELEBRATE_EMOTES[math.random(#CELEBRATE_EMOTES)], charId) then
+                table.insert(who, xi.worldbots.log.humanName(other:getName()))
+                table.insert(whoIds, otherId)
+            end
+        end
+    end
+
+    if #who == 0 then
+        return
+    end
+
+    local state = xi.worldbots.internal.peekState(charId)
+    if state then
+        social.emote(bot, charId, state, now, 'BOW', nil, true)
+    end
+
+    local names = #who == 1 and who[1] or (table.concat(who, ', ', 1, #who - 1) .. ' and ' .. who[#who])
+    xi.worldbots.log.event(bot, xi.worldbots.log.NOTABLE, 'social', 'celebrated',
+        string.format('%s cheered %s on %s', names, bot:getName(), what),
+        { what = what, by = table.concat(who, ','), by_ids = table.concat(whoIds, ',') }) -- (lists as text: the log keeps scalars)
+end
+
+-----------------------------------
+-- Gatherings: scheduled meetups, worked out from the clock alone so the
+-- website (chronicle.py) shows the same timetable:
+--   * the Jeuno social - every JEUNO_EVERY_SEC in Lower Jeuno, a crowd with
+--     plenty of dancing: sociable bots of JEUNO_MIN_LEVEL+ may go
+--   * linkshell meetings - once a day per linkshell (its hour and city from
+--     its number): online members usually go
+-- Each lasts GATHERING_SEC. A bot decides once per gathering (pickGoal in
+-- worldbots.lua): not when partied, hired or on a campaign; it travels there,
+-- stands in a circle at the spot until it ends and logs that it came.
+-----------------------------------
+local GATHERING_SEC    = 30 * 60
+local JOIN_LEAD_SEC    = 15 * 60 -- set off up to this long before it starts
+local JOIN_LATE_SEC    = 10 * 60 -- ...and no later than this before it ends
+local JEUNO_EVERY_SEC  = 3 * 60 * 60
+local JEUNO_MIN_LEVEL  = 25
+local JEUNO_SOCIABLE   = 0.55
+local JEUNO_CHANCE     = 0.35
+local LS_CHANCE        = 0.8
+local LS_CITIES        = { xi.zone.SOUTHERN_SAN_DORIA, xi.zone.BASTOK_MARKETS, xi.zone.WINDURST_WOODS }
+local DANCE_SHARE      = 0.45   -- of chat emotes at the Jeuno social (0.08 elsewhere)
+
+social.GATHERING_SEC = GATHERING_SEC
+
+-- The linkshell meeting's start (seconds into the UTC day) and city.
+local function lsMeeting(lsId)
+    return ((lsId * 7 + 3) % 24) * 3600, LS_CITIES[(lsId % 3) + 1]
+end
+
+-- Gatherings this bot could still make: { id, kind, name, zoneId, startAt, endAt }.
+function social.gatheringsFor(bot, charId, now)
+    local out = {}
+
+    local jStart = math.floor(now / JEUNO_EVERY_SEC) * JEUNO_EVERY_SEC
+    for _, start in ipairs({ jStart, jStart + JEUNO_EVERY_SEC }) do
+        table.insert(out, { id = 'jeuno:' .. start, kind = 'dance', name = 'the Jeuno social', zoneId = xi.zone.LOWER_JEUNO,
+            startAt = start, endAt = start + GATHERING_SEC })
+    end
+
+    local lsId = xi.worldbots.linkshell and xi.worldbots.linkshell.of(charId) or 0
+    if lsId ~= 0 then
+        local at, city = lsMeeting(lsId)
+        local day = math.floor(now / 86400) * 86400
+        for _, start in ipairs({ day - 86400 + at, day + at }) do
+            table.insert(out, { id = 'ls' .. lsId .. ':' .. start, kind = 'linkshell', lsId = lsId,
+                name = 'the ' .. xi.worldbots.linkshell.name(lsId) .. ' linkshell meeting', zoneId = city,
+                startAt = start, endAt = start + GATHERING_SEC })
+        end
+    end
+
+    local open = {}
+    for _, g in ipairs(out) do
+        if now >= g.startAt - JOIN_LEAD_SEC and now < g.endAt - JOIN_LATE_SEC then
+            table.insert(open, g)
+        end
+    end
+
+    return open
+end
+
+-- Does it want to go? Decided once per gathering (state.gatheringSeen).
+function social.wantsGathering(bot, charId, state, g)
+    state.gatheringSeen = state.gatheringSeen or {}
+    if state.gatheringSeen[g.id] then
+        return false
+    end
+
+    state.gatheringSeen[g.id] = true
+    local sociable = xi.worldbots.relations and xi.worldbots.relations.trait(bot, 'sociable') or 0.5
+    if g.kind == 'linkshell' then
+        return math.random() < LS_CHANCE * (0.5 + sociable / 2)
+    end
+
+    return bot:getMainLvl() >= JEUNO_MIN_LEVEL and sociable >= JEUNO_SOCIABLE and math.random() < JEUNO_CHANCE
+end
+
+function social.onGatheringArrived(bot, charId, state, g)
+    xi.worldbots.log.event(bot, xi.worldbots.log.NOTABLE, 'social', 'gathering',
+        string.format('%s joined %s in %s', bot:getName(), g.name, GetBotZoneName(g.zoneId)),
+        { gathering = g.id, kind = g.kind, name = g.name, zone_id = g.zoneId, ls = g.lsId or 0 })
+    social.emote(bot, charId, state, GetSystemTime(), 'WAVE', nil, true)
+end
+
 -- Is this one of the bots that likes to sit /away in town?
 local function awayType(charId)
     return charId % AWAY_SHARE == 0
@@ -141,7 +278,8 @@ function social.tick(bot, charId, state, now, inCity)
     if state.chat then
         if now >= (s.nextChatEmoteAt or 0) then
             s.nextChatEmoteAt = now + math.random(CHAT_EMOTE_MIN_SEC, CHAT_EMOTE_MAX_SEC)
-            local name = math.randomFloat(0, 1) < 0.08 and 'DANCE' or CHAT_EMOTES[math.random(1, #CHAT_EMOTES)]
+            local dance = state.gathering and state.gathering.kind == 'dance' and DANCE_SHARE or 0.08
+            local name = math.randomFloat(0, 1) < dance and 'DANCE' or CHAT_EMOTES[math.random(1, #CHAT_EMOTES)]
             social.emote(bot, charId, state, now, name)
         end
     end

@@ -13,7 +13,7 @@ xi.fate.zones = xi.fate.zones or {}
 xi.fate.zones[xi.zone.CAPE_TERIGGAN] =
 {
     zoneName    = "Cape_Teriggan",
-    spawnChance = 0.35,
+    spawnChance = 0.15,
     minCooldown = 600,
     region      = "KOLSHUSHU_ELSHIMO",
 

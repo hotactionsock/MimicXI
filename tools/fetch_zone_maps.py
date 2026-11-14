@@ -47,7 +47,9 @@ MARKER_RE = re.compile(
     r'data-npc-size="(?P<size>\d+)"\s+data-npc-px="(?P<px>[-\d.]+)"\s+data-npc-py="(?P<py>[-\d.]+)"'
     r'[^>]*?data-npc-sub="(?P<sub>[^"]*)"')
 IMAGE_RE  = re.compile(r'/maps/(\d+)-(\d+)\.(png|jpg|jpeg|webp)')
-COORDS_RE = re.compile(r'(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*$')
+# The game coordinates in a marker's label: "Zone · X, Z", with " · map N of M"
+# after them on zones with several maps.
+COORDS_RE = re.compile(r'(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*(?:\S\s*map\s+\d+\s+of\s+\d+\s*)?$')
 
 
 def get(url, binary=False):
@@ -80,27 +82,31 @@ def markers(page):
     return found
 
 
-def fit_axis(pairs):
-    n  = len(pairs)
-    mx = sum(p[0] for p in pairs) / n
-    my = sum(p[1] for p in pairs) / n
-    sxx = sum((p[0] - mx) ** 2 for p in pairs)
-    if sxx < 1.0:
-        return None
-    a = sum((p[0] - mx) * (p[1] - my) for p in pairs) / sxx
-    return a, my - a * mx
-
-
 def fit(points):
-    """(ax, bx, az, bz, rms px) in the markers' pixel space, or None."""
+    """(ax, bx, az, bz, rms px) in the markers' pixel space, or None.
+
+    FFXI maps are drawn at one scale with north up, so az = -ax always holds
+    (true of every calibration so far): fitting that single scale needs just
+    two markers spread out along either axis - e.g. two NPCs side by side."""
     if len(points) < 2:
         return None
-    fx = fit_axis([(x, px) for x, _, px, _ in points])
-    fz = fit_axis([(z, py) for _, z, _, py in points])
-    if not fx or not fz or fx[0] == 0 or fz[0] == 0:
+    n   = len(points)
+    mx  = sum(p[0] for p in points) / n
+    mz  = sum(p[1] for p in points) / n
+    mpx = sum(p[2] for p in points) / n
+    mpy = sum(p[3] for p in points) / n
+
+    spread = sum((x - mx) ** 2 + (z - mz) ** 2 for x, z, _, _ in points)
+    if spread < 4.0:  # markers within a yalm or two of each other
         return None
-    rms = (sum((fx[0] * x + fx[1] - px) ** 2 + (fz[0] * z + fz[1] - py) ** 2 for x, z, px, py in points) / len(points)) ** 0.5
-    return fx[0], fx[1], fz[0], fz[1], rms
+    s = sum((x - mx) * (px - mpx) - (z - mz) * (py - mpy) for x, z, px, py in points) / spread
+    if s <= 0:
+        return None
+
+    ax, bx = s, mpx - s * mx
+    az, bz = -s, mpy + s * mz
+    rms = (sum((ax * x + bx - px) ** 2 + (az * z + bz - py) ** 2 for x, z, px, py in points) / n) ** 0.5
+    return ax, bx, az, bz, rms
 
 
 def image_width(data):

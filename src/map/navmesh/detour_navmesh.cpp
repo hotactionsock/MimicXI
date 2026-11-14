@@ -215,6 +215,8 @@ auto DetourNavMesh::unload() -> void
 {
     dtFreeNavMesh(navMesh_);
     navMesh_ = nullptr;
+    islands_.clear();
+    islandsBuilt_ = false;
 }
 
 auto DetourNavMesh::installNavMesh(dtNavMesh* newNavMesh) -> bool
@@ -472,6 +474,103 @@ auto DetourNavMesh::findRoute(const position_t& start, const position_t& end) co
     }
 
     return route;
+}
+
+auto DetourNavMesh::islandOf(const position_t& pos) const -> uint32
+{
+    TracyZoneScoped;
+
+    if (navMesh_ == nullptr)
+    {
+        return 0;
+    }
+
+    const auto filter = makeFilter();
+
+    if (!islandsBuilt_)
+    {
+        islandsBuilt_ = true;
+
+        // Union-find over every walkable polygon, joined along its links.
+        std::unordered_map<dtPolyRef, dtPolyRef> parent;
+        const auto find = [&](dtPolyRef ref) -> dtPolyRef
+        {
+            dtPolyRef root = ref;
+            while (parent[root] != root)
+            {
+                root = parent[root];
+            }
+            while (parent[ref] != root) // flatten the way there
+            {
+                const dtPolyRef next = parent[ref];
+                parent[ref]          = root;
+                ref                  = next;
+            }
+            return root;
+        };
+
+        const dtNavMesh* mesh = navMesh_;
+        for (int t = 0; t < mesh->getMaxTiles(); ++t)
+        {
+            const dtMeshTile* tile = mesh->getTile(t);
+            if (tile == nullptr || tile->header == nullptr)
+            {
+                continue;
+            }
+
+            const dtPolyRef base = mesh->getPolyRefBase(tile);
+            for (int i = 0; i < tile->header->polyCount; ++i)
+            {
+                const dtPoly* poly = &tile->polys[i];
+                const dtPolyRef ref = base | static_cast<dtPolyRef>(i);
+                if (!filter.passFilter(ref, tile, poly))
+                {
+                    continue;
+                }
+                parent.try_emplace(ref, ref);
+
+                for (unsigned int l = poly->firstLink; l != DT_NULL_LINK; l = tile->links[l].next)
+                {
+                    const dtPolyRef     other = tile->links[l].ref;
+                    const dtMeshTile*   otherTile = nullptr;
+                    const dtPoly*       otherPoly = nullptr;
+                    if (other == 0 || dtStatusFailed(mesh->getTileAndPolyByRef(other, &otherTile, &otherPoly)) ||
+                        !filter.passFilter(other, otherTile, otherPoly))
+                    {
+                        continue;
+                    }
+                    parent.try_emplace(other, other);
+
+                    const dtPolyRef a = find(ref);
+                    const dtPolyRef b = find(other);
+                    if (a != b)
+                    {
+                        parent[a] = b;
+                    }
+                }
+            }
+        }
+
+        std::unordered_map<dtPolyRef, uint32> label;
+        for (const auto& [ref, unused] : parent)
+        {
+            const dtPolyRef root = find(ref);
+            const auto      it   = label.try_emplace(root, static_cast<uint32>(label.size() + 1)).first;
+            islands_[ref]        = it->second;
+        }
+    }
+
+    const auto p   = toDetour(pos);
+    dtPolyRef  ref = 0;
+    std::array<float, 3> at{};
+    if ((dtStatusFailed(navMeshQuery_.findNearestPoly(p.data(), polyPickExt, &filter, &ref, at.data())) || ref == 0) &&
+        (dtStatusFailed(navMeshQuery_.findNearestPoly(p.data(), largePolyPickExt, &filter, &ref, at.data())) || ref == 0))
+    {
+        return 0;
+    }
+
+    const auto it = islands_.find(ref);
+    return it == islands_.end() ? 0 : it->second;
 }
 
 auto DetourNavMesh::pathPeak(const position_t& start, const position_t& end, float nearEnd) -> Maybe<float>

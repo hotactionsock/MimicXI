@@ -322,8 +322,13 @@ void LoadAbilitiesList()
     {
         while (rset->next())
         {
+            // MimicXI: Rune Fencer and Geomancer are playable without the rest of
+            // Seekers of Adoulin, so their own job abilities (all tagged SOA)
+            // load whatever ENABLE_SOA says - otherwise they'd have none at all.
             const auto contentTag = rset->getOrDefault<std::string>("content_tag", "");
-            if (!luautils::IsContentEnabled(contentTag))
+            const auto job        = rset->get<uint8>("job");
+            const bool soaJob     = contentTag == "SOA" && (job == static_cast<uint8>(xi::Job::RUN) || job == static_cast<uint8>(xi::Job::GEO));
+            if (!soaJob && !luautils::IsContentEnabled(contentTag))
             {
                 continue;
             }

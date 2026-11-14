@@ -75,6 +75,13 @@ auto SpawnBotCharacter(uint32 charId) -> CCharEntity*;
 // when the bot walks into it (see CWorldBotController::SetIntendedZoneLine).
 void SetBotTravelLine(uint32 charId, uint32 zoneLineId);
 
+// Is the bot somewhere it can't walk out of - no complete navmesh route from
+// where it stands to any zone line in its zone (a hollow it dropped into, a
+// ledge)? False when the zone has no navmesh or no usable zone lines. Costly
+// (a whole-zone route search per line): for occasional checks on a bot that
+// hasn't moved in a while.
+auto IsBotStranded(uint32 charId) -> bool;
+
 // Removes a bot character from the world (mirroring a normal logout, including
 // clearing its accounts_sessions row) and marks it inactive in `world_bots`.
 void DespawnBotCharacter(uint32 charId);
@@ -153,6 +160,10 @@ auto GetBotList() -> std::vector<BotRecord>;
 auto GetBotAnchor(uint32 charId) -> std::optional<position_t>;
 void SetBotAnchor(uint32 charId, float x, float y, float z);
 
+// Marks a bot (made with CreateBotCharacter) to log in: UpdateBotLogins brings
+// it in a few at a time, as the online population allows (!worldbot populate).
+void QueueBotLogin(uint32 charId);
+
 // Spawns every `world_bots` row marked active whose zone this map process
 // manages. Called once at map server startup - bot sessions never survive a
 // restart (startup clears this process's accounts_sessions rows).
@@ -161,6 +172,9 @@ void SpawnPersistentBots();
 // Directs a spawned bot to walk toward (x,y,z) via the zone's navmesh, at its
 // normal walking speed - not a teleport. Safe to call again mid-walk to
 // redirect. No-op if charId isn't a live bot (see CWorldBotController).
+// Opens any door anyone may open (no script) the bot is passing through.
+void OpenBotDoorsNear(CCharEntity* PChar);
+
 void WalkBotTo(uint32 charId, float x, float y, float z);
 
 // Writes a live bot's current position back to `chars` (pos_rot/x/y/z), same as
@@ -179,6 +193,7 @@ struct BotZoneLine
     position_t approach; // where to walk to take it: the nearest walkable (navmesh) point to origin -
                          // trigger points often sit just off the mesh, in a wall or over a ledge,
                          // and a path to them can't be built
+    position_t arrival{}; // where it puts you in the destination zone
 };
 
 // Zone lines in zoneId that bots may use. Excludes Mog House lines, lines back
@@ -226,7 +241,10 @@ struct BotRouteHop
 
 // Next zone line to take from fromZone toward toZone, or nullopt if toZone is
 // unreachable over bot-usable zone lines (or is fromZone itself).
-auto GetBotRouteNextLine(xi::ZoneId fromZone, xi::ZoneId toZone) -> std::optional<BotRouteHop>;
+// start: where in fromZone the bot stands - only lines on the same navmesh
+// island count from there (a cliff can split a zone in two). Routes through
+// later zones always respect islands: the arrival point decides.
+auto GetBotRouteNextLine(xi::ZoneId fromZone, xi::ZoneId toZone, const position_t* start = nullptr) -> std::optional<BotRouteHop>;
 
 struct BotLevelingZone
 {
@@ -246,11 +264,11 @@ auto BotPreyValue(uint8 botLevel, int32 mobLevel) -> float;
 // best first (more EXP-weighted prey, fewer hops, fewer dangerous aggressive
 // mobs). At most 8.
 // partySize widens what counts as prey (see IsBotPrey).
-auto GetBotLevelingZones(uint8 level, xi::ZoneId fromZone, uint8 maxHops, uint8 partySize = 1) -> std::vector<BotLevelingZone>;
+auto GetBotLevelingZones(uint8 level, xi::ZoneId fromZone, uint8 maxHops, uint8 partySize = 1, const position_t* start = nullptr) -> std::vector<BotLevelingZone>;
 
 // Zones reachable from fromZone within maxHops over bot-usable zone lines
 // (fromZone itself at 0 hops): { zoneId, hops }.
-auto GetBotReachableZones(xi::ZoneId fromZone, uint8 maxHops) -> std::vector<std::pair<uint16, uint8>>;
+auto GetBotReachableZones(xi::ZoneId fromZone, uint8 maxHops, const position_t* start = nullptr) -> std::vector<std::pair<uint16, uint8>>;
 
 // A suitable mob spawn point in zoneId for `level` to camp at, or nullopt:
 // among the safest camps (fewest outclassing aggressive mobs nearby), picked

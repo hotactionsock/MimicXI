@@ -19,6 +19,10 @@
 ===========================================================================
 */
 
+#include <filesystem>
+#include <map>
+#include <set>
+#include <unordered_set>
 #include "botutils.h"
 #include "botinventory.h"
 #include "botlog.h"
@@ -35,9 +39,11 @@
 #include "common/macros.h"
 #include "common/utils.h"
 #include "common/xirand.h"
+#include "utils/serverutils.h"
 
 #include "ai/ai_container.h"
 #include "ai/controllers/world_bot_controller.h"
+#include "map_constants.h"
 #include "map_engine.h"
 #include "map_networking.h"
 #include "map_session.h"
@@ -377,6 +383,19 @@ auto SpawnBotCharacter(uint32 charId) -> CCharEntity*
     session->server_packet_id = 0;
     session->blowfish.status  = BLOWFISH_PENDING_ZONE;
 
+    // Its HP / MP as saved (on its last zone-out or logout). LoadChar clamps
+    // them to its unboosted maximums - see below.
+    int32 savedHP = -1;
+    int32 savedMP = -1;
+    {
+        const auto rset = db::preparedStmt("SELECT hp, mp FROM char_stats WHERE charid = ?", charId);
+        FOR_DB_SINGLE_RESULT(rset)
+        {
+            savedHP = rset->get<int32>("hp");
+            savedMP = rset->get<int32>("mp");
+        }
+    }
+
     auto PChar = charutils::LoadChar(charId);
     if (PChar == nullptr)
     {
@@ -397,6 +416,26 @@ auto SpawnBotCharacter(uint32 charId) -> CCharEntity*
     session->PChar->PSession  = session;
 
     auto* PBotChar = session->PChar.get();
+
+    // LoadChar worked the stats out before the session existed, so without the
+    // world bot boosts (charutils::CalculateStats, BuildingCharSkillsTable) -
+    // redo them now it's a bot.
+    charutils::CalculateStats(PBotChar);
+    charutils::BuildingCharSkillsTable(PBotChar);
+    PBotChar->UpdateHealth();
+
+    // ...and LoadChar had already clamped its saved HP / MP to the unboosted
+    // maximums (about half), so every zone line left it at ~50% and resting.
+    // Back to what it had, now that the boosted maximums allow it. (A dead
+    // bot stays dead: LoadChar's 0 HP is kept.)
+    if (savedHP > 0 && PBotChar->health.hp > 0)
+    {
+        PBotChar->health.hp = std::min<int32>(savedHP, PBotChar->GetMaxHP());
+    }
+    if (savedMP >= 0)
+    {
+        PBotChar->health.mp = std::min<int32>(savedMP, PBotChar->GetMaxMP());
+    }
 
     // Synthesize the same 0x00A login packet a real client sends to begin its
     // zone-in sequence, and dispatch it through the real handler
@@ -426,6 +465,9 @@ auto SpawnBotCharacter(uint32 charId) -> CCharEntity*
     ensureCityHomePoint(PBotChar);
 
     db::preparedStmt("UPDATE world_bots SET active = 1, logged_out_until = 0 WHERE charid = ?", charId);
+    db::preparedStmt("UPDATE world_bots SET anchor_x = ?, anchor_y = ?, anchor_z = ? "
+                     "WHERE charid = ? AND anchor_x = 0 AND anchor_y = 0 AND anchor_z = 0",
+                     PBotChar->loc.p.x, PBotChar->loc.p.y, PBotChar->loc.p.z, charId);
     LogBotEvent(charId, BotLogLevel::Detail, "lifecycle", "spawned", std::format("{} logged in", PBotChar->getName()));
 
     return PBotChar;
@@ -489,6 +531,12 @@ constexpr uint32 kMinRestSec = 60 * 60;
 
 auto populationTarget() -> uint32
 {
+    // !worldbot population <n> overrides the setting until cleared (stress tests).
+    if (const auto overrideTarget = serverutils::GetServerVar("WB_POP_TARGET"); overrideTarget > 0)
+    {
+        return overrideTarget;
+    }
+
     return settings::get<uint32>("map.WORLDBOTS_POPULATION");
 }
 
@@ -591,6 +639,10 @@ void LogOffBot(uint32 charId, uint32 offlineSec, const std::string& where)
 
     auto* PChar = session->PChar.get();
     charutils::SaveCharPosition(PChar); // logs back in right here
+    if (!PChar->isDead())
+    {
+        charutils::SaveCharStats(PChar); // ...with the HP/MP it left with
+    }
 
     const uint32 until = earth_time::timestamp() + std::max<uint32>(offlineSec, 60);
     LogBotEvent(charId, BotLogLevel::Notable, "lifecycle", "logged_off", std::format("{} logged off {}", PChar->getName(), where),
@@ -691,6 +743,11 @@ auto GetBotAnchor(uint32 charId) -> std::optional<position_t>
     return std::nullopt;
 }
 
+void QueueBotLogin(uint32 charId)
+{
+    db::preparedStmt("UPDATE world_bots SET active = 1, logged_out_until = 0 WHERE charid = ?", charId);
+}
+
 void SetBotAnchor(uint32 charId, float x, float y, float z)
 {
     db::preparedStmt("UPDATE world_bots SET anchor_x = ?, anchor_y = ?, anchor_z = ? WHERE charid = ?", x, y, z, charId);
@@ -740,18 +797,15 @@ void SpawnPersistentBots()
         }
     }
 
-    uint32 spawned = 0;
-    for (const auto charId : toSpawn)
-    {
-        if (SpawnBotCharacter(charId) != nullptr)
-        {
-            ++spawned;
-        }
-    }
-
+    // Not spawned here: logging them all in at once makes for a long, heavy
+    // start. UpdateBotLogins brings them in a few at a time from the first
+    // tick (map.WORLDBOTS_LOGINS_PER_TICK every kBotLoginInterval), those that
+    // were online before the restart first.
     if (!toSpawn.empty())
     {
-        ShowInfo("botutils: respawned %u of %u active world bot(s)", spawned, static_cast<uint32>(toSpawn.size()));
+        const auto perRun  = std::max<uint32>(1, settings::get<uint32>("map.WORLDBOTS_LOGINS_PER_TICK"));
+        const auto seconds = static_cast<uint32>(toSpawn.size() / perRun * std::chrono::duration_cast<std::chrono::seconds>(kBotLoginInterval).count());
+        ShowInfo("botutils: %u world bot(s) will log in over about %u min", static_cast<uint32>(toSpawn.size()), (seconds + 59) / 60);
     }
 }
 
@@ -775,12 +829,13 @@ void UpdateBotLogins()
     // No target: everyone whose time away is up. With one: just enough to
     // bring the online count back up - rested bots first, longest away first,
     // then bots away at least kMinRestSec coming back early.
-    uint32 wanted = 20;
+    const uint32 perRun = std::max<uint32>(1, settings::get<uint32>("map.WORLDBOTS_LOGINS_PER_TICK"));
+    uint32       wanted = perRun;
     if (target > 0)
     {
         pruneBotsLeaving(now);
         const auto online = countBotPopulation(now).online;
-        wanted            = online < target ? std::min<uint32>(20, target - online) : 0;
+        wanted            = online < target ? std::min<uint32>(perRun, target - online) : 0;
         if (wanted == 0)
         {
             return;
@@ -795,7 +850,9 @@ void UpdateBotLogins()
                                              "LIMIT 200",
                                              now, kMinRestSec, now, now, now)
                           : db::preparedStmt("SELECT w.charid, c.pos_zone FROM world_bots w JOIN chars c ON c.charid = w.charid "
-                                             "WHERE w.active = 1 AND w.logged_out_until > 0 AND w.logged_out_until <= ? LIMIT 20",
+                                             "LEFT JOIN accounts_sessions s ON s.charid = w.charid "
+                                             "WHERE w.active = 1 AND s.charid IS NULL AND w.logged_out_until <= ? "
+                                             "ORDER BY w.logged_out_until ASC LIMIT 20",
                                              now);
     FOR_DB_MULTIPLE_RESULTS(rset)
     {
@@ -811,8 +868,14 @@ void UpdateBotLogins()
         }
     }
 
+    const auto started = timer::now();
     for (const auto charId : due)
     {
+        if (timer::now() - started > std::chrono::milliseconds(1500))
+        {
+            break; // the rest next run
+        }
+
         if (g_PMapEngine->networking().sessions().getSessionByCharId(charId) != nullptr)
         {
             db::preparedStmt("UPDATE world_bots SET logged_out_until = 0 WHERE charid = ?", charId);
@@ -831,6 +894,10 @@ void UpdateBotLogins()
         }
     }
 }
+
+// Defined with the zone graph below: a target behind a door - heads for the
+// door, or opens it and steps through. True = it dealt with this order.
+auto walkViaDoor(CCharEntity* PChar, CWorldBotController* controller, const position_t& dest) -> bool;
 
 void WalkBotTo(uint32 charId, float x, float y, float z)
 {
@@ -857,7 +924,68 @@ void WalkBotTo(uint32 charId, float x, float y, float z)
     dest.y = y;
     dest.z = z;
 
+    if (walkViaDoor(session->PChar.get(), controller, dest))
+    {
+        return;
+    }
+
     controller->SetWanderTarget(dest);
+}
+
+auto IsBotStranded(uint32 charId) -> bool
+{
+    if (g_PMapEngine == nullptr)
+    {
+        return false;
+    }
+
+    auto* session = g_PMapEngine->networking().sessions().getSessionByCharId(charId);
+    if (session == nullptr || !session->isBotSession || !session->PChar || session->PChar->loc.zone == nullptr)
+    {
+        return false;
+    }
+
+    auto* PChar = session->PChar.get();
+    auto* PZone = PChar->loc.zone;
+    if (PZone->navMesh() == nullptr)
+    {
+        return false;
+    }
+
+    constexpr float kLineReachYalms = 15.0f;
+
+    const auto lines = GetBotZoneLines(static_cast<xi::ZoneId>(PChar->getZone()));
+    if (lines.empty())
+    {
+        return false;
+    }
+
+    bool judged = false;
+    for (const auto& line : lines)
+    {
+        if (distance(PChar->loc.p, line.approach, true) <= kLineReachYalms)
+        {
+            return false; // standing by one
+        }
+
+        // Only lines the navmesh actually reaches say anything: one whose
+        // walk-to point is off the mesh can't be routed to from anywhere.
+        const auto onMesh = PZone->navMesh()->findClosestValidPoint(line.approach);
+        if (!onMesh || distance(*onMesh, line.approach, true) > 2.0f)
+        {
+            continue;
+        }
+
+        judged = true;
+
+        if (const auto route = PZone->navMesh()->findRoute(PChar->loc.p, line.approach);
+            route && !route->empty() && distance(route->back(), line.approach, true) <= kLineReachYalms)
+        {
+            return false;
+        }
+    }
+
+    return judged;
 }
 
 void SetBotTravelLine(uint32 charId, uint32 zoneLineId)
@@ -908,6 +1036,16 @@ auto TeleportBotCharacter(uint32 charId, xi::ZoneId zoneId, float x, float y, fl
         return nullptr;
     }
 
+    // The new session loads HP/MP from the database: save them now, as zoning
+    // does for a player. Otherwise it arrives with whatever was last saved -
+    // often hours old and half empty - and stops to rest after every zone line.
+    // (A dead bot is left alone: HomepointBot revives and saves it first.)
+    if (auto* session = g_PMapEngine->networking().sessions().getSessionByCharId(charId);
+        session != nullptr && session->isBotSession && session->PChar && !session->PChar->isDead())
+    {
+        charutils::SaveCharStats(session->PChar.get());
+    }
+
     destroyBotSession(charId, true); // a zone change, not a logout - keeps its party
 
     if (!db::preparedStmt("UPDATE chars SET pos_zone = ?, pos_rot = ?, pos_x = ?, pos_y = ?, pos_z = ? WHERE charid = ?",
@@ -932,8 +1070,37 @@ constexpr float kZoneLineDefaultRadius  = 4.0f;
 constexpr float kZoneLineVerticalYalms  = 6.0f;
 constexpr float kReverseLineMatchYalms  = 40.0f;
 
+// map.WORLDBOTS_CLOSED_ZONES: zones bots may not walk into (quest or gate
+// access they can't manage yet). Read once.
+auto closedZones() -> const std::unordered_set<uint16>&
+{
+    static const std::unordered_set<uint16> zones = []
+    {
+        std::unordered_set<uint16> out;
+        const auto text = settings::get<std::string>("map.WORLDBOTS_CLOSED_ZONES");
+        std::size_t at = 0;
+        while (at < text.size())
+        {
+            const auto end = std::min(text.find(',', at), text.size());
+            const auto id  = std::strtol(text.substr(at, end - at).c_str(), nullptr, 10);
+            if (id > 0)
+            {
+                out.insert(static_cast<uint16>(id));
+            }
+            at = end + 1;
+        }
+        return out;
+    }();
+    return zones;
+}
+
 auto isBotUsableZoneLine(const zoneLine_t& line) -> bool
 {
+    if (closedZones().contains(static_cast<uint16>(line.destinationZoneId)))
+    {
+        return false; // quest/gate access only - see map.WORLDBOTS_CLOSED_ZONES
+    }
+
     // Mog House entrances (zmr* classic cities, zms* WoTG [S] + Adoulin) - see
     // GP_CLI_COMMAND_MAPRECT. Their "destination" is the player's own Mog House.
     const auto* tag = reinterpret_cast<const char*>(&line.zoneLineId);
@@ -1129,7 +1296,7 @@ auto GetBotZoneLines(xi::ZoneId zoneId) -> std::vector<BotZoneLine>
         if (line != nullptr && isBotUsableZoneLine(*line))
         {
             result.push_back({ line->zoneLineId, static_cast<uint16>(line->destinationZoneId), line->originPos, zoneLineRadius(*line),
-                               lineApproach(PZone, *line) });
+                               lineApproach(PZone, *line), line->destinationPos });
         }
     }
 
@@ -1141,14 +1308,277 @@ namespace
 
 // ---- zone-line graph ----
 
+// A zone's navmesh can be in pieces with no walkable way between them (North
+// Gustaberg: the high east and the low west, a cliff apart). So the graph
+// knows each line's island (where its walk-to point is) and the island its
+// arrival point lands on in the next zone: a line can only be taken from the
+// island it's on. Island 0 = unknown (no navmesh, off the mesh) - goes
+// anywhere. So does a piece with no zone line on it at all (a ledge the mesh
+// cut off, a glitch): treating it as cut off would strand routes for nothing.
 struct GraphEdge
 {
     uint32 lineId;
     uint16 destinationZoneId;
+    uint32 island;        // in this zone
+    uint32 arrivalIsland; // in destinationZoneId
 };
 
-bool                                            g_graphBuilt = false;
+bool                                               g_graphBuilt = false;
 std::unordered_map<uint16, std::vector<GraphEdge>> g_graph;
+std::unordered_map<uint16, std::set<uint32>>       g_lineIslands; // zone -> islands with a usable zone line
+
+// ---- doors ----
+//
+// A closed door is a wall to the navmesh, so the rooms either side of it are
+// separate islands. Doors anyone can open (a door model with no script - the
+// server opens those for whoever clicks: CTriggerState) join them up: a bot
+// walks to the door, opens it as a player would and steps through. Scripted
+// doors (keys, missions, cutscenes) are left alone.
+
+constexpr uint16 kModelDoor      = 2; // look.size of a door (packets/entity_update.h MODEL_DOOR)
+constexpr float  kDoorUseYalms   = 2.5f;
+constexpr auto   kDoorOpenFor    = std::chrono::seconds(7);
+
+struct DoorLink
+{
+    uint16     targId; // the door NPC
+    uint32     fromIsland;
+    position_t from;   // standing spot this side
+    uint32     toIsland;
+    position_t to;     // standing spot the other side
+};
+
+std::unordered_map<uint16, std::vector<DoorLink>> g_doorLinks; // zone -> links (both directions)
+
+struct FreeDoor
+{
+    uint16     targId;
+    position_t pos;
+};
+
+std::unordered_map<uint16, std::vector<FreeDoor>> g_freeDoors; // zone -> every door anyone can open
+
+struct OpenDoor
+{
+    uint16            zoneId;
+    uint16            targId;
+    timer::time_point closeAt;
+};
+
+std::vector<OpenDoor> g_openDoors;
+
+void buildDoorLinks(CZone* PZone)
+{
+    auto* nav = PZone->navMesh();
+    if (nav == nullptr)
+    {
+        return;
+    }
+
+    const auto zoneId = static_cast<uint16>(PZone->GetID());
+    const auto zoneName = PZone->getName();
+
+    // clang-format off
+    PZone->GetZoneEntities()->ForEachNpc([&](CNpcEntity* PNpc)
+    {
+        if (PNpc == nullptr || PNpc->look.size != kModelDoor)
+        {
+            return;
+        }
+
+        // Has a script: what it takes to open is up to the script - not ours to judge.
+        if (std::filesystem::exists(std::format("./scripts/zones/{}/npcs/{}.lua", zoneName, PNpc->getName())))
+        {
+            return;
+        }
+
+        g_freeDoors[zoneId].push_back({ PNpc->targid, PNpc->loc.p });
+
+        // The walkable spots around it, by island: the nearest of each.
+        std::map<uint32, std::pair<float, position_t>> sides;
+        for (const float r : { 3.0f, 5.0f, 7.0f })
+        {
+            for (int i = 0; i < 12; ++i)
+            {
+                const float a = static_cast<float>(i) * 3.14159265f / 6.0f;
+                position_t probe = PNpc->loc.p;
+                probe.x += r * std::cos(a);
+                probe.z += r * std::sin(a);
+
+                const auto point = nav->findClosestValidPoint(probe);
+                if (!point || distance(*point, probe, true) > 2.0f || std::abs(point->y - PNpc->loc.p.y) > 5.0f)
+                {
+                    continue;
+                }
+
+                const uint32 island = nav->islandOf(*point);
+                if (island == 0)
+                {
+                    continue;
+                }
+
+                const float d = distance(*point, PNpc->loc.p, true);
+                auto it = sides.find(island);
+                if (it == sides.end() || d < it->second.first)
+                {
+                    sides[island] = { d, *point };
+                }
+            }
+        }
+
+        if (sides.size() < 2)
+        {
+            return; // one room (or none) - nothing to join
+        }
+
+        for (const auto& [a, sideA] : sides)
+        {
+            for (const auto& [b, sideB] : sides)
+            {
+                if (a != b)
+                {
+                    g_doorLinks[zoneId].push_back({ PNpc->targid, a, sideA.second, b, sideB.second });
+                }
+            }
+        }
+    });
+    // clang-format on
+}
+
+// Every island reachable from `island` through doors (itself included).
+auto islandsViaDoors(uint16 zoneId, uint32 island) -> std::set<uint32>
+{
+    std::set<uint32> seen{ island };
+    const auto       it = g_doorLinks.find(zoneId);
+    if (island == 0 || it == g_doorLinks.end())
+    {
+        return seen;
+    }
+
+    std::vector<uint32> todo{ island };
+    while (!todo.empty())
+    {
+        const uint32 at = todo.back();
+        todo.pop_back();
+        for (const auto& link : it->second)
+        {
+            if (link.fromIsland == at && seen.insert(link.toIsland).second)
+            {
+                todo.push_back(link.toIsland);
+            }
+        }
+    }
+
+    return seen;
+}
+
+// Can a bot on island `from` walk to island `to` (through doors)?
+auto islandsJoined(uint16 zoneId, uint32 from, uint32 to) -> bool
+{
+    return from == 0 || to == 0 || from == to || islandsViaDoors(zoneId, from).contains(to);
+}
+
+// The first door to go through to get from island `from` to `to`, or null.
+auto firstDoor(uint16 zoneId, uint32 from, uint32 to) -> const DoorLink*
+{
+    const auto it = g_doorLinks.find(zoneId);
+    if (it == g_doorLinks.end() || from == to)
+    {
+        return nullptr;
+    }
+
+    // Breadth-first over islands, remembering the door each was first entered by.
+    std::unordered_map<uint32, const DoorLink*> via{ { from, nullptr } };
+    std::vector<uint32>                         frontier{ from };
+    while (!frontier.empty())
+    {
+        std::vector<uint32> next;
+        for (const uint32 at : frontier)
+        {
+            for (const auto& link : it->second)
+            {
+                if (link.fromIsland != at || via.contains(link.toIsland))
+                {
+                    continue;
+                }
+
+                via[link.toIsland] = at == from ? &link : via[at];
+                if (link.toIsland == to)
+                {
+                    return via[to];
+                }
+                next.push_back(link.toIsland);
+            }
+        }
+        frontier = std::move(next);
+    }
+
+    return nullptr;
+}
+
+void openDoorFor(CZone* PZone, uint16 targId)
+{
+    if (auto* PDoor = dynamic_cast<CNpcEntity*>(PZone->GetEntity(targId, TYPE_NPC)); PDoor && PDoor->animation == xi::Animation::CloseDoor)
+    {
+        PDoor->animation = xi::Animation::OpenDoor;
+        PDoor->updatemask |= UPDATE_HP;
+        g_openDoors.push_back({ static_cast<uint16>(PZone->GetID()), targId, timer::now() + kDoorOpenFor });
+    }
+}
+
+void closeDueDoors()
+{
+    const auto now = timer::now();
+    std::erase_if(g_openDoors,
+                  [now](const OpenDoor& door)
+                  {
+                      if (now < door.closeAt)
+                      {
+                          return false;
+                      }
+
+                      if (auto* PZone = zoneutils::GetZone(static_cast<xi::ZoneId>(door.zoneId)))
+                      {
+                          if (auto* PDoor = dynamic_cast<CNpcEntity*>(PZone->GetEntity(door.targId, TYPE_NPC)))
+                          {
+                              PDoor->animation = xi::Animation::CloseDoor;
+                              PDoor->updatemask |= UPDATE_HP;
+                          }
+                      }
+                      return true;
+                  });
+}
+
+auto islandAt(uint16 zoneId, const position_t& pos) -> uint32
+{
+    auto* PZone = zoneutils::GetZone(static_cast<xi::ZoneId>(zoneId));
+    if (PZone == nullptr || PZone->navMesh() == nullptr)
+    {
+        return 0;
+    }
+
+    return PZone->navMesh()->islandOf(pos);
+}
+
+// An island that counts for routing: 0 when unknown or without any zone line.
+auto routeIsland(uint16 zoneId, uint32 island) -> uint32
+{
+    const auto it = g_lineIslands.find(zoneId);
+    if (island == 0 || it == g_lineIslands.end())
+    {
+        return 0;
+    }
+
+    for (const uint32 joined : islandsViaDoors(zoneId, island))
+    {
+        if (it->second.contains(joined))
+        {
+            return island;
+        }
+    }
+
+    return 0;
+}
 
 void ensureGraph()
 {
@@ -1158,15 +1588,37 @@ void ensureGraph()
     }
 
     // clang-format off
+    size_t doorLinks = 0;
+    zoneutils::ForEachZone([&](CZone* PZone)
+    {
+        buildDoorLinks(PZone);
+        doorLinks += g_doorLinks[static_cast<uint16>(PZone->GetID())].size() / 2;
+    });
+    ShowInfoFmt("botutils: {} door(s) join up parts of zones for bots", doorLinks);
+
     zoneutils::ForEachZone([](CZone* PZone)
     {
-        auto& edges = g_graph[static_cast<uint16>(PZone->GetID())];
+        const auto zoneId = static_cast<uint16>(PZone->GetID());
+        auto&      edges  = g_graph[zoneId];
         for (const auto& line : GetBotZoneLines(PZone->GetID()))
         {
-            edges.push_back({ line.zoneLineId, line.destinationZoneId });
+            const uint32 island = islandAt(zoneId, line.approach);
+            edges.push_back({ line.zoneLineId, line.destinationZoneId, island, islandAt(line.destinationZoneId, line.arrival) });
+            if (island != 0)
+            {
+                g_lineIslands[zoneId].insert(island);
+            }
         }
     });
     // clang-format on
+
+    for (auto& [zoneId, edges] : g_graph)
+    {
+        for (auto& edge : edges)
+        {
+            edge.arrivalIsland = routeIsland(edge.destinationZoneId, edge.arrivalIsland);
+        }
+    }
 
     g_graphBuilt = true;
 }
@@ -1175,23 +1627,41 @@ struct Reach
 {
     uint8  hops;
     uint32 firstLineId; // zone line out of the start zone on a shortest route (0 for the start)
+    uint32 island;      // the navmesh island it arrives on by that route (0 = unknown / anywhere)
 };
 
-// Breadth-first search over the zone-line graph from `from`, up to maxHops.
-auto reachableZones(uint16 from, uint8 maxHops) -> std::unordered_map<uint16, Reach>
+// Breadth-first search over the zone-line graph from `from`, up to maxHops,
+// keeping to navmesh islands (see GraphEdge). start: where in `from` the bot
+// stands (nullptr = anywhere in it).
+auto reachableZones(uint16 from, uint8 maxHops, const position_t* start = nullptr) -> std::unordered_map<uint16, Reach>
 {
     ensureGraph();
 
+    struct State
+    {
+        uint16 zoneId;
+        uint32 island;
+        uint32 firstLineId;
+    };
+
+    const auto key = [](uint16 zoneId, uint32 island)
+    {
+        return (static_cast<uint64>(zoneId) << 32) | island;
+    };
+
+    const uint32 startIsland = start ? routeIsland(from, islandAt(from, *start)) : 0;
+
     std::unordered_map<uint16, Reach> reached;
-    std::vector<uint16>               frontier{ from };
-    reached[from] = { 0, 0 };
+    std::unordered_set<uint64>        seen{ key(from, startIsland) };
+    std::vector<State>                frontier{ { from, startIsland, 0 } };
+    reached[from] = { 0, 0, startIsland };
 
     for (uint8 hops = 1; hops <= maxHops && !frontier.empty(); ++hops)
     {
-        std::vector<uint16> next;
-        for (const auto zoneId : frontier)
+        std::vector<State> next;
+        for (const auto& state : frontier)
         {
-            const auto it = g_graph.find(zoneId);
+            const auto it = g_graph.find(state.zoneId);
             if (it == g_graph.end())
             {
                 continue;
@@ -1199,14 +1669,19 @@ auto reachableZones(uint16 from, uint8 maxHops) -> std::unordered_map<uint16, Re
 
             for (const auto& edge : it->second)
             {
-                if (reached.contains(edge.destinationZoneId))
+                if (!islandsJoined(state.zoneId, state.island, edge.island))
+                {
+                    continue; // on another piece of this zone - can't walk there
+                }
+
+                if (!seen.insert(key(edge.destinationZoneId, edge.arrivalIsland)).second)
                 {
                     continue;
                 }
 
-                const uint32 firstLine           = zoneId == from ? edge.lineId : reached[zoneId].firstLineId;
-                reached[edge.destinationZoneId] = { hops, firstLine };
-                next.push_back(edge.destinationZoneId);
+                const uint32 firstLine = hops == 1 ? edge.lineId : state.firstLineId;
+                reached.try_emplace(edge.destinationZoneId, Reach{ hops, firstLine, edge.arrivalIsland });
+                next.push_back({ edge.destinationZoneId, edge.arrivalIsland, firstLine });
             }
         }
         frontier = std::move(next);
@@ -1225,7 +1700,15 @@ struct HuntMob
     uint8      maxLevel;
     position_t spawnPoint;
     bool       aggressive; // attacks on sight/sound - a danger to bots it outclasses
+    uint32     island;     // navmesh island of its spawn point (0 = unknown)
 };
+
+// Can a bot on `island` walk to this mob - through doors too? (Either
+// unknown: assume so.)
+auto onIsland(uint16 zoneId, const HuntMob& mob, uint32 island) -> bool
+{
+    return islandsJoined(zoneId, island, mob.island);
+}
 
 // A camp is judged by what lives within this many yalms of it.
 constexpr float kCampRadius = 30.0f;
@@ -1234,12 +1717,76 @@ constexpr float kCampNearScale = 120.0f; // a camp this far away counts for half
 bool                                             g_huntBuilt = false;
 std::unordered_map<uint16, std::vector<HuntMob>> g_hunt;
 
+// Can a bot walk from `from` to this camp? A complete navmesh route that ends
+// by the spawn point. Spawn points on ledges, up cliffs or on navmesh islands
+// can't be walked to: a bot sent there stalls at the nearest point it can get
+// to and stays stuck - every bot sent to the same area on the same spot.
+// Verdicts are kept a while per (zone, spawn point): routes are costly.
+constexpr float kCampReachYalms   = 12.0f; // the route must end this close to the spawn point...
+constexpr float kCampReachHeight  = 8.0f;  // ...and this close in height
+constexpr auto  kCampReachKeepSec = 20 * 60;
+
+struct CampReach
+{
+    bool   reachable;
+    uint32 at;
+};
+
+std::unordered_map<uint64, CampReach> g_campReach;
+
+auto campReachKey(uint16 zoneId, const position_t& spot) -> uint64
+{
+    const auto cell = [](float v) -> uint64
+    {
+        return static_cast<uint64>(static_cast<int32>(std::floor(v)) & 0xFFFFF);
+    };
+
+    return (static_cast<uint64>(zoneId) << 48) ^ (cell(spot.x) << 24) ^ cell(spot.z) ^ (cell(spot.y) << 36);
+}
+
+auto campReachable(xi::ZoneId zoneId, const position_t& from, const position_t& spot) -> bool
+{
+    auto* PZone = zoneutils::GetZone(zoneId);
+    if (PZone == nullptr || PZone->navMesh() == nullptr)
+    {
+        return true; // no navmesh to judge by
+    }
+
+    const auto now = static_cast<uint32>(earth_time::timestamp());
+    const auto key = campReachKey(static_cast<uint16>(zoneId), spot);
+    if (const auto it = g_campReach.find(key); it != g_campReach.end() && now < it->second.at + kCampReachKeepSec)
+    {
+        return it->second.reachable;
+    }
+
+    bool reachable = false;
+    const uint32 fromIsland = PZone->navMesh()->islandOf(from);
+    const uint32 spotIsland = PZone->navMesh()->islandOf(spot);
+    if (fromIsland != 0 && spotIsland != 0 && fromIsland != spotIsland && islandsJoined(static_cast<uint16>(zoneId), fromIsland, spotIsland))
+    {
+        reachable = true; // through a door (WalkBotTo takes it)
+    }
+    else if (const auto route = PZone->navMesh()->findRoute(from, spot); route && !route->empty())
+    {
+        const auto& end = route->back();
+        reachable       = distance(end, spot, true) <= kCampReachYalms && std::abs(end.y - spot.y) <= kCampReachHeight;
+    }
+
+    g_campReach[key] = { reachable, now };
+    return reachable;
+}
+
 void ensureHuntData()
 {
     if (g_huntBuilt)
     {
         return;
     }
+
+    // Which parts of each zone (navmesh islands) a zone line leads into: a mob
+    // living anywhere else can't be walked to from any way in (Outer
+    // Horutoto's level 30-44 Cardians), so it's no prey and no danger either.
+    ensureGraph();
 
     // clang-format off
     zoneutils::ForEachZone([](CZone* PZone)
@@ -1249,7 +1796,12 @@ void ensureHuntData()
             return;
         }
 
-        auto& mobs = g_hunt[static_cast<uint16>(PZone->GetID())];
+        const auto zoneId   = static_cast<uint16>(PZone->GetID());
+        const auto islandIt = g_lineIslands.find(zoneId);
+        const auto* ways    = islandIt != g_lineIslands.end() && !islandIt->second.empty() ? &islandIt->second : nullptr;
+        uint32      cutOff  = 0;
+
+        auto& mobs = g_hunt[zoneId];
         PZone->GetZoneEntities()->ForEachMob([&](CMobEntity* PMob)
         {
             if (PMob->m_Type != xi::MobType::Normal || PMob->m_SpawnType != xi::SpawnType::Normal ||
@@ -1258,8 +1810,30 @@ void ensureHuntData()
                 return;
             }
 
-            mobs.push_back({ PMob->m_minLevel, std::max(PMob->m_minLevel, PMob->m_maxLevel), PMob->m_SpawnPoint, PMob->m_Aggro });
+            // No real spawn point (0,0,0 - mobs sharing a spawn slot, or
+            // placed only when they spawn): not somewhere to camp.
+            const auto& at = PMob->m_SpawnPoint;
+            if (at.x == 0.0f && at.y == 0.0f && at.z == 0.0f)
+            {
+                return;
+            }
+
+            // Off every island a zone line reaches (0 = off the navmesh or no
+            // navmesh: given the benefit of the doubt).
+            const uint32 island = islandAt(zoneId, at);
+            if (ways != nullptr && island != 0 && routeIsland(zoneId, island) == 0)
+            {
+                ++cutOff;
+                return;
+            }
+
+            mobs.push_back({ PMob->m_minLevel, std::max(PMob->m_minLevel, PMob->m_maxLevel), PMob->m_SpawnPoint, PMob->m_Aggro, island });
         });
+
+        if (cutOff > 0)
+        {
+            ShowInfoFmt("botutils: {} - {} mob spawn(s) left out of hunting: no way in reaches them", PZone->getName(), cutOff);
+        }
     });
     // clang-format on
 
@@ -1373,6 +1947,91 @@ auto nearestHomeCity(uint8 nation, uint16 from) -> std::pair<uint16, uint8>
 
 } // namespace
 
+void OpenBotDoorsNear(CCharEntity* PChar)
+{
+    closeDueDoors();
+
+    auto* PZone = PChar->loc.zone;
+    if (PZone == nullptr)
+    {
+        return;
+    }
+
+    ensureGraph();
+    const auto it = g_freeDoors.find(static_cast<uint16>(PZone->GetID()));
+    if (it == g_freeDoors.end())
+    {
+        return;
+    }
+
+    // Walking through a doorway: open the door, as a player clicking it would.
+    constexpr float kPassYalms = 4.0f;
+    for (const auto& door : it->second)
+    {
+        if (distance(PChar->loc.p, door.pos, true) <= kPassYalms && std::abs(PChar->loc.p.y - door.pos.y) <= 4.0f)
+        {
+            openDoorFor(PZone, door.targId);
+        }
+    }
+}
+
+auto walkViaDoor(CCharEntity* PChar, CWorldBotController* controller, const position_t& dest) -> bool
+{
+    closeDueDoors();
+
+    auto* PZone = PChar->loc.zone;
+    if (PZone == nullptr || PZone->navMesh() == nullptr)
+    {
+        return false;
+    }
+
+    ensureGraph();
+
+    const auto   zoneId = static_cast<uint16>(PZone->GetID());
+    const auto   links  = g_doorLinks.find(zoneId);
+    if (links == g_doorLinks.end() || links->second.empty())
+    {
+        return false;
+    }
+
+    const uint32 here  = PZone->navMesh()->islandOf(PChar->loc.p);
+    const uint32 there = PZone->navMesh()->islandOf(dest);
+    if (here == 0 || there == 0 || here == there)
+    {
+        return false;
+    }
+
+    const DoorLink* door = firstDoor(zoneId, here, there);
+    if (door == nullptr)
+    {
+        return false; // no door between them - the usual pathing does what it can
+    }
+
+    if (distance(PChar->loc.p, door->from, true) > kDoorUseYalms)
+    {
+        controller->SetWanderTarget(door->from); // to the door first
+        return true;
+    }
+
+    // At the door: open it (as anyone clicking it would - it closes again after
+    // a few seconds) and step through.
+    openDoorFor(PZone, door->targId);
+
+    PChar->loc.p.x = door->to.x;
+    PChar->loc.p.y = door->to.y;
+    PChar->loc.p.z = door->to.z;
+    PChar->loc.p.rotation = worldAngle(door->from, door->to);
+    if (PChar->PAI->PathFind)
+    {
+        PChar->PAI->PathFind->Clear();
+    }
+    PChar->updatemask |= UPDATE_POS;
+    PZone->UpdateEntityPacket(PChar, ENTITY_UPDATE, UPDATE_POS);
+
+    controller->SetWanderTarget(dest);
+    return true;
+}
+
 auto BotPreyValue(uint8 botLevel, int32 mobLevel) -> float
 {
     switch (charutils::CheckMobLevel(botLevel, mobLevel))
@@ -1403,7 +2062,7 @@ auto IsBotPrey(uint8 botLevel, int32 mobLevel, uint8 partySize) -> bool
     return con >= lowest && con <= highest;
 }
 
-auto GetBotRouteNextLine(xi::ZoneId fromZone, xi::ZoneId toZone) -> std::optional<BotRouteHop>
+auto GetBotRouteNextLine(xi::ZoneId fromZone, xi::ZoneId toZone, const position_t* start) -> std::optional<BotRouteHop>
 {
     const auto from = static_cast<uint16>(fromZone);
     const auto to   = static_cast<uint16>(toZone);
@@ -1412,7 +2071,7 @@ auto GetBotRouteNextLine(xi::ZoneId fromZone, xi::ZoneId toZone) -> std::optiona
         return std::nullopt;
     }
 
-    const auto reached = reachableZones(from, kMaxRouteHops);
+    const auto reached = reachableZones(from, kMaxRouteHops, start);
     const auto it      = reached.find(to);
     if (it == reached.end())
     {
@@ -1430,12 +2089,12 @@ auto GetBotRouteNextLine(xi::ZoneId fromZone, xi::ZoneId toZone) -> std::optiona
     return std::nullopt;
 }
 
-auto GetBotLevelingZones(uint8 level, xi::ZoneId fromZone, uint8 maxHops, uint8 partySize) -> std::vector<BotLevelingZone>
+auto GetBotLevelingZones(uint8 level, xi::ZoneId fromZone, uint8 maxHops, uint8 partySize, const position_t* start) -> std::vector<BotLevelingZone>
 {
     ensureHuntData();
 
     std::vector<BotLevelingZone> result;
-    for (const auto& [zoneId, reach] : reachableZones(static_cast<uint16>(fromZone), maxHops))
+    for (const auto& [zoneId, reach] : reachableZones(static_cast<uint16>(fromZone), maxHops, start))
     {
         const auto it = g_hunt.find(zoneId);
         if (it == g_hunt.end())
@@ -1448,6 +2107,13 @@ auto GetBotLevelingZones(uint8 level, xi::ZoneId fromZone, uint8 maxHops, uint8 
         float  value     = 0.0f;
         for (const auto& mob : it->second)
         {
+            // Only the part of the zone it would arrive in (a zone line into
+            // another part doesn't help it - Outer Horutoto's Cardians).
+            if (!onIsland(zoneId, mob, reach.island))
+            {
+                continue;
+            }
+
             if (suitsLevel(mob, level, partySize))
             {
                 ++suitable;
@@ -1500,10 +2166,10 @@ auto GetBotLevelingZones(uint8 level, xi::ZoneId fromZone, uint8 maxHops, uint8 
     return result;
 }
 
-auto GetBotReachableZones(xi::ZoneId fromZone, uint8 maxHops) -> std::vector<std::pair<uint16, uint8>>
+auto GetBotReachableZones(xi::ZoneId fromZone, uint8 maxHops, const position_t* start) -> std::vector<std::pair<uint16, uint8>>
 {
     std::vector<std::pair<uint16, uint8>> result;
-    for (const auto& [zoneId, reach] : reachableZones(static_cast<uint16>(fromZone), maxHops))
+    for (const auto& [zoneId, reach] : reachableZones(static_cast<uint16>(fromZone), maxHops, start))
     {
         result.emplace_back(zoneId, reach.hops);
     }
@@ -1522,10 +2188,18 @@ auto GetBotHuntSpot(xi::ZoneId zoneId, uint8 level, uint8 partySize, const std::
         return std::nullopt;
     }
 
+    // Only the part of the zone it's in (when it's known where it is).
+    const uint32 here = nearPos ? routeIsland(static_cast<uint16>(zoneId), islandAt(static_cast<uint16>(zoneId), *nearPos)) : 0;
+
     std::vector<const HuntMob*> suitable;
     std::vector<const HuntMob*> threats;
     for (const auto& mob : it->second)
     {
+        if (!onIsland(static_cast<uint16>(zoneId), mob, here))
+        {
+            continue;
+        }
+
         if (suitsLevel(mob, level, partySize))
         {
             suitable.push_back(&mob);
@@ -1600,30 +2274,79 @@ auto GetBotHuntSpot(xi::ZoneId zoneId, uint8 level, uint8 partySize, const std::
         return weight * weight; // sharpen: clearly better camps win most of the time
     };
 
-    float total = 0.0f;
-    for (const auto& camp : camps)
+    // Rolled, then checked it can be walked to from where the bot is; one
+    // that can't is dropped (with the camps right around it) and it rolls
+    // again. A few tries, then no camp.
+    constexpr int kMaxTries = 6;
+    for (int attempt = 0; attempt < kMaxTries; ++attempt)
     {
-        total += weightOf(camp);
-    }
-
-    float roll = xirand::GetRandomNumber<float>(total);
-    for (const auto& camp : camps)
-    {
-        const float weight = weightOf(camp);
-        if (weight <= 0.0f)
+        float total = 0.0f;
+        for (const auto& camp : camps)
         {
+            total += weightOf(camp);
+        }
+
+        if (total <= 0.0f)
+        {
+            // Every one of the safest camps is out of reach: try the next
+            // safest band.
+            uint32 next = std::numeric_limits<uint32>::max();
+            for (const auto& camp : camps)
+            {
+                if (camp.threats > fewestThreats)
+                {
+                    next = std::min(next, camp.threats);
+                }
+            }
+
+            if (next == std::numeric_limits<uint32>::max())
+            {
+                return std::nullopt;
+            }
+
+            fewestThreats = next;
+            --attempt;
             continue;
         }
 
-        if (roll < weight)
+        const Camp* chosen = nullptr;
+        float       roll   = xirand::GetRandomNumber<float>(total);
+        for (const auto& camp : camps)
         {
-            return camp.mob->spawnPoint;
+            const float weight = weightOf(camp);
+            if (weight <= 0.0f)
+            {
+                continue;
+            }
+
+            chosen = &camp;
+            if (roll < weight)
+            {
+                break;
+            }
+
+            roll -= weight;
         }
 
-        roll -= weight;
+        if (chosen == nullptr)
+        {
+            return std::nullopt;
+        }
+
+        const auto spot = chosen->mob->spawnPoint;
+        if (!nearPos || campReachable(zoneId, *nearPos, spot))
+        {
+            return spot;
+        }
+
+        std::erase_if(camps,
+                      [&spot](const Camp& camp)
+                      {
+                          return distance(camp.mob->spawnPoint, spot, true) <= kCampRadius / 2;
+                      });
     }
 
-    return camps.front().mob->spawnPoint;
+    return std::nullopt;
 }
 
 auto GetBotSocialSpots(xi::ZoneId zoneId) -> std::vector<BotSocialSpot>

@@ -67,14 +67,44 @@ local function withCommas(n)
 end
 
 -- Logs one event for a bot entity.
+-- Milestones worth a celebration from friends close by (social.celebrate):
+-- what to call it, or nil.
+local function celebration(event, data, level)
+    data = data or {}
+    if event == 'level_up' and data.level then
+        if data.level >= 75 then
+            return 'reaching level 75'
+        elseif data.level % 10 == 0 then
+            return string.format('reaching level %d', data.level)
+        end
+    elseif event == 'nm_defeated' and data.nm then
+        return 'defeating ' .. data.nm
+    elseif event == 'casket' and level == log.NOTABLE then
+        return 'a lucky casket'
+    elseif event == 'artifact' then
+        return 'new artifact gear'
+    elseif event == 'founded' and data.name then
+        return 'founding ' .. data.name
+    end
+
+    return nil
+end
+
 function log.event(bot, level, category, event, message, data)
     LogBotEvent(bot:getID(), level, category, event, message, data)
+
+    local what = xi.worldbots.social and xi.worldbots.social.celebrate and celebration(event, data, level)
+    if what then
+        xi.worldbots.social.celebrate(bot, bot:getID(), what, GetSystemTime())
+    end
 end
 
 -- Per-tick: level-ups (per job) and the periodic hunt summary.
 function log.tick(bot, state, now)
     local job   = bot:getMainJob()
-    local level = bot:getMainLvl()
+    -- The job's real level, not getMainLvl(): that drops under Level Sync or
+    -- a zone's cap, and climbing back would read as a level-up each time.
+    local level = bot:getJobLevel(job)
 
     -- First sight (spawn, script reload): remember, don't log.
     if state.logJob ~= job then
@@ -85,6 +115,9 @@ function log.tick(bot, state, now)
             { job = job, level = level })
         state.logLevel = level
         xi.worldbots.social.onLevelUp(bot, bot:getID(), state, now)
+        if xi.worldbots.relations then
+            xi.worldbots.relations.onLevelUp(bot:getID())
+        end
     elseif level < state.logLevel then
         state.logLevel = level -- de-levelled; not a milestone
     end
@@ -138,6 +171,7 @@ local GOAL_PHRASES =
     party = 'set off to meet their party in %s',
     logoff = 'headed home to %s to call it a day',
     ah     = 'headed to the auction house in %s',
+    craft  = 'headed to %s to do some crafting',
 }
 
 function log.goal(bot, kind, zoneId)
@@ -172,6 +206,12 @@ function log.career(bot, job)
         { job = job })
 end
 
+function log.secondCareer(bot, job, career)
+    log.event(bot, log.MILESTONE, 'job', 'second_career',
+        string.format('%s took up %s as a second main job alongside %s', bot:getName(), log.jobName(job), log.jobName(career)),
+        { job = job, career = career })
+end
+
 function log.joinedParty(bot, leaderName, role, size)
     log.event(bot, log.NOTABLE, 'party', 'joined',
         string.format('%s joined %s\'s party (%d members) as %s', bot:getName(), leaderName, size, role == 'damage' and 'a damage dealer' or 'the ' .. role),
@@ -186,6 +226,13 @@ function log.leftParty(bot, reason, minutes)
     log.event(bot, log.NOTABLE, 'party', 'left',
         string.format('%s left their party after %d minute%s (%s)', bot:getName(), minutes, minutes == 1 and '' or 's', reason),
         { reason = reason, minutes = minutes })
+end
+
+function log.spellShopping(bot, zoneName, missing, leftParty)
+    log.event(bot, log.NOTABLE, 'travel', 'goal_spells',
+        string.format("%s %sheaded to %s to buy spells (%d new spells they can cast)", bot:getName(),
+            leftParty and 'left their party and ' or '', zoneName, missing),
+        { zone = zoneName, missing = missing, left_party = leftParty or false })
 end
 
 function log.hired(bot, playerName)
@@ -221,6 +268,11 @@ function log.gaveUpCamp(bot, zoneName)
         { zone = zoneName })
 end
 
+function log.unstuck(bot, zoneName)
+    log.event(bot, log.NOTABLE, 'travel', 'unstuck', string.format('%s got stuck in %s and warped to their home point', bot:getName(), zoneName),
+        { zone = zoneName })
+end
+
 function log.movedCamp(bot, zoneName)
     log.event(bot, log.DETAIL, 'travel', 'moved_camp', string.format('%s moved to a busier camp in %s', bot:getName(), zoneName),
         { zone = zoneName })
@@ -232,12 +284,21 @@ local NM_METHODS =
     lottery = 'camping its placeholders',
     window  = 'waiting for its spawn window',
     pop     = 'bringing the item that calls it',
+    wait    = 'waiting at its spawn for it to appear',
 }
 
 function log.nmCamp(bot, nmName, itemName, zoneName, mode)
     log.event(bot, log.NOTABLE, 'combat', 'nm_camp',
-        string.format('%s went after %s in %s for its %s (%s)', bot:getName(), nmName, zoneName, itemName, NM_METHODS[mode] or mode),
+        itemName and string.format('%s went after %s in %s for its %s (%s)', bot:getName(), nmName, zoneName, itemName, NM_METHODS[mode] or mode) or
+            string.format('%s went after %s in %s (%s)', bot:getName(), nmName, zoneName, NM_METHODS[mode] or mode),
         { nm = nmName, item = itemName, zone = zoneName, method = mode })
+end
+
+-- Came across an NM while levelling and went for it (worldbots_nm.lua).
+function log.nmSpotted(bot, nmName, itemName)
+    local text = itemName and string.format('%s spotted %s nearby and went for its %s', bot:getName(), nmName, itemName) or
+        string.format('%s spotted %s nearby and went for it', bot:getName(), nmName)
+    log.event(bot, log.NOTABLE, 'combat', 'nm_spotted', text, { nm = nmName, item = itemName })
 end
 
 function log.nmResult(bot, nmName, outcome)

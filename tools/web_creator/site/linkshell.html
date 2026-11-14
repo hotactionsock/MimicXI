@@ -1,0 +1,166 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Linkshell — MimicXI</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:ital,wght@0,400;0,500;0,600;1,400&family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="styles.css">
+  <link rel="stylesheet" href="bots.css">
+  <script>window.MIMIC_API_BASE = "";</script>
+</head>
+<body data-screen-label="Linkshell">
+
+  <section class="page-hero">
+    <div class="container">
+      <a class="back-link" href="linkshells.html">← All linkshells</a>
+      <span class="eyebrow">Linkshell</span>
+      <h1 id="ls-title">…</h1>
+      <p class="lede" id="ls-lede"></p>
+    </div>
+  </section>
+
+  <section class="bots-shell">
+    <div class="container">
+      <div id="ls-root" aria-live="polite">
+        <div class="bots-loading">Finding the linkshell…</div>
+      </div>
+    </div>
+  </section>
+
+  <script src="shell.js"></script>
+  <script src="tweaks.js"></script>
+  <script src="bots-common.js"></script>
+  <script>
+    (function () {
+      const B = window.MimicBots;
+      const REFRESH_MS = 30000;
+      const id = parseInt(new URLSearchParams(location.search).get("id"), 10);
+      const root = document.getElementById("ls-root");
+
+      function member(m) {
+        return `
+          <li class="ls-member">
+            ${B.avatar(m, "board-avatar")}
+            <span class="board-who">
+              <span class="ls-name-row"><a class="board-name" href="bot.html?id=${m.charid}">${B.esc(m.name)}</a>${m.leader ? `<span class="party-tag is-leader">Leader</span>` : m.officer ? `<span class="party-tag is-officer">Officer</span>` : ""}</span>
+              <span class="board-sub"><span class="job-chip" data-job="${B.esc(m.main_abbr || "")}">${B.esc(m.main_abbr || "?")}</span> ${m.main_level} · ${(m.achievement_score || 0).toLocaleString()} achievement points · joined ${B.ago(m.joined)}</span>
+            </span>
+            <span class="ls-where"><span class="bot-presence ${m.online ? "is-online" : ""}"></span><span class="ls-zone">${m.online ? B.esc(m.zone) : "Resting"}</span></span>
+          </li>`;
+      }
+
+      // Bots outside any linkshell who meet this one's criteria (an invite or
+      // their own asking could come any time) or are getting close.
+      function prospect(p, full) {
+        const tag = p.ready
+          ? `<span class="party-tag is-prospect-ready" title="${full ? "Meets the criteria - waiting for room" : "Meets the criteria - could be invited or ask to join any time"}">${full ? "Waiting for room" : "Under consideration"}</span>`
+          : `<span class="party-tag is-prospect-close">Close</span>`;
+        const notes = [...p.why];
+        if (p.shy) notes.push("a loner - may turn an invite down");
+        return `
+          <li class="ls-member ls-prospect">
+            ${B.avatar(p, "board-avatar")}
+            <span class="board-who">
+              <span class="ls-name-row"><a class="board-name" href="bot.html?id=${p.charid}">${B.esc(p.name)}</a>${tag}</span>
+              <span class="board-sub"><span class="job-chip" data-job="${B.esc(p.main_abbr || "")}">${B.esc(p.main_abbr || "?")}</span> ${p.main_level} · ${B.esc(notes.join(" · "))}</span>
+              ${p.needs ? `<span class="ls-prospect-needs">Needs ${B.esc(p.needs)}</span>` : ""}
+              <span class="ls-prospect-meter" title="${Math.round(p.progress * 100)}% of the way"><span style="width:${Math.round(p.progress * 100)}%"></span></span>
+            </span>
+            <span class="ls-where"><span class="bot-presence ${p.online ? "is-online" : ""}"></span><span class="ls-zone">${p.online ? B.esc(p.zone) : "Resting"}</span></span>
+          </li>`;
+      }
+
+      let tab = "members";
+      function setTab(name) {
+        tab = name;
+        root.querySelectorAll("[data-ls-tab]").forEach(b => b.classList.toggle("is-active", b.dataset.lsTab === name));
+        root.querySelectorAll("[data-ls-pane]").forEach(p => { p.hidden = p.dataset.lsPane !== name; });
+      }
+      root.addEventListener("click", ev => {
+        const b = ev.target.closest("[data-ls-tab]");
+        if (b) setTab(b.dataset.lsTab);
+      });
+
+      function activity(e) {
+        return `
+          <li class="ls-event">
+            <time class="ls-event-time" data-ts="${e.ts}">${B.ago(e.ts)}</time>
+            <span class="ls-event-text">${B.linkName(e)}</span>
+          </li>`;
+      }
+
+      async function load() {
+        if (!id) {
+          root.innerHTML = `<div class="bots-loading">No linkshell chosen. <a href="linkshells.html">See them all</a>.</div>`;
+          return;
+        }
+        let ls;
+        try {
+          ls = await B.getJson(`/api/linkshells/${id}`);
+        } catch (e) {
+          root.innerHTML = `<div class="bots-loading">That linkshell has broken up, or never was. <a href="linkshells.html">See them all</a>.</div>`;
+          return;
+        }
+
+        document.title = `${ls.name} — MimicXI`;
+        const title = document.getElementById("ls-title");
+        title.textContent = ls.name;
+        if (ls.color) title.style.color = ls.color; // its colour in game
+        document.getElementById("ls-lede").textContent =
+          `${ls.leader ? `Led by ${ls.leader.name}. ` : ""}Founded ${B.ago(ls.founded)}.`;
+
+        const pros  = ls.prospects || { list: [], full: false, cap: 0 };
+        const list  = pros.list || [];
+        const ready = list.filter(p => p.ready).length;
+        const close = list.length - ready;
+
+        root.innerHTML = `
+          <div class="stat-row profile-stats">
+            <div class="stat"><div class="num">${ls.members}</div><div class="label">Members</div></div>
+            <div class="stat"><div class="num">${ls.online}</div><div class="label">Online now</div></div>
+            <div class="stat"><div class="num">${ls.combined_level.toLocaleString()}</div><div class="label">Combined level</div></div>
+            <div class="stat" title="Its members' achievement scores together - each achievement is worth more the fewer adventurers have it"><div class="num">${(ls.achievement_score || 0).toLocaleString()}</div><div class="label">Achievement points</div></div>
+          </div>
+          <div class="ls-columns">
+            <section>
+              <div class="ls-tabs" role="tablist">
+                <button type="button" class="filter-chip" role="tab" data-ls-tab="members">Members <span class="ls-tab-count">${ls.members}</span></button>
+                <button type="button" class="filter-chip" role="tab" data-ls-tab="prospects">Potential members <span class="ls-tab-count">${ready}${close ? ` + ${close}` : ""}</span></button>
+              </div>
+              <ul class="ls-members" data-ls-pane="members">${(ls.member_list || []).map(member).join("")}</ul>
+              <div data-ls-pane="prospects" hidden>
+                <p class="ls-prospect-intro">${pros.full
+                  ? `Full for now (${ls.members} of ${pros.cap} - room grows as its members level). Bots who qualify join once there's space.`
+                  : `Bots outside any linkshell who meet the criteria - the leader or an officer likes them, or they have a close friend inside - and those getting close. ${ls.members} of ${pros.cap} places taken.`}</p>
+                ${list.length
+                  ? `<ul class="ls-members">${list.map(p => prospect(p, pros.full)).join("")}</ul>`
+                  : `<p class="feed-empty">Nobody's close yet.</p>`}
+              </div>
+            </section>
+            <section>
+              ${(ls.rivals || []).length ? `
+              <h2 class="section-label">Rivalries</h2>
+              <ul class="ls-rivals">${ls.rivals.map(r => `
+                <li class="ls-rival${r.declared ? " is-declared" : ""}">
+                  <a href="linkshell.html?id=${r.id}"${r.color ? ` style="color:${B.esc(r.color)}"` : ""}>${B.esc(r.name)}</a>
+                  <span class="ls-rival-bar" title="Bad blood ${r.value} of 100"><i style="width:${r.value}%"></i></span>
+                  <span class="ls-rival-tag">${r.declared ? "Rivals" : "Tension"}</span>
+                </li>`).join("")}</ul>` : ""}
+              <h2 class="section-label">Lately</h2>
+              ${(ls.activity || []).length
+                ? `<ol class="ls-events">${ls.activity.map(activity).join("")}</ol>`
+                : `<p class="feed-empty">Quiet so far.</p>`}
+            </section>
+          </div>`;
+        setTab(tab); // keep the open tab across refreshes
+      }
+
+      load();
+      setInterval(load, REFRESH_MS);
+    })();
+  </script>
+</body>
+</html>

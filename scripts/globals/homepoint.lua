@@ -205,6 +205,30 @@ xi.homepoint.indexNear = function(zoneId, pos)
     return best
 end
 
+-- The home point crystals in zoneId: { { index, x, y, z }, ... } (each at its
+-- landing spot - the crystal is right there). Cities and the field alike.
+xi.homepoint.inZone = function(zoneId)
+    local result = {}
+    for index, data in pairs(homepointData) do
+        local dest = data.dest
+        if dest[5] == zoneId then
+            table.insert(result, { index = index, x = dest[1], y = dest[2], z = dest[3] })
+        end
+    end
+
+    return result
+end
+
+-- Every home point index (for unlocking them all - world bots).
+xi.homepoint.allIndexes = function()
+    local result = {}
+    for index in pairs(homepointData) do
+        table.insert(result, index)
+    end
+
+    return result
+end
+
 -- Unlocks a home point for player as touching its crystal does. True if new.
 xi.homepoint.unlock = function(player, index)
     local hpBit = index % 32

@@ -42,7 +42,19 @@
 #include "status_effect.h"
 #include "status_effect_container.h"
 #include "utils/charutils.h"
+#include "enums/item_lockflg.h"
+#include "item_container.h"
+#include "items/item_linkshell.h"
+#include "items/transactions/item_claim.h"
+#include "linkshell.h"
+#include "packets/char_status.h"
+#include "packets/s2c/0x01d_item_same.h"
+#include "packets/s2c/0x01f_item_list.h"
+#include "packets/s2c/0x020_item_attr.h"
+#include "packets/s2c/0x0e0_group_comlink.h"
+#include "utils/itemutils.h"
 
+#include <array>
 #include <format>
 #include "zone.h"
 
@@ -251,7 +263,9 @@ void SetBotLevelSync(uint32 charId, uint8 level)
     constexpr uint16 kBotSyncMarker = 7;
 
     auto* PEffect = PChar->StatusEffectContainer->GetStatusEffect(xi::StatusEffect::LevelRestriction);
-    if (PEffect != nullptr && PEffect->GetSubPower() != kBotSyncMarker)
+    // (Restrictions put on before the marker went into subPower carry it in
+    // subID instead - ours too, so they can still be raised or lifted.)
+    if (PEffect != nullptr && PEffect->GetSubPower() != kBotSyncMarker && PEffect->GetSubID() != kBotSyncMarker)
     {
         return; // someone else's restriction is in charge
     }
@@ -265,7 +279,7 @@ void SetBotLevelSync(uint32 charId, uint8 level)
     if (level != 0 && PEffect == nullptr)
     {
         PChar->StatusEffectContainer->AddStatusEffect(xi::StatusEffect::LevelRestriction, static_cast<uint16>(xi::StatusEffect::LevelRestriction), level,
-                                                      0s, 0s, kBotSyncMarker);
+                                                      0s, 0s, 0, kBotSyncMarker); // subID 0, subPower = our marker
     }
 }
 
@@ -304,6 +318,235 @@ void SetBotSeekingParty(uint32 charId, bool seeking, const std::string& comment)
             PChar->search.message     = message;
             PChar->search.messagetype = type;
         }
+    }
+}
+
+// ---- linkshells (worldbots_linkshell.lua) ----
+//
+// Bot linkshells are real ones: registered in the linkshells table, the
+// leader holding the Linkshell (item 513) and the members Linkpearls (515),
+// worn in the Linkshell 1 slot so the name and colour show in game - as a
+// player's do (packets/c2s/0x0c4_group_comlink_active.cpp; CLuaBaseEntity::
+// addLinkpearl, which wears its pearl in slot 2).
+
+namespace
+{
+
+constexpr uint16 kItemLinkshell = 513;
+constexpr uint16 kItemLinkpearl = 515;
+
+// Wears an item from the inventory in the Linkshell 1 slot, taking off
+// whatever linkshell was there. True if it's on.
+// The linkshell item in its Linkshell 1 slot, or null. getEquip() hands back a
+// CItemEquipment*, which a linkshell item isn't (CItemLinkshell derives from
+// CItem): a dynamic_cast straight from it always fails, so go through CItem.
+auto wornLink1(CCharEntity* PChar) -> CItemLinkshell*
+{
+    return dynamic_cast<CItemLinkshell*>(reinterpret_cast<CItem*>(PChar->getEquip(SLOT_LINK1)));
+}
+
+auto wearInLink1(CCharEntity* PChar, CItemLinkshell* PItem) -> bool
+{
+    if (auto* PWorn = wornLink1(PChar))
+    {
+        if (PWorn == PItem)
+        {
+            return true;
+        }
+
+        linkshell::DelOnlineMember(PChar, PWorn);
+        PChar->clearEquip(SLOT_LINK1);
+    }
+
+    linkshell::AddOnlineMember(PChar, PItem, 1);
+    if (!PChar->bindEquip(SLOT_LINK1, PItem))
+    {
+        linkshell::DelOnlineMember(PChar, PItem);
+        return false;
+    }
+
+    PChar->updatemask |= UPDATE_HP; // the linkshell name over its head
+    PChar->pushPacket<GP_SERV_COMMAND_ITEM_LIST>(PItem, ItemLockFlg::Linkshell);
+    charutils::SaveCharEquip(PChar);
+    PChar->pushPacket<GP_SERV_COMMAND_GROUP_COMLINK>(PChar, 1);
+    PChar->pushPacket<GP_SERV_COMMAND_ITEM_ATTR>(PItem, LOC_INVENTORY, PItem->getSlotID());
+    PChar->pushPacket<GP_SERV_COMMAND_ITEM_SAME>(PChar);
+    PChar->pushPacket<CCharStatusPacket>(PChar);
+    return true;
+}
+
+// Gives a configured linkshell item and wears it. True if it's on.
+auto giveAndWear(CCharEntity* PChar, uint16 itemId, LSTYPE type, uint32 lsid, const std::string& name, uint16 color) -> bool
+{
+    if (PChar->getStorage(LOC_INVENTORY)->GetFreeSlotsCount() == 0)
+    {
+        return false; // tried again at the next check
+    }
+
+    auto PItem = xi::items::spawn(itemId);
+    if (PItem == nullptr)
+    {
+        return false;
+    }
+
+    auto* PShell = static_cast<CItemLinkshell*>(PItem.get());
+    PShell->setSignature(name);
+    PShell->SetLSID(lsid);
+    PShell->SetLSColor(color);
+    PShell->SetLSType(type);
+    PShell->setQuantity(1);
+
+    auto tx = ItemClaimTransaction::start(PChar);
+    if (!tx)
+    {
+        return false;
+    }
+
+    const uint8 slot = tx->give(LOC_INVENTORY, std::move(PItem)).value_or(ERROR_SLOTID);
+    if (slot == ERROR_SLOTID || !tx->commit())
+    {
+        return false;
+    }
+
+    auto* PInserted = dynamic_cast<CItemLinkshell*>(PChar->getStorage(LOC_INVENTORY)->GetItem(slot));
+    return PInserted != nullptr && wearInLink1(PChar, PInserted);
+}
+
+// Its own linkshell item for lsid (the shell or a pearl), wherever it keeps
+// items it can wear: inventory first. Equipped or not.
+auto findShellItem(CCharEntity* PChar, uint32 lsid, uint8* location = nullptr) -> CItemLinkshell*
+{
+    static const std::array<CONTAINER_ID, 4> kWhere = { LOC_INVENTORY, LOC_MOGSATCHEL, LOC_MOGSACK, LOC_MOGCASE };
+    for (const auto where : kWhere)
+    {
+        auto* PStore = PChar->getStorage(where);
+        for (uint8 slot = 1; PStore != nullptr && slot <= PStore->GetSize(); ++slot)
+        {
+            auto* PItem = dynamic_cast<CItemLinkshell*>(PStore->GetItem(slot));
+            if (PItem != nullptr && PItem->GetLSID() == lsid && PItem->GetLSType() != LSTYPE_BROKEN)
+            {
+                if (location)
+                {
+                    *location = where;
+                }
+                return PItem;
+            }
+        }
+    }
+
+    return nullptr;
+}
+
+} // namespace
+
+auto CreateBotLinkshell(uint32 leaderId, const std::string& name, uint16 color) -> uint32
+{
+    auto* PChar = liveBot(leaderId);
+    if (PChar == nullptr || PChar->getStorage(LOC_INVENTORY)->GetFreeSlotsCount() == 0)
+    {
+        return 0;
+    }
+
+    const uint32 lsid = linkshell::RegisterNewLinkshell(name, color);
+    if (lsid == 0)
+    {
+        ShowWarningFmt("botutils: could not register bot linkshell {} (name taken?)", name);
+        return 0;
+    }
+
+    if (!giveAndWear(PChar, kItemLinkshell, LSTYPE_LINKSHELL, lsid, name, color))
+    {
+        ShowWarningFmt("botutils: bot linkshell {} registered but {} could not take the shell", name, PChar->getName());
+    }
+
+    return lsid;
+}
+
+auto EnsureBotLinkpearl(uint32 charId, uint32 lsid) -> bool
+{
+    auto* PChar = liveBot(charId);
+    if (PChar == nullptr || lsid == 0 || PChar->isInEvent())
+    {
+        return false;
+    }
+
+    // Already wearing it.
+    if (auto* PWorn = wornLink1(PChar); PWorn != nullptr && PWorn->GetLSID() == lsid)
+    {
+        return true;
+    }
+
+    // Owns one (in the inventory): wear it. Elsewhere: it's worn from the
+    // inventory, so a fresh pearl is the simpler way.
+    uint8 where = LOC_INVENTORY;
+    if (auto* PHeld = findShellItem(PChar, lsid, &where); PHeld != nullptr && where == LOC_INVENTORY)
+    {
+        return wearInLink1(PChar, PHeld);
+    }
+
+    const auto rset = db::preparedStmt("SELECT name, color FROM linkshells WHERE linkshellid = ? AND broken = 0 LIMIT 1", lsid);
+    if (!rset || !rset->rowsCount() || !rset->next())
+    {
+        return false; // broken up, or never made
+    }
+
+    return giveAndWear(PChar, kItemLinkpearl, LSTYPE_LINKPEARL, lsid, rset->get<std::string>("name"), rset->get<uint16>("color"));
+}
+
+void RemoveBotLinkshellItems(uint32 charId, uint32 lsid)
+{
+    auto* PChar = liveBot(charId);
+    if (PChar == nullptr || lsid == 0)
+    {
+        return;
+    }
+
+    if (auto* PWorn = wornLink1(PChar); PWorn != nullptr && PWorn->GetLSID() == lsid)
+    {
+        linkshell::DelOnlineMember(PChar, PWorn);
+        PChar->clearEquip(SLOT_LINK1);
+        PChar->updatemask |= UPDATE_HP;
+        charutils::SaveCharEquip(PChar);
+        PChar->pushPacket<GP_SERV_COMMAND_GROUP_COMLINK>(PChar, 1);
+    }
+
+    // Every shell/pearl of it it holds goes (a pearl from a linkshell it left is junk).
+    for (int guard = 0; guard < 8; ++guard)
+    {
+        uint8 where = 0;
+        auto* PItem = findShellItem(PChar, lsid, &where);
+        if (PItem == nullptr)
+        {
+            break;
+        }
+
+        auto tx = ItemClaimTransaction::start(PChar);
+        if (!tx || !tx->take(where, PItem->getSlotID(), PItem->getQuantity()) || !tx->commit())
+        {
+            break;
+        }
+    }
+
+    PChar->pushPacket<CCharStatusPacket>(PChar);
+}
+
+void BreakBotLinkshell(uint32 lsid)
+{
+    if (lsid == 0)
+    {
+        return;
+    }
+
+    auto* PLinkshell = linkshell::GetLinkshell(lsid);
+    if (PLinkshell == nullptr)
+    {
+        PLinkshell = linkshell::LoadLinkshell(lsid);
+    }
+
+    if (PLinkshell != nullptr)
+    {
+        PLinkshell->BreakLinkshell();
+        linkshell::UnloadLinkshell(lsid);
     }
 }
 

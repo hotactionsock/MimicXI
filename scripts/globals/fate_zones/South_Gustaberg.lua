@@ -11,7 +11,7 @@ xi.fate.zones = xi.fate.zones or {}
 xi.fate.zones[xi.zone.SOUTH_GUSTABERG] =
 {
     zoneName    = "South_Gustaberg",
-    spawnChance = 0.35,
+    spawnChance = 0.15,
     minCooldown = 600,
     region      = "STARTER_ZULKHEIM",
 
@@ -30,6 +30,7 @@ xi.fate.zones[xi.zone.SOUTH_GUSTABERG] =
             chainOnly         = false,
             chainOnWin        = "SG_GOBLIN_02",
             progressVal       = 1,
+            mapPos = "G-7",
             dynamicDifficulty = true,
 
             objective = { type = "kill", count = 8 },
@@ -113,6 +114,7 @@ xi.fate.zones[xi.zone.SOUTH_GUSTABERG] =
             duration    = 480,
             chainOnly   = true,
             progressVal = 1,
+            mapPos = "G-8",
 
             objective = { type = "kill", count = 4 },
 
@@ -202,13 +204,14 @@ xi.fate.zones[xi.zone.SOUTH_GUSTABERG] =
             duration          = 720,
             chainOnly         = false,
             progressVal       = 1,
+            mapPos = "F-8",
             dynamicDifficulty = true,
 
             objective = { type = "kill", count = 10 },
 
-            area = { -420, 42, -377, 81 },
+            area = { -386.419, 39.122, -387.823, 81 },
 
-            entryPos = { -420.117, 42.682, -377.874, 12 }, -- !pos -420.117 42.682 -377.874 107
+            entryPos = { -362.865, 30.029, -395.708, 6 }, -- !pos -362.865 30.029 -395.708 107
 
             mobs =
             {
@@ -297,6 +300,7 @@ xi.fate.zones[xi.zone.SOUTH_GUSTABERG] =
             isBoss      = true,
             minCooldown = 5400,
             progressVal = 2,
+            mapPos = "I-8",
 
             objective = { type = "kill", count = 1 },
 
@@ -415,6 +419,7 @@ xi.fate.zones[xi.zone.SOUTH_GUSTABERG] =
             duration    = 600,
             chainOnly   = false,
             progressVal = 1,
+            mapPos = "K-8",
 
             objective = { type = "kill", count = 8 },
 
@@ -513,6 +518,7 @@ xi.fate.zones[xi.zone.SOUTH_GUSTABERG] =
             chainOnly   = false,
             chainOnWin  = "SG_QUADAV_03",
             progressVal = 1,
+            mapPos = "H-9",
 
             objective = { type = "kill", count = 8 },
 
@@ -612,6 +618,7 @@ xi.fate.zones[xi.zone.SOUTH_GUSTABERG] =
             duration    = 480,
             chainOnly   = true,
             progressVal = 1,
+            mapPos = "H-8",
 
             objective = { type = "kill", count = 5 },
 
@@ -711,6 +718,7 @@ xi.fate.zones[xi.zone.SOUTH_GUSTABERG] =
 			bossStars	= 2,
             minCooldown = 5400,
             progressVal = 2,
+            mapPos = "K-10",
 
             objective = { type = "kill", count = 1 },
 
@@ -837,6 +845,7 @@ xi.fate.zones[xi.zone.SOUTH_GUSTABERG] =
             duration            = 600,
             chainOnly           = false,
             progressVal         = 1,
+            mapPos = "E-9",
             waveInterval        = 90,  -- seconds between time-gated wave spawns
             targetDamagePerTick = 10,  -- HP removed per 10s tick when a mob is in range
 
@@ -1006,15 +1015,16 @@ xi.fate.zones[xi.zone.SOUTH_GUSTABERG] =
             duration    = 300,
             chainOnly   = false,
             progressVal = 1,
+            mapPos = "G-8",
 
             objective     = { type = "collect" },
             collectItem   = xi.item.GOBLIN_ARMOR,   -- item awarded per collection point
             collectName   = "Stolen Goods",
             collectTiers  = { gold = 10, silver = 5, bronze = 1 },
 
-            area = { -95, 10, -260, 100 },
+            area = { -172.620, 13.161, -341.460, 100 },
 
-            entryPos = { -91.489, 11.053, -260.794, 120 }, -- !pos -91.489 11.053 -260.794 107
+            entryPos = { -172.620, 13.161, -341.460, 4 }, -- !pos -172.620 13.161 -341.460 107
 
             -- 20 collection points scattered across the area.
             -- All positions are approximate — TODO: survey in-game.
@@ -1054,10 +1064,10 @@ xi.fate.zones[xi.zone.SOUTH_GUSTABERG] =
                     noCount     = true,
                     spawnPoints =
                     {
-                        { -80,  10, -268, 143 },
-                        { -110, 10, -268, 30  },
-                        { -95,  10, -280, 100 },
-                        { -95,  10, -245, 160 },
+                        { -210.340, 13.161, -252.555, 108 }, -- !pos -210.340 13.161 -252.555 107
+                        { -229.808, 13.161, -389.047, 91 }, -- !pos -229.808 13.161 -389.047 107
+                        { -180.720, 13.161, -364.319, 7 }, -- !pos -180.720 13.161 -364.319 107
+                        { -149.356, 13.161, -338.442, 72 }, -- !pos -149.356 13.161 -338.442 107
                     },
                 },
             },
@@ -1106,6 +1116,7 @@ xi.fate.zones[xi.zone.SOUTH_GUSTABERG] =
 			bossStars	= 3,
             minCooldown = 14400,
             progressVal = 3,
+            mapPos = "I-9",
 
             objective = { type = "kill", count = 1 },
 

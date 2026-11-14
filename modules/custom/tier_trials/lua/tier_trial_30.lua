@@ -29,7 +29,7 @@ xi.tierTrial.TIERS[30] =
         kukri    = 20003, cesti    = 20004,
         rod      = 20005, falchion = 20006,
         sceptre  = 20007, spatha   = 20008,
-        kite     = 23936, caligo   = 20002,
+        kite     = 29912, caligo   = 20002,
     },
 
     -- Wave definitions using dynamic entity fields:

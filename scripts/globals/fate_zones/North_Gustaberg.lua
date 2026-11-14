@@ -1,4 +1,4 @@
-﻿-----------------------------------
+-----------------------------------
 -- FATE Zone: North Gustaberg
 -- Zone ID: 106
 -- Loot rates are out of 1000:
@@ -11,7 +11,7 @@ xi.fate.zones = xi.fate.zones or {}
 xi.fate.zones[xi.zone.NORTH_GUSTABERG] =
 {
     zoneName    = "North_Gustaberg",
-    spawnChance = 0.35,
+    spawnChance = 0.15,
     minCooldown = 600,
     region      = "STARTER_ZULKHEIM",
 
@@ -31,6 +31,7 @@ xi.fate.zones[xi.zone.NORTH_GUSTABERG] =
             duration    = 600,
             chainOnly   = false,
             progressVal = 1,
+            mapPos = "G-10",
 
             objective = { type = "kill", count = 9 },
 
@@ -121,6 +122,7 @@ xi.fate.zones[xi.zone.NORTH_GUSTABERG] =
             chainOnly   = false,
             chainOnWin  = "NG_QUADAV_02",
             progressVal = 1,
+            mapPos = "H-7",
 
             objective = { type = "kill", count = 8 },
 
@@ -208,6 +210,7 @@ xi.fate.zones[xi.zone.NORTH_GUSTABERG] =
             duration    = 480,
             chainOnly   = true,
             progressVal = 1,
+            mapPos = "H-7",
 
             objective = { type = "kill", count = 5 },
 
@@ -295,6 +298,7 @@ xi.fate.zones[xi.zone.NORTH_GUSTABERG] =
             isBoss      = true,
             minCooldown = 5400,
             progressVal = 2,
+            mapPos = "J-7",
 
             objective = { type = "kill", count = 1 },
 
@@ -418,12 +422,13 @@ xi.fate.zones[xi.zone.NORTH_GUSTABERG] =
             duration    = 600,
             chainOnly   = false,
             progressVal = 1,
+            mapPos = "E-9",
 
             objective = { type = "kill", count = 9 },
 
-            area = { 0, 0, 0, 65 },
+            area = { -447.052, 39.381, 136.467, 70 },
 
-            entryPos = { 0, 0, 0, 0 }, -- TODO: !pos survey 106
+            entryPos = { -447.052, 39.381, 136.467, 93 }, -- !pos -447.052 39.381 136.467 106
 
             mobs =
             {
@@ -435,11 +440,11 @@ xi.fate.zones[xi.zone.NORTH_GUSTABERG] =
                     count       = 5,
                     spawnPoints =
                     {
-                        { 0, 0, 0, 0 }, -- TODO: !pos survey 106
-                        { 0, 0, 0, 0 }, -- TODO: !pos survey 106
-                        { 0, 0, 0, 0 }, -- TODO: !pos survey 106
-                        { 0, 0, 0, 0 }, -- TODO: !pos survey 106
-                        { 0, 0, 0, 0 }, -- TODO: !pos survey 106
+                        { -473.209, 39.381, 161.283, 92 }, -- !pos -473.209 39.381 161.283 106
+                        { -406.058, 39.381, 123.274, 158 }, -- !pos -406.058 39.381 123.274 106
+                        { -437.882, 39.381, 93.169, 125 }, -- !pos -437.882 39.381 93.169 106
+                        { -418.451, 39.381, 149.198, 64 }, -- !pos -418.451 39.381 149.198 106
+                        { -436.439, 39.381, 161.534, 72 }, -- !pos -436.439 39.381 161.534 106
                     },
                 },
                 {
@@ -450,10 +455,10 @@ xi.fate.zones[xi.zone.NORTH_GUSTABERG] =
                     count       = 4,
                     spawnPoints =
                     {
-                        { 0, 0, 0, 0 }, -- TODO: !pos survey 106
-                        { 0, 0, 0, 0 }, -- TODO: !pos survey 106
-                        { 0, 0, 0, 0 }, -- TODO: !pos survey 106
-                        { 0, 0, 0, 0 }, -- TODO: !pos survey 106
+                        { -462.007, 39.381, 169.160, 138 }, -- !pos -462.007 39.381 169.160 106
+                        { -400.204, 39.381, 92.252, 224 }, -- !pos -400.204 39.381 92.252 106
+                        { -413.296, 39.381, 167.016, 92 }, -- !pos -413.296 39.381 167.016 106
+                        { -500.813, 39.381, 159.581, 166 }, -- !pos -500.813 39.381 159.581 106
                     },
                 },
             },
@@ -479,19 +484,16 @@ xi.fate.zones[xi.zone.NORTH_GUSTABERG] =
                 victory =
                 {
                     guaranteed = {},
-                    bronze = { { xi.item.LIZARD_TAIL,            150 } },
-                    silver = { { xi.item.LIZARD_TAIL,            200 },
-                               { xi.item.LIZARD_EGG,             100 } },
-                    gold   = { { xi.item.LIZARD_TAIL,            200 },
-                               { xi.item.LIZARD_EGG,             150 },
-                               { xi.item.CHUNK_OF_IRON_ORE,      100 } },
+                    bronze = { { xi.item.LIZARD_TAIL, 150 } },
+                    silver = { { xi.item.LIZARD_TAIL, 240 }, { xi.item.LIZARD_EGG, 100 } },
+                    gold   = { { xi.item.LIZARD_TAIL, 240 }, { xi.item.LIZARD_EGG, 150 }, { xi.item.CHUNK_OF_IRON_ORE, 100 } },
                 },
                 fail =
                 {
                     guaranteed = {},
                     bronze = {},
-                    silver = { { xi.item.LIZARD_TAIL,             50 } },
-                    gold   = { { xi.item.LIZARD_TAIL,            100 } },
+                    silver = { { xi.item.LIZARD_TAIL, 50 } },
+                    gold   = { { xi.item.LIZARD_TAIL, 100 } },
                 },
             },
         },
@@ -505,18 +507,19 @@ xi.fate.zones[xi.zone.NORTH_GUSTABERG] =
         -----------------------------------
         {
             id          = "NG_FUNGUAR_01",
-            name        = "Funguar Bloom",
+            name        = "Sapling Insurgents",
             level       = 12,
             duration    = 600,
             chainOnly   = false,
             chainOnWin  = "NG_FUNGUAR_02",
             progressVal = 1,
+            mapPos = "F-7",
 
             objective = { type = "kill", count = 9 },
 
-            area = { 0, 0, 0, 70 },
+            area = { -330.295, 39.517, 482.577, 70 },
 
-            entryPos = { 0, 0, 0, 0 }, -- TODO: !pos survey 106
+            entryPos = { -330.295, 39.517, 482.577, 98 }, -- !pos -330.295 39.517 482.577 106
 
             mobs =
             {
@@ -528,11 +531,11 @@ xi.fate.zones[xi.zone.NORTH_GUSTABERG] =
                     count       = 5,
                     spawnPoints =
                     {
-                        { 0, 0, 0, 0 }, -- TODO: !pos survey 106
-                        { 0, 0, 0, 0 }, -- TODO: !pos survey 106
-                        { 0, 0, 0, 0 }, -- TODO: !pos survey 106
-                        { 0, 0, 0, 0 }, -- TODO: !pos survey 106
-                        { 0, 0, 0, 0 }, -- TODO: !pos survey 106
+                        { -274.689, 40.268, 485.960, 112 }, -- !pos -274.689 40.268 485.960 106
+                        { -303.138, 40.343, 513.721, 148 }, -- !pos -303.138 40.343 513.721 106
+                        { -299.464, 39.762, 490.530, 61 }, -- !pos -299.464 39.762 490.530 106
+                        { -282.287, 39.531, 542.235, 216 }, -- !pos -282.287 39.531 542.235 106
+                        { -257.133, 38.322, 526.328, 88 }, -- !pos -257.133 38.322 526.328 106
                     },
                 },
                 {
@@ -541,10 +544,10 @@ xi.fate.zones[xi.zone.NORTH_GUSTABERG] =
                     count       = 4,
                     spawnPoints =
                     {
-                        { 0, 0, 0, 0 }, -- TODO: !pos survey 106
-                        { 0, 0, 0, 0 }, -- TODO: !pos survey 106
-                        { 0, 0, 0, 0 }, -- TODO: !pos survey 106
-                        { 0, 0, 0, 0 }, -- TODO: !pos survey 106
+                        { -287.843, 39.517, 516.503, 197 }, -- !pos -287.843 39.517 516.503 106
+                        { -285.564, 39.517, 458.977, 17 }, -- !pos -285.564 39.517 458.977 106
+                        { -359.686, 39.517, 464.844, 43 }, -- !pos -359.686 39.517 464.844 106
+                        { -319.152, 39.517, 541.245, 47 }, -- !pos -319.152 39.517 541.245 106
                     },
                 },
             },
@@ -570,19 +573,16 @@ xi.fate.zones[xi.zone.NORTH_GUSTABERG] =
                 victory =
                 {
                     guaranteed = {},
-                    bronze = { { xi.item.BONE_CHIP,              150 } },
-                    silver = { { xi.item.BONE_CHIP,              200 },
-                               { xi.item.QUADAV_HELM,            100 } },
-                    gold   = { { xi.item.BONE_CHIP,              200 },
-                               { xi.item.QUADAV_HELM,            150 },
-                               { xi.item.CHUNK_OF_IRON_ORE,      100 } },
+                    bronze = { { xi.item.BONE_CHIP, 150 } },
+                    silver = { { xi.item.BONE_CHIP, 240 }, { xi.item.QUADAV_HELM, 100 } },
+                    gold   = { { xi.item.BONE_CHIP, 240 }, { xi.item.QUADAV_HELM, 150 }, { xi.item.CHUNK_OF_IRON_ORE, 100 } },
                 },
                 fail =
                 {
                     guaranteed = {},
                     bronze = {},
-                    silver = { { xi.item.BONE_CHIP,               50 } },
-                    gold   = { { xi.item.BONE_CHIP,              100 } },
+                    silver = { { xi.item.BONE_CHIP, 50 } },
+                    gold   = { { xi.item.BONE_CHIP, 100 } },
                 },
             },
         },
@@ -601,12 +601,13 @@ xi.fate.zones[xi.zone.NORTH_GUSTABERG] =
             duration    = 480,
             chainOnly   = true,
             progressVal = 1,
+            mapPos = "D-8",
 
             objective = { type = "kill", count = 5 },
 
-            area = { 0, 0, 0, 55 },
+            area = { -604.671, 39.665, 428.987, 55 },
 
-            entryPos = { 0, 0, 0, 0 }, -- TODO: !pos survey 106
+            entryPos = { -604.671, 39.665, 428.987, 250 }, -- !pos -604.671 39.665 428.987 106
 
             mobs =
             {
@@ -616,9 +617,9 @@ xi.fate.zones[xi.zone.NORTH_GUSTABERG] =
                     count       = 3,
                     spawnPoints =
                     {
-                        { 0, 0, 0, 0 }, -- TODO: !pos survey 106
-                        { 0, 0, 0, 0 }, -- TODO: !pos survey 106
-                        { 0, 0, 0, 0 }, -- TODO: !pos survey 106
+                        { -574.633, 39.665, 393.964, 197 }, -- !pos -574.633 39.665 393.964 106
+                        { -607.719, 39.665, 455.479, 238 }, -- !pos -607.719 39.665 455.479 106
+                        { -577.662, 39.665, 440.051, 99 }, -- !pos -577.662 39.665 440.051 106
                     },
                 },
                 {
@@ -627,8 +628,8 @@ xi.fate.zones[xi.zone.NORTH_GUSTABERG] =
                     count       = 2,
                     spawnPoints =
                     {
-                        { 0, 0, 0, 0 }, -- TODO: !pos survey 106
-                        { 0, 0, 0, 0 }, -- TODO: !pos survey 106
+                        { -612.048, 39.665, 394.276, 139 }, -- !pos -612.048 39.665 394.276 106
+                        { -613.607, 39.665, 468.537, 72 }, -- !pos -613.607 39.665 468.537 106
                     },
                 },
             },
@@ -681,20 +682,22 @@ xi.fate.zones[xi.zone.NORTH_GUSTABERG] =
         -----------------------------------
         {
             id          = "NG_BOSS_02",
-            name        = "The Hollow King",
+            name        = "A Bridge over Troubled Waters",
             level       = 15,
             duration    = 900,
             chainOnly   = false,
             isBoss      = true,
+            bossStars   = 2,
             minCooldown = 5400,
             progressVal = 2,
+            mapPos = "F-8",
 
             objective = { type = "kill", count = 1 },
 
             bossWarnings =
             {
-                "A subsidence crack opens along the northern road of Gustaberg...",
-                "The crack widens and heaves - something ancient and enormous forces its way free...",
+                "The waters begin to rush and turn rapid...",
+                "A pillar of water rises to the west, something comes!",
             },
 
             onMobEngage = function(mob, target, zoneID, eventIdx)
@@ -714,9 +717,9 @@ xi.fate.zones[xi.zone.NORTH_GUSTABERG] =
                 end
             end,
 
-            area = { 0, 0, 0, 80 },
+            area = { -337.412, 48.176, 422.509, 80 },
 
-            entryPos = { 0, 0, 0, 0 }, -- TODO: !pos survey 106
+            entryPos = { -340.426, 47.590, 396.221, 75 }, -- !pos -340.426 47.590 396.221 106
 
             mobs =
             {
@@ -724,7 +727,8 @@ xi.fate.zones[xi.zone.NORTH_GUSTABERG] =
                     -- Historically cloned zone 174's base (cross-zone) - this event's
                     -- own flavour text calls it "A Stone Eater of extraordinary age",
                     -- and this zone already has a Stone_Eater template.
-                    templateName = "Stone_Eater",
+                    templateName = "Soulflayer",
+                    templateZoneId = 54,
                     name         = string.char(0xA6) .. "Hollow King",
                     count        = 1,
                     isBoss       = true,
@@ -732,7 +736,7 @@ xi.fate.zones[xi.zone.NORTH_GUSTABERG] =
                     size         = 3,
                     spawnPoints  =
                     {
-                        { 0, 0, 0, 0 }, -- TODO: !pos survey 106
+                        { -337.412, 48.176, 422.509, 62 }, -- !pos -337.412 48.176 422.509 106
                     },
                 },
                 {
@@ -744,9 +748,9 @@ xi.fate.zones[xi.zone.NORTH_GUSTABERG] =
                     noCount     = true,
                     spawnPoints =
                     {
-                        { 0, 0, 0, 0 }, -- TODO: !pos survey 106
-                        { 0, 0, 0, 0 }, -- TODO: !pos survey 106
-                        { 0, 0, 0, 0 }, -- TODO: !pos survey 106
+                        { -380.995, 48.176, 439.779, 48 }, -- !pos -380.995 48.176 439.779 106
+                        { -323.645, 48.176, 418.763, 22 }, -- !pos -323.645 48.176 418.763 106
+                        { -372.833, 48.176, 483.489, 105 }, -- !pos -372.833 48.176 483.489 106
                     },
                 },
             },
@@ -772,23 +776,16 @@ xi.fate.zones[xi.zone.NORTH_GUSTABERG] =
                 victory =
                 {
                     guaranteed = { xi.item.LIZARD_TAIL },
-                    bronze = { { xi.item.LIZARD_TAIL,            240 },
-                               { xi.item.LIZARD_EGG,             150 } },
-                    silver = { { xi.item.LIZARD_TAIL,            240 },
-                               { xi.item.LIZARD_EGG,             200 },
-                               { xi.item.CHUNK_OF_IRON_ORE,      100 } },
-                    gold   = { { xi.item.LIZARD_TAIL,            240 },
-                               { xi.item.LIZARD_EGG,             200 },
-                               { xi.item.CHUNK_OF_IRON_ORE,      150 },
-                               { xi.item.ASHGRAIN_VEST,          100 } },
+                    bronze = { { xi.item.LIZARD_TAIL, 240 }, { xi.item.LIZARD_EGG, 150 } },
+                    silver = { { xi.item.LIZARD_TAIL, 240 }, { xi.item.LIZARD_EGG, 240 }, { xi.item.CHUNK_OF_IRON_ORE, 100 } },
+                    gold   = { { xi.item.LIZARD_TAIL, 240 }, { xi.item.LIZARD_EGG, 240 }, { xi.item.CHUNK_OF_IRON_ORE, 150 }, { xi.item.ASHGRAIN_VEST, 100 } },
                 },
                 fail =
                 {
                     guaranteed = {},
                     bronze = {},
-                    silver = { { xi.item.LIZARD_TAIL,             50 } },
-                    gold   = { { xi.item.LIZARD_TAIL,            100 },
-                               { xi.item.LIZARD_EGG,              50 } },
+                    silver = { { xi.item.LIZARD_TAIL, 50 } },
+                    gold   = { { xi.item.LIZARD_TAIL, 100 }, { xi.item.LIZARD_EGG, 50 } },
                 },
             },
         },
@@ -808,8 +805,10 @@ xi.fate.zones[xi.zone.NORTH_GUSTABERG] =
             duration    = 1200,
             chainOnly   = false,
             isBoss      = true,
+            bossStars   = 3,
             minCooldown = 14400,
             progressVal = 3,
+            mapPos = "K-7",
 
             objective = { type = "kill", count = 1 },
 
@@ -836,9 +835,9 @@ xi.fate.zones[xi.zone.NORTH_GUSTABERG] =
                 end
             end,
 
-            area = { 0, 0, 0, 110 },
+            area = { 438.133, 0.053, 569.715, 110 },
 
-            entryPos = { 0, 0, 0, 0 }, -- TODO: !pos survey 106
+            entryPos = { 446.248, -0.995, 589.498, 224 }, -- !pos 446.248 -0.995 589.498 106
 
             mobs =
             {
@@ -846,7 +845,8 @@ xi.fate.zones[xi.zone.NORTH_GUSTABERG] =
                     -- Historically cloned zone 174's base (cross-zone) - this event's
                     -- own flavour text calls it "A legendary Stone Eater", and this
                     -- zone already has a Stone_Eater template.
-                    templateName = "Stone_Eater",
+                    templateName = "Manticore",
+                    templateZoneId = 77,
                     name         = string.char(0xA6) .. "Primal Crusher",
                     count        = 1,
                     isBoss       = true,
@@ -854,7 +854,7 @@ xi.fate.zones[xi.zone.NORTH_GUSTABERG] =
                     size         = 3,
                     spawnPoints  =
                     {
-                        { 0, 0, 0, 0 }, -- TODO: !pos survey 106
+                        { 438.133, 0.053, 569.715, 210 }, -- !pos 438.133 0.053 569.715 106
                     },
                 },
                 {
@@ -864,11 +864,11 @@ xi.fate.zones[xi.zone.NORTH_GUSTABERG] =
                     noCount     = true,
                     spawnPoints =
                     {
-                        { 0, 0, 0, 0 }, -- TODO: !pos survey 106
-                        { 0, 0, 0, 0 }, -- TODO: !pos survey 106
-                        { 0, 0, 0, 0 }, -- TODO: !pos survey 106
-                        { 0, 0, 0, 0 }, -- TODO: !pos survey 106
-                        { 0, 0, 0, 0 }, -- TODO: !pos survey 106
+                        { 512.898, 0.053, 535.731, 25 }, -- !pos 512.898 0.053 535.731 106
+                        { 429.158, 0.053, 587.270, 35 }, -- !pos 429.158 0.053 587.270 106
+                        { 436.849, 0.053, 548.386, 216 }, -- !pos 436.849 0.053 548.386 106
+                        { 486.813, 0.053, 510.927, 93 }, -- !pos 486.813 0.053 510.927 106
+                        { 379.510, 0.053, 520.987, 78 }, -- !pos 379.510 0.053 520.987 106
                     },
                 },
             },
@@ -894,24 +894,16 @@ xi.fate.zones[xi.zone.NORTH_GUSTABERG] =
                 victory =
                 {
                     guaranteed = { xi.item.CHUNK_OF_MYTHRIL_ORE },
-                    bronze = { { xi.item.CHUNK_OF_MYTHRIL_ORE,   240 },
-                               { xi.item.LIZARD_TAIL,            200 } },
-                    silver = { { xi.item.CHUNK_OF_MYTHRIL_ORE,   240 },
-                               { xi.item.LIZARD_TAIL,            200 },
-                               { xi.item.LIZARD_EGG,             150 } },
-                    gold   = { { xi.item.CHUNK_OF_MYTHRIL_ORE,   240 },
-                               { xi.item.LIZARD_TAIL,            200 },
-                               { xi.item.LIZARD_EGG,             200 },
-                               { xi.item.ASHGRAIN_VEST,          150 },
-                               { xi.item.WAILING_RAM_HORN,       100 } },
+                    bronze = { { xi.item.CHUNK_OF_MYTHRIL_ORE, 240 }, { xi.item.LIZARD_TAIL, 240 } },
+                    silver = { { xi.item.CHUNK_OF_MYTHRIL_ORE, 240 }, { xi.item.LIZARD_TAIL, 240 }, { xi.item.LIZARD_EGG, 150 } },
+                    gold   = { { xi.item.CHUNK_OF_MYTHRIL_ORE, 240 }, { xi.item.LIZARD_TAIL, 240 }, { xi.item.LIZARD_EGG, 240 }, { xi.item.ASHGRAIN_VEST, 150 }, { xi.item.WAILING_RAM_HORN, 100 } },
                 },
                 fail =
                 {
                     guaranteed = {},
                     bronze = {},
-                    silver = { { xi.item.LIZARD_TAIL,             50 } },
-                    gold   = { { xi.item.CHUNK_OF_MYTHRIL_ORE,   100 },
-                               { xi.item.LIZARD_TAIL,             50 } },
+                    silver = { { xi.item.LIZARD_TAIL, 50 } },
+                    gold   = { { xi.item.CHUNK_OF_MYTHRIL_ORE, 100 }, { xi.item.LIZARD_TAIL, 50 } },
                 },
             },
         },

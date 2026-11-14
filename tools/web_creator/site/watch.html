@@ -10,6 +10,13 @@
   <link rel="stylesheet" href="styles.css">
   <link rel="stylesheet" href="bots.css">
   <script>window.MIMIC_API_BASE = "";</script>
+  <style>
+    /* Embedded in the Spotlight (spotlight.html): just the live view. */
+    html.is-embed .site-header, html.is-embed .site-footer, html.is-embed #back-link { display: none !important; }
+    html.is-embed body { padding-top: 0 !important; }
+    html.is-embed .watch-shell { padding-top: 12px; }
+  </style>
+  <script>if (new URLSearchParams(location.search).get("embed")) document.documentElement.classList.add("is-embed");</script>
 </head>
 <body data-screen-label="Watch live">
 
@@ -22,7 +29,10 @@
           <h1 class="watch-name" id="watch-name">Watching…</h1>
           <p class="watch-where"><span id="watch-zone">–</span> · <span id="watch-state">connecting</span></p>
         </div>
-        <span class="watch-live" id="watch-live"><span class="live-dot"></span><span id="watch-live-text">Connecting</span></span>
+        <div class="watch-head-actions" style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+          <span id="watch-follow"></span>
+          <span class="watch-live" id="watch-live"><span class="live-dot"></span><span id="watch-live-text">Connecting</span></span>
+        </div>
       </div>
 
       <div class="watch-layout">
@@ -31,6 +41,10 @@
             <canvas id="radar" aria-label="Live map around the adventurer"></canvas>
             <div class="watch-tip" id="watch-tip" hidden></div>
             <div class="watch-notice" id="watch-notice" hidden></div>
+            <aside class="mob-card" id="mob-card" hidden aria-live="polite">
+              <button type="button" class="mob-card-close" id="mob-card-close" aria-label="Close">×</button>
+              <div id="mob-card-body"></div>
+            </aside>
           </div>
           <div class="watch-controls">
             <button type="button" class="filter-chip" id="zoom-in" aria-label="Zoom in">＋</button>
@@ -40,19 +54,52 @@
             <button type="button" class="filter-chip is-active" id="toggle-spawns">Spawn points</button>
             <button type="button" class="filter-chip is-active" id="toggle-labels">Names</button>
             <button type="button" class="filter-chip is-active" id="toggle-map" hidden>Map</button>
+            <button type="button" class="filter-chip" id="toggle-camp" hidden title="Where its party is camping for EXP">⚑ Camp</button>
           </div>
-          <ul class="watch-legend">
-            <li><span class="lg lg-bot"></span>Adventurer</li>
-            <li><span class="lg lg-mine"></span>Its fight / party's</li>
-            <li><span class="lg lg-aggro"></span>Aggressive</li>
-            <li><span class="lg lg-mob"></span>Monster</li>
-            <li><span class="lg lg-other"></span>Someone else's</li>
-            <li><span class="lg lg-nm"></span>Notorious</li>
-            <li><span class="lg lg-ally"></span>Other adventurers</li>
-            <li><span class="lg lg-line"></span>Way out</li>
-          </ul>
+          <p class="watch-camp-note" id="camp-note" hidden></p>
+          <details class="watch-key">
+            <summary>Map key</summary>
+            <ul class="watch-legend">
+              <li><span class="lg lg-bot"></span>Adventurer</li>
+              <li><span class="lg lg-mine"></span>Its fight / party's</li>
+              <li><span class="lg lg-aggro"></span>Aggressive</li>
+              <li><span class="lg lg-mob"></span>Monster</li>
+              <li><span class="lg lg-other"></span>Someone else's</li>
+              <li><span class="lg lg-nm"></span>Notorious</li>
+              <li><span class="lg lg-ally"></span>Other adventurers</li>
+              <li><span class="lg lg-line"></span>Way out</li>
+            </ul>
+          </details>
 
-          <div class="gear-row">
+          <div class="watch-tabs" id="watch-tabs" role="tablist" aria-label="Sections">
+            <button type="button" class="filter-chip" role="tab" data-tab="log">Log</button>
+            <button type="button" class="filter-chip" role="tab" data-tab="gear">Gear</button>
+            <button type="button" class="filter-chip" role="tab" data-tab="ah">Auction House</button>
+            <button type="button" class="filter-chip" role="tab" data-tab="campaign" hidden>Campaign</button>
+            <button type="button" class="filter-chip" role="tab" data-tab="pet" hidden>Pet</button>
+            <button type="button" class="filter-chip" role="tab" data-tab="automaton" hidden>Automaton</button>
+          </div>
+
+          <section class="watch-card chat-card watch-pane" data-pane="log" role="tabpanel">
+            <div class="chat-head">
+              <h2 class="section-label">Log</h2>
+              <div class="chat-filters" id="chat-filters">
+                <button type="button" class="filter-chip is-active" data-kind="battle">Battle</button>
+                <button type="button" class="filter-chip is-active" data-kind="thought">Thoughts</button>
+                <button type="button" class="filter-chip is-active" data-kind="combat">Combat</button>
+                <button type="button" class="filter-chip is-active" data-kind="item">Items</button>
+                <button type="button" class="filter-chip is-active" data-kind="travel">Travel</button>
+                <button type="button" class="filter-chip is-active" data-kind="party">Party</button>
+                <button type="button" class="filter-chip is-active" data-kind="other">Other</button>
+              </div>
+            </div>
+            <div class="chat-log" id="chat-log" role="log" aria-live="polite" aria-label="Live log">
+              <p class="chat-empty">Listening…</p>
+            </div>
+            <button type="button" class="chat-jump" id="chat-jump" hidden>New lines ↓</button>
+          </section>
+
+          <div class="gear-row watch-pane" data-pane="gear" role="tabpanel">
             <section class="watch-card gear-card">
               <h2 class="section-label">Equipment</h2>
               <div class="equip-4x4" id="equip-4x4"></div>
@@ -66,7 +113,7 @@
             </section>
           </div>
 
-          <section class="watch-card ah-card">
+          <section class="watch-card ah-card watch-pane" data-pane="ah" role="tabpanel">
             <div class="ah-head">
               <h2 class="section-label">Auction House</h2>
               <span class="ah-summary" id="ah-summary"></span>
@@ -82,6 +129,22 @@
               </div>
             </div>
           </section>
+
+          <!-- Campaign for everyone; controls and history for its sponsor and admins (sponsor-panel.js). -->
+          <div id="campaign-panel" class="watch-campaign watch-pane" data-pane="campaign" role="tabpanel"></div>
+
+          <section class="watch-card pet-card watch-pane" data-pane="pet" role="tabpanel" hidden>
+            <h2 class="section-label">Pet</h2>
+            <div id="pet-panel"><p class="feed-empty">No pet out right now.</p></div>
+          </section>
+
+          <section class="watch-card pet-card watch-pane" data-pane="automaton" role="tabpanel" hidden>
+            <div class="ah-head">
+              <h2 class="section-label">Automaton</h2>
+              <span class="ah-summary" id="auto-summary"></span>
+            </div>
+            <div id="auto-panel"><p class="feed-empty">Loading…</p></div>
+          </section>
         </div>
 
         <aside class="watch-side">
@@ -93,12 +156,25 @@
             <div class="vital"><span class="vital-label">HP</span><span class="vital-track"><span class="vital-fill vital-hp" id="hp-fill"></span></span><span class="vital-num" id="hp-num">–</span></div>
             <div class="vital"><span class="vital-label">MP</span><span class="vital-track"><span class="vital-fill vital-mp" id="mp-fill"></span></span><span class="vital-num" id="mp-num">–</span></div>
             <div class="vital"><span class="vital-label">TP</span><span class="vital-track"><span class="vital-fill vital-tp" id="tp-fill"></span></span><span class="vital-num" id="tp-num">–</span></div>
+            <div class="vital vital-exp-row" id="exp-row" hidden><span class="vital-label">EXP</span><span class="vital-track"><span class="vital-fill vital-exp" id="exp-fill"></span></span><span class="vital-num" id="exp-num">–</span></div>
+            <div class="fx-row" id="watch-fx" aria-label="Status effects"></div>
+            <div class="watch-pet" id="watch-pet" hidden>
+              <div class="watch-pet-name" id="pet-name"></div>
+              <div class="vital"><span class="vital-label">HP</span><span class="vital-track"><span class="vital-fill vital-hp" id="pet-hp-fill"></span></span><span class="vital-num" id="pet-hp-num">–</span></div>
+              <div class="vital"><span class="vital-label">TP</span><span class="vital-track"><span class="vital-fill vital-tp" id="pet-tp-fill"></span></span><span class="vital-num" id="pet-tp-num">–</span></div>
+            </div>
             <p class="watch-target" id="watch-target"></p>
           </section>
 
           <section class="watch-card" id="party-card" hidden>
             <h2 class="section-label" id="party-title">Party</h2>
             <div id="party-list"></div>
+          </section>
+
+          <section class="watch-card" id="jobs-card" hidden>
+            <h2 class="section-label">Jobs</h2>
+            <p class="watch-jobs-goal" id="jobs-goal"></p>
+            <ul class="watch-list watch-jobs" id="jobs-list"></ul>
           </section>
 
           <section class="watch-card">
@@ -111,32 +187,31 @@
             <ul class="watch-list" id="char-list"><li class="feed-empty">–</li></ul>
           </section>
 
-          <section class="watch-card">
-            <h2 class="section-label">As it happens</h2>
-            <ol class="feed-list" id="watch-feed"><li class="feed-empty">Listening…</li></ol>
-          </section>
         </aside>
       </div>
 
       <p class="watch-credit" id="watch-credit" hidden></p>
       <div class="gear-tip" id="gear-tip" hidden></div>
+      <div class="tag-menu" id="tag-menu" role="dialog" aria-label="Item options" hidden></div>
     </div>
   </div>
 
   <script src="shell.js"></script>
   <script src="tweaks.js"></script>
   <script src="bots-common.js"></script>
+  <script src="sponsor-panel.js"></script>
   <script>
     (function () {
       const B       = window.MimicBots;
       const charid  = Number(new URLSearchParams(location.search).get("id"));
+      if (charid) document.getElementById("watch-follow").innerHTML = B.followButton(charid);
+      let bonds = {};  // charid -> 'friend' / 'rival' (bots.py _bonds): tags in Adventurers nearby
       const POLL_MS = 2000;
       const FEED_MS = 4000;
       const TRAIL_MAX = 200;
       // FFXI positions: x runs east-west, z north-south. Drawn with +z up;
       // flip this if HD maps show the zone mirrored.
       const Z_UP = true;
-      const MAX_UPSCALE = 2.5; // with a map: never magnify its pixels more than this (blurry beyond)
 
       const canvas = document.getElementById("radar");
       const ctx    = canvas.getContext("2d");
@@ -149,6 +224,7 @@
       let mode       = "follow";
       let radius     = 60;     // yalms from the centre to the edge, in follow mode
       let showSpawns = true;
+      let showCamp   = false;
       let showLabels = true;
       let feedLast   = 0;
       let zoneMaps   = null;   // /api/maps/<zone>: calibrated map images (e.g. Remapster)
@@ -248,11 +324,9 @@
           return { cx: (minX + maxX) / 2, cz: (minZ + maxZ) / 2, scale: Math.min(w / spanX, h / spanZ) * 0.9 };
         }
         const c = botPos || { x: 0, z: 0 };
-        let scale = Math.min(w, h) / 2 / radius;
-        if (map) {
-          // Screen pixels per map pixel at most MAX_UPSCALE (ax = map pixels per yalm).
-          scale = Math.min(scale, MAX_UPSCALE * Math.abs(map.entry.ax));
-        }
+        // The zoom buttons set this directly (a magnified map is softer, but
+        // capping it at the map's resolution froze the zoom on low-res maps).
+        const scale = Math.min(w, h) / 2 / radius;
         return { cx: c.x, cz: c.z, scale };
       }
 
@@ -386,6 +460,23 @@
           hoverables.push({ sx: s.sx, sy: s.sy, r: 9, text: `Way to ${line.zone}` });
         }
 
+        // Its party's camp (the Camp button): a pin, when it's in this zone and picked.
+        const camp = snap.camp;
+        if (showCamp && camp && camp.x != null && camp.zone_id === snap.zone_id) {
+          const s = S(camp.x, camp.z);
+          ctx.fillStyle = C.party;
+          ctx.strokeStyle = "rgba(12, 16, 32, 0.85)"; ctx.lineWidth = 1.5;
+          ctx.beginPath();
+          ctx.moveTo(s.sx, s.sy);
+          ctx.bezierCurveTo(s.sx - 9, s.sy - 12, s.sx - 7, s.sy - 22, s.sx, s.sy - 22);
+          ctx.bezierCurveTo(s.sx + 7, s.sy - 22, s.sx + 9, s.sy - 12, s.sx, s.sy);
+          ctx.closePath(); ctx.fill(); ctx.stroke();
+          ctx.fillStyle = "rgba(12, 16, 32, 0.85)";
+          ctx.beginPath(); ctx.arc(s.sx, s.sy - 15, 3, 0, Math.PI * 2); ctx.fill();
+          label("Party camp", s.sx + 10, s.sy - 14, C.party, true, 0);
+          hoverables.push({ sx: s.sx, sy: s.sy - 12, r: 12, text: "Party camp - where its party is training for EXP" });
+        }
+
         // Its trail.
         if (trail.length > 1) {
           for (let i = 1; i < trail.length; i++) {
@@ -422,7 +513,7 @@
             ctx.beginPath(); ctx.arc(s.sx, s.sy, r + 6, 0, Math.PI * 2); ctx.stroke();
           }
           if (showLabels) label(mob.name, s.sx + r + 4, s.sy + 4, C.text, false, snap.target && snap.target.id === mob.id ? 1 : mob.nm ? 2 : 7);
-          hoverables.push({ sx: s.sx, sy: s.sy, r: r + 4, text: `${mob.name} · Lv ${mob.level} · ${mob.hpp}% HP${mob.nm ? " · Notorious" : ""}${claimText(mob.claim)}${mob.aggro ? " · aggressive" : ""}` });
+          hoverables.push({ sx: s.sx, sy: s.sy, r: r + 4, mobId: mob.id, text: `${mob.name} · Lv ${mob.level} · ${mob.hpp}% HP${mob.nm ? " · Notorious" : ""}${claimText(mob.claim)}${mob.aggro ? " · aggressive" : ""} — click for details` });
         }
 
         // Other adventurers.
@@ -519,21 +610,77 @@
         document.getElementById(numId).textContent = text;
       }
 
+      // Jobs card: every job it has levelled (main and support first, then by
+      // level), its career and second career marked, and what it's working towards.
+      function renderJobs(j) {
+        const card = document.getElementById("jobs-card");
+        card.hidden = !j || !j.levels || !j.levels.length;
+        if (card.hidden) return;
+
+        const rank = (x) => (x.abbr === j.main ? 0 : x.abbr === j.sub ? 1 : 2);
+        // Untouched level 1 jobs left out, unless it plays or plans them.
+        const marked = (x) => [j.main, j.sub, j.career, j.second].includes(x.abbr);
+        const jobs = j.levels.filter(x => x.level > 1 || marked(x)).sort((a, b) => rank(a) - rank(b) || b.level - a.level || a.abbr.localeCompare(b.abbr));
+        document.getElementById("jobs-list").innerHTML = jobs.map(x => {
+          const tags = [x.abbr === j.main ? "main" : x.abbr === j.sub ? "support" : "",
+                        x.abbr === j.career ? "career" : x.abbr === j.second ? "second career" : ""].filter(Boolean);
+          return `
+          <li class="watch-row watch-job-row${x.abbr === j.main ? " is-main" : ""}" title="${B.esc(x.job)}">
+            <span class="job-chip" data-job="${B.esc(x.abbr)}">${B.esc(x.abbr)}</span>
+            <span class="watch-row-name">${tags.map(B.esc).join(" · ")}</span>
+            <span class="watch-row-meta">Lv ${x.level}</span>
+          </li>`;
+        }).join("");
+
+        // One short line per career: "Career DRK · 33 / 75".
+        const goalLine = (label, abbr) => {
+          if (!abbr) return "";
+          const x = j.levels.find(l => l.abbr === abbr);
+          const where = !x || x.level <= 1 ? "not unlocked yet" : x.level >= 75 ? "mastered" : `${x.level} / 75`;
+          return `<span class="watch-jobs-goal-line"><span class="watch-jobs-goal-label">${label}</span> ${B.esc(abbr)} · ${where}</span>`;
+        };
+        document.getElementById("jobs-goal").innerHTML = goalLine("Career", j.career) + goalLine("2nd career", j.second);
+      }
+
       function renderSide(data) {
         const s = data.snapshot;
         document.getElementById("watch-name").textContent = data.name;
         document.title = `${data.name} live — MimicXI`;
+        renderJobs(data.jobs);
         if (!s) return;
 
         document.getElementById("watch-zone").textContent = s.zone || "–";
         document.getElementById("watch-state").textContent = data.live ? (STATES[s.state] || s.state) : "not in the world right now";
         document.getElementById("watch-job").textContent = JOB_ABBR[s.job] || "?";
+        document.getElementById("watch-job").dataset.job = JOB_ABBR[s.job] || "";
         document.getElementById("watch-level").textContent = `Lv ${s.level}${JOB_ABBR[s.sub] && s.sub_level ? ` / ${JOB_ABBR[s.sub]} ${s.sub_level}` : ""}`;
         bar("hp-fill", "hp-num", s.hp, s.max_hp, `${s.hp.toLocaleString()} / ${s.max_hp.toLocaleString()}`);
         bar("mp-fill", "mp-num", s.mp, s.max_mp, s.max_mp ? `${s.mp.toLocaleString()} / ${s.max_mp.toLocaleString()}` : "–");
         bar("tp-fill", "tp-num", s.tp, 3000, `${s.tp}`);
+
+        // EXP toward the next level - of the true level, so it still fills while synced down.
+        const xp = data.exp;
+        document.getElementById("exp-row").hidden = !xp;
+        if (xp) {
+          const maxed = !xp.tnl;
+          bar("exp-fill", "exp-num", maxed ? 1 : xp.exp, maxed ? 1 : xp.tnl,
+              maxed ? "max" : `${xp.exp.toLocaleString()} / ${xp.tnl.toLocaleString()}`);
+          document.getElementById("exp-row").title = maxed
+            ? `Level ${xp.level}: at the level cap`
+            : `Level ${xp.level}: ${(xp.tnl - xp.exp).toLocaleString()} EXP to level ${xp.level + 1}`;
+        }
+        document.getElementById("watch-fx").innerHTML = fxBadges(s.fx, false);
+        // Its pet (wyvern, avatar, jug pet, automaton), when it has one out.
+        const pet = s.pet;
+        document.getElementById("watch-pet").hidden = !pet;
+        if (pet) {
+          document.getElementById("pet-name").textContent = pet.name;
+          bar("pet-hp-fill", "pet-hp-num", pet.hp, pet.max_hp, `${pet.hp.toLocaleString()} / ${pet.max_hp.toLocaleString()}`);
+          bar("pet-tp-fill", "pet-tp-num", pet.tp, 3000, `${pet.tp}`);
+        }
         document.getElementById("watch-target").innerHTML = s.target
-          ? `Fighting <strong>${B.esc(s.target.name)}</strong> · ${s.target.hpp}% HP` : "";
+          ? `Fighting <strong>${B.esc(s.target.name)}</strong> · ${s.target.hpp}% HP` +
+            (s.target.fx && s.target.fx.length ? `<span class="fx-row fx-target">${fxBadges(s.target.fx, true)}</span>` : "") : "";
 
         const dist = (o) => Math.round(Math.hypot(o.x - s.x, o.z - s.z));
         const mobs = (s.mobs || []).slice(0, 12);
@@ -550,7 +697,7 @@
         document.getElementById("char-list").innerHTML = chars.length ? chars.map(c => `
           <li class="watch-row">
             <span class="watch-dot ${c.party ? "is-party" : c.bot ? "is-ally" : "is-player"}"></span>
-            <span class="watch-row-name">${c.bot ? `<a href="watch.html?id=${c.id}">${B.esc(c.name)}</a>` : B.esc(c.name)}</span>
+            <span class="watch-row-name">${c.bot ? `<a href="watch.html?id=${c.id}">${B.esc(c.name)}</a>` : B.esc(c.name)}${bonds[c.id] ? `<span class="watch-bond is-${bonds[c.id]}">${bonds[c.id]}</span>` : ""}</span>
             <span class="watch-row-meta">${jobText(c)}${c.party ? " · party" : ""}</span>
             <span class="watch-row-meta">${dist(c)}y</span>
           </li>`).join("") : `<li class="feed-empty">No one else around.</li>`;
@@ -572,6 +719,7 @@
       async function poll() {
         try {
           const data = await B.getJson(`/api/bots/${charid}/live`);
+          bonds = data.bonds || {};
           const s    = data.snapshot;
           const now  = performance.now();
 
@@ -605,6 +753,12 @@
           }
 
           renderSide(data);
+          renderPetTabs(data.snapshot);
+          renderCampNote();
+          chatThoughts(data.thoughts);
+          partyVitals = (s && s.party) || [];
+          renderPartyVitals();
+          chatBattle(data.battle);
           if (data.live) {
             setLive("live", "Live");
             notice("");
@@ -638,20 +792,90 @@
         }).catch(() => {});
       }
 
+      // ── Live log: its activity log merged with its thoughts ──────────────
+      // Events come from the bot's log (every category); thoughts are the
+      // decisions in its live snapshot's AI trace (data.thoughts, from poll).
+      const CHAT_MAX   = 250;
+      const CHAT_KINDS = { combat: "combat", death: "combat", item: "item", gear: "item", travel: "travel",
+                           party: "party", thought: "thought", "battle-self": "battle", "battle-ally": "battle", "battle-foe": "battle" };
+      const chatLines  = new Map(); // key -> { ts, seq, kind, cls, text }
+      const chatHidden = new Set();
+      let chatSeq = 0, chatShown = "";
+      const chatEl   = document.getElementById("chat-log");
+      const chatJump = document.getElementById("chat-jump");
+
+      function chatAdd(key, ts, category, text) {
+        if (chatLines.has(key)) return false;
+        chatLines.set(key, { ts, seq: chatSeq++, kind: CHAT_KINDS[category] || "other", cls: category, text });
+        return true;
+      }
+
+      function chatClock(ts) {
+        return new Date(ts * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false });
+      }
+
+      function chatRender() {
+        let lines = [...chatLines.values()].sort((a, b) => a.ts - b.ts || a.seq - b.seq);
+        if (lines.length > CHAT_MAX) {
+          for (const old of lines.slice(0, lines.length - CHAT_MAX)) {
+            for (const [k, v] of chatLines) if (v === old) { chatLines.delete(k); break; }
+          }
+          lines = lines.slice(-CHAT_MAX);
+        }
+        const visible = lines.filter(l => !chatHidden.has(l.kind));
+        const html = visible.length ? visible.map(l => `
+          <div class="chat-line chat-${B.esc(l.cls)}"><time>${chatClock(l.ts)}</time><span>${l.kind === "thought" ? "» " : ""}${B.esc(l.text)}</span></div>`).join("")
+          : `<p class="chat-empty">${lines.length ? "Nothing in the selected kinds yet." : "Listening…"}</p>`;
+        if (html === chatShown) return;
+
+        const atBottom = chatEl.scrollHeight - chatEl.scrollTop - chatEl.clientHeight < 24;
+        const grew = chatShown !== "";
+        chatShown = html;
+        chatEl.innerHTML = html;
+        if (atBottom || !grew) {
+          chatEl.scrollTop = chatEl.scrollHeight;
+          chatJump.hidden = true;
+        } else {
+          chatJump.hidden = false;
+        }
+      }
+
+      chatEl.addEventListener("scroll", () => {
+        if (chatEl.scrollHeight - chatEl.scrollTop - chatEl.clientHeight < 24) chatJump.hidden = true;
+      });
+      chatJump.addEventListener("click", () => { chatEl.scrollTop = chatEl.scrollHeight; chatJump.hidden = true; });
+      document.getElementById("chat-filters").addEventListener("click", e => {
+        const chip = e.target.closest("[data-kind]");
+        if (!chip) return;
+        const kind = chip.dataset.kind;
+        chatHidden.has(kind) ? chatHidden.delete(kind) : chatHidden.add(kind);
+        chip.classList.toggle("is-active", !chatHidden.has(kind));
+        chatShown = "";
+        chatRender();
+      });
+
+      // The in-game battle log: what it and its party did and had done to them
+      // (data.battle - one entry per printed line, keyed by capture order).
+      function chatBattle(lines) {
+        let added = false;
+        for (const l of lines || []) added = chatAdd(`b${l.s}`, l.ts, l.cls, l.text) || added;
+        if (added) chatRender();
+      }
+
+      function chatThoughts(thoughts) {
+        let added = false;
+        for (const t of thoughts || []) added = chatAdd(`t${t.ts}|${t.text}`, t.ts, "thought", t.text) || added;
+        if (added) chatRender();
+      }
+
       async function pollFeed() {
         try {
-          const d = await B.getJson(`/api/bots/${charid}/events?limit=15${feedLast ? `&since=${feedLast}` : ""}`);
+          const d = await B.getJson(`/api/bots/${charid}/events?limit=${feedLast ? 50 : 60}${feedLast ? `&since=${feedLast}` : ""}`);
           const events = d.events || [];
-          if (!events.length) return;
+          if (!events.length) { if (!feedLast) chatRender(); return; }
           feedLast = Math.max(feedLast, ...events.map(e => e.id));
-          const list = document.getElementById("watch-feed");
-          if (list.querySelector(".feed-empty")) list.innerHTML = "";
-          list.insertAdjacentHTML("afterbegin", events.map(e => `
-            <li class="feed-item">
-              <p class="feed-msg">${B.esc(e.message)}</p>
-              <time class="feed-time" data-ts="${e.ts}">${B.ago(e.ts)}</time>
-            </li>`).join(""));
-          while (list.children.length > 25) list.lastElementChild.remove();
+          for (const e of events) chatAdd(`e${e.id}`, e.ts, e.category, e.message);
+          chatRender();
         } catch (e) { /* the next poll tries again */ }
       }
 
@@ -673,18 +897,32 @@
         return /^[+-]/.test(value) ? `${k}${value}` : `${k}:${value}`;
       }
 
-      // The hover card for a piece of gear: name, level and jobs, stats, augments.
-      function gearCard(sl) {
+      // A piece of gear's stats, augments and jobs (the hover card and the tag menu).
+      function gearDetails(sl) {
         const stats = Object.entries(sl.stats || {}).map(([k, v]) => statText(k, v));
         const augs  = (sl.augments || []).flatMap(a => Object.entries(a).map(([k, v]) => statText(k, v)));
         const jobs  = (sl.jobs || []).length >= 22 ? "All jobs" : (sl.jobs || []).join(" ");
-        const meta  = [sl.slot_name, sl.req_level ? `Lv ${sl.req_level}` : "", sl.ilevel ? `iLv ${sl.ilevel}` : ""].filter(Boolean).join(" · ");
         return `
-          <div class="tip-name" style="color:${RARITY_HUE[sl.rarity] || RARITY_HUE.common}">${B.esc(sl.name)}</div>
-          <div class="tip-meta">${B.esc(meta)}</div>
           ${stats.length ? `<div class="tip-stats">${stats.map(s => `<span>${B.esc(s)}</span>`).join("")}</div>` : ""}
           ${augs.length ? `<div class="tip-augs"><span class="tip-label">Augments</span>${augs.map(s => `<span>${B.esc(s)}</span>`).join("")}</div>` : ""}
           ${jobs ? `<div class="tip-jobs">${B.esc(jobs)}</div>` : ""}`;
+      }
+
+      function gearMeta(sl) {
+        return [sl.slot_name, sl.req_level ? `Lv ${sl.req_level}` : "", sl.ilevel ? `iLv ${sl.ilevel}` : ""].filter(Boolean).join(" · ");
+      }
+
+      // The hover card for a piece of gear: name, level and jobs, stats, augments.
+      function gearCard(sl) {
+        return `
+          <div class="tip-name" style="color:${RARITY_HUE[sl.rarity] || RARITY_HUE.common}">${B.esc(sl.name)}</div>
+          <div class="tip-meta">${B.esc(gearMeta(sl))}</div>
+          ${gearDetails(sl)}`;
+      }
+
+      // The card (stats, augments) for a grid cell, if it's gear.
+      function cardFor(cell) {
+        return (cell.dataset.slot && gearSlots[cell.dataset.slot]) || (cell.dataset.card && itemCards[cell.dataset.card]) || null;
       }
 
       function icon(itemId, alt) {
@@ -702,7 +940,7 @@
               if (sl.item_id) gearSlots[sl.slot_id] = sl;
               return sl.item_id ? `
               <div class="eq-cell is-filled ${(sl.augments || []).length ? "is-augmented" : ""}" style="--hue:${RARITY_HUE[sl.rarity] || RARITY_HUE.common}"
-                   data-slot="${sl.slot_id}" data-tip="${B.esc(sl.name)}">
+                   data-slot="${sl.slot_id}" data-item="${sl.item_id}" data-tip="${B.esc(sl.name)}">
                 ${icon(sl.item_id, sl.name)}
               </div>` : `
               <div class="eq-cell" data-tip="${B.esc(sl.slot_name)}: empty"><span class="eq-slot">${B.esc(SLOT_SHORT[sl.slot_name] || sl.slot_name)}</span></div>`;
@@ -714,9 +952,11 @@
           itemCards = (await B.getJson(`/api/character/${charid}/item-cards`)).cards || {};
         } catch (e) { /* keep the cards we have */ }
 
+        await loadTags();
+
         try {
           const inv = await B.getJson(`/api/bots/${charid}/inventory`);
-          const text = JSON.stringify(inv);
+          const text = JSON.stringify(inv) + tagKey();
           if (text !== invJson) {
             invJson = text;
             invData = inv;
@@ -741,16 +981,341 @@
         const bag   = containers.find(c => c.id === invTab);
         const grid  = document.getElementById("inv-grid");
         if (!bag) { grid.innerHTML = `<p class="feed-empty">No items.</p>`; return; }
-        const cells = bag.items.map(it => `
-          <div class="inv-cell ${cardAugmented(bag.id, it.slot) ? "is-augmented" : ""}" data-card="${bag.id}:${it.slot}"
-               data-qty="${it.quantity}" data-equipped="${it.equipped ? 1 : 0}" data-tip="${B.esc(it.name)}${it.quantity > 1 ? ` ×${it.quantity}` : ""}${it.equipped ? " · equipped" : ""}">
+        document.body.classList.toggle("can-tag", !!tagGear);
+        const cells = bag.items.map(it => {
+          const tag = tagOf(it.item_id);
+          return `
+          <div class="inv-cell ${cardAugmented(bag.id, it.slot) ? "is-augmented" : ""} ${tag ? "is-" + tag : ""}" data-card="${bag.id}:${it.slot}" data-item="${it.item_id}"
+               data-qty="${it.quantity}" data-equipped="${it.equipped ? 1 : 0}" data-tip="${B.esc(it.name)}${it.quantity > 1 ? ` ×${it.quantity}` : ""}${it.equipped ? " · equipped" : ""}${tag ? ` · ${TAG_LABEL[tag]}` : ""}">
             ${icon(it.item_id, it.name)}
             ${it.equipped ? `<span class="inv-e">E</span>` : ""}
+            ${tag ? `<span class="inv-tag is-${tag}" aria-hidden="true">${tag === "junk" ? "✕" : "✓"}</span>` : ""}
             ${it.quantity > 1 ? `<span class="inv-qty">${it.quantity}</span>` : ""}
-          </div>`);
+          </div>`;
+        });
         const empty = Math.max(0, (bag.size || 0) - bag.items.length);
         for (let i = 0; i < empty; i++) cells.push(`<div class="inv-cell is-empty"></div>`);
         grid.innerHTML = cells.join("") || `<p class="feed-empty">Empty.</p>`;
+      }
+
+      // ── Sponsor: click an item to tag it or put it in a gear set ─────────
+      // Only for its sponsor and admins (sponsor_gear.py answers 403 otherwise).
+      const TAG_LABEL = { junk: "junk", keep: "do not remove" };
+      const tagMenu = document.getElementById("tag-menu");
+      let tagGear = null;
+      let menuCard = null; // stats and augments of the item the menu is for
+      let menuItem = 0, menuJob = null, menuSlot = null, menuSet = null, menuMsg = "", menuErr = false;
+
+      async function loadTags() {
+        try {
+          const r = await fetch(`/api/bots/${charid}/sponsor/gear`, { credentials: "include", headers: { Accept: "application/json" } });
+          tagGear = r.ok ? await r.json() : null;
+        } catch (e) { /* keep what we have */ }
+        if (!tagMenu.hidden) renderTagMenu();
+      }
+
+      function tagKey() {
+        return tagGear ? tagGear.items.filter(i => i.tag).map(i => `${i.item_id}${i.tag}`).join() : "";
+      }
+
+      function tagOf(itemId) {
+        const it = tagGear && tagGear.items.find(i => i.item_id === itemId);
+        return it ? it.tag : null;
+      }
+
+      // Every set this item is in: [{job, set, slot}].
+      function setsWith(itemId) {
+        const out = [];
+        for (const [job, sets] of Object.entries(tagGear.sets || {}))
+          for (const [set, slots] of Object.entries(sets))
+            for (const [slot, id] of Object.entries(slots))
+              if (id === itemId) out.push({ job, set, slot: Number(slot) });
+        return out;
+      }
+
+      function renderTagMenu() {
+        const it = tagGear && tagGear.items.find(i => i.item_id === menuItem);
+        if (!it) { tagMenu.hidden = true; return; }
+
+        const chip = (tag, label, title) =>
+          `<button type="button" class="filter-chip${it.tag === tag ? " is-active" : ""}" data-act="tag" data-tag="${tag}" title="${title}">${label}</button>`;
+
+        // Gear: which jobs can wear it, which slots it fits, which sets those slots belong to.
+        const jobs  = tagGear.jobs.filter(j => it.jobs & (1 << (j.bit - 1)));
+        const slots = tagGear.slots.filter(sl => it.slots & (1 << sl.id));
+        let setsHtml = "";
+        if (jobs.length && slots.length) {
+          if (!jobs.some(j => j.job === menuJob)) menuJob = (jobs.find(j => j.job === tagGear.main_job) || jobs[0]).job;
+          if (!slots.some(sl => sl.id === menuSlot)) menuSlot = slots[0].id;
+          const weapon = slots.find(sl => sl.id === menuSlot).weapon;
+          const sets = jobs.find(j => j.job === menuJob).sets.filter(st => (st.id === "weapons") === weapon);
+          if (!sets.some(st => st.id === menuSet)) menuSet = (sets.find(st => st.id === "engaged") || sets[0] || {}).id;
+          const setName = (job, id) => ((tagGear.jobs.find(j => j.job === job) || { sets: [] }).sets.find(st => st.id === id) || { name: id }).name;
+          const slotName = id => (tagGear.slots.find(sl => sl.id === id) || { name: id }).name;
+          const inSets = setsWith(it.item_id);
+          setsHtml = `
+            <div class="tag-menu-sets">
+              <span class="tip-label">Wear in a set</span>
+              ${inSets.map(x => `
+                <div class="tag-menu-in">
+                  <span>${B.esc(x.job)} ${B.esc(setName(x.job, x.set))} · ${B.esc(slotName(x.slot))}</span>
+                  <button type="button" class="tag-menu-x" data-act="unset" data-job="${x.job}" data-set="${x.set}" data-slot="${x.slot}" title="Take it out of this set" aria-label="Take it out of this set">✕</button>
+                </div>`).join("")}
+              <div class="tag-menu-row">
+                <select class="console-select" data-pick="job" aria-label="Job">${jobs.map(j =>
+                  `<option value="${j.job}"${j.job === menuJob ? " selected" : ""}>${j.job}${j.job === tagGear.main_job ? " (now)" : ""}</option>`).join("")}</select>
+                ${slots.length > 1 ? `<select class="console-select" data-pick="slot" aria-label="Slot">${slots.map(sl =>
+                  `<option value="${sl.id}"${sl.id === menuSlot ? " selected" : ""}>${B.esc(sl.name)}</option>`).join("")}</select>` : ""}
+                <select class="console-select" data-pick="set" aria-label="Set">${sets.map(st =>
+                  `<option value="${st.id}"${st.id === menuSet ? " selected" : ""}>${B.esc(st.name)}</option>`).join("")}</select>
+                <button type="button" class="filter-chip" data-act="set">Add</button>
+              </div>
+            </div>`;
+        }
+
+        tagMenu.innerHTML = `
+          <div class="tag-menu-head">
+            <span class="tip-name">${B.esc(it.name)}</span>
+            <button type="button" class="tag-menu-x" data-act="close" aria-label="Close">✕</button>
+          </div>
+          <div class="tip-meta">${menuCard && gearMeta(menuCard) ? `${B.esc(gearMeta(menuCard))} · ` : (it.level ? `Lv ${it.level} · ` : "")}${B.esc(it.bags.join(", "))}${it.quantity > 1 ? ` · ×${it.quantity}` : ""}</div>
+          ${menuCard ? `<div class="tag-menu-card">${gearDetails(menuCard)}</div>` : ""}
+          <div class="tag-menu-row">
+            ${chip("junk", "Junk", "Sell it: auction house if that pays more, else a vendor")}
+            ${chip("keep", "Do not remove", "Never sell, list or throw away")}
+          </div>
+          ${setsHtml}
+          ${menuMsg ? `<p class="tag-menu-msg${menuErr ? " is-error" : ""}">${B.esc(menuMsg)}</p>` : ""}`;
+        tagMenu.hidden = false;
+      }
+
+      function openTagMenu(cell) {
+        menuItem = Number(cell.dataset.item);
+        menuCard = cardFor(cell);
+        menuMsg = "";
+        gearTip.hidden = true;
+        renderTagMenu();
+        // Beside the cell, kept inside the window.
+        const r = cell.getBoundingClientRect(), vw = document.documentElement.clientWidth, vh = window.innerHeight;
+        const w = tagMenu.offsetWidth, h = tagMenu.offsetHeight;
+        let x = r.right + 8, y = r.top;
+        if (x + w > vw - 8) x = r.left - 8 - w;
+        if (x < 8) x = Math.min(vw - w - 8, r.left);
+        if (y + h > vh - 8) y = vh - 8 - h;
+        tagMenu.style.left = Math.max(8, x) + "px";
+        tagMenu.style.top  = Math.max(8, y) + "px";
+      }
+
+      async function saveTag(body) {
+        let r, data = {};
+        try {
+          r = await fetch(`/api/bots/${charid}/sponsor/gear`, {
+            method: "POST", credentials: "include",
+            headers: { "Content-Type": "application/json", Accept: "application/json" },
+            body: JSON.stringify(body),
+          });
+          data = await r.json();
+        } catch (e) { /* reported below */ }
+        menuErr = !(r && r.ok);
+        menuMsg = menuErr ? (data.error || "That didn't work.") : data.detail;
+        if (!menuErr) {
+          document.dispatchEvent(new CustomEvent("mimic:gear-changed", { detail: { source: "live" } }));
+          if (body.kind === "tag") {
+            const it = tagGear.items.find(i => i.item_id === body.item);
+            if (it) it.tag = body.tag === "none" ? null : body.tag;
+            invJson = "";            // redraw the badges
+            renderItems();
+          } else {
+            const sets = tagGear.sets[body.job] = tagGear.sets[body.job] || {};
+            const set = sets[body.set] = sets[body.set] || {};
+            if (body.item) set[String(body.slot)] = body.item; else delete set[String(body.slot)];
+          }
+        }
+        if (!tagMenu.hidden) renderTagMenu();
+      }
+
+      document.addEventListener("click", (ev) => {
+        if (tagMenu.contains(ev.target)) {
+          const b = ev.target.closest("[data-act]");
+          if (!b) return;
+          const act = b.dataset.act;
+          if (act === "close") { tagMenu.hidden = true; return; }
+          if (act === "tag") {
+            saveTag({ kind: "tag", item: menuItem, tag: tagOf(menuItem) === b.dataset.tag ? "none" : b.dataset.tag });
+          } else if (act === "set") {
+            saveTag({ kind: "set", job: menuJob, set: menuSet, slot: menuSlot, item: menuItem });
+          } else if (act === "unset") {
+            saveTag({ kind: "set", job: b.dataset.job, set: b.dataset.set, slot: Number(b.dataset.slot), item: 0 });
+          }
+          return;
+        }
+        const cell = ev.target.closest(".inv-cell[data-item], .eq-cell[data-item]");
+        if (cell && tagGear) { openTagMenu(cell); return; }
+        tagMenu.hidden = true;
+        if (cell) { showTip(cell, ev); return; }
+        if (!ev.target.closest("#gear-tip")) gearTip.hidden = true;
+      });
+
+      tagMenu.addEventListener("change", (ev) => {
+        const pick = ev.target.dataset.pick;
+        if (pick === "job")  menuJob  = ev.target.value;
+        if (pick === "slot") menuSlot = Number(ev.target.value);
+        if (pick === "set")  menuSet  = ev.target.value;
+        menuMsg = "";
+        renderTagMenu();
+      });
+
+      document.addEventListener("keydown", (ev) => {
+        if (ev.key === "Escape") tagMenu.hidden = true;
+      });
+
+      // The sponsor panel changed a tag or set: redraw the grid's badges.
+      document.addEventListener("mimic:gear-changed", (ev) => {
+        if (ev.detail && ev.detail.source === "live") return;
+        loadTags().then(() => { if (invData) { invJson = ""; renderItems(); } });
+      });
+
+      if (window.MimicSponsorPanel) {
+        window.MimicSponsorPanel.mount(document.getElementById("campaign-panel"), charid);
+      }
+
+      // ── Sections under the map: one at a time ───────────────────────────
+      const TAB_KEY = "mimic.watchTab";
+      const tabBar  = document.getElementById("watch-tabs");
+      const campaignPanel = document.getElementById("campaign-panel");
+      let tab = "log";
+      try { tab = localStorage.getItem(TAB_KEY) || "log"; } catch (e) { /* default */ }
+
+      function showTab(name) {
+        const button = tabBar.querySelector(`[data-tab="${name}"]`);
+        if (!button || button.hidden) name = "log";
+        tab = name;
+        tabBar.querySelectorAll("[data-tab]").forEach(b => {
+          const on = b.dataset.tab === name;
+          b.classList.toggle("is-active", on);
+          b.setAttribute("aria-selected", on ? "true" : "false");
+        });
+        document.querySelectorAll(".watch-pane").forEach(p => { p.hidden = p.dataset.pane !== name; });
+        if (name === "log") chatEl.scrollTop = chatEl.scrollHeight;
+        tagMenu.hidden = true;
+      }
+
+      tabBar.addEventListener("click", ev => {
+        const b = ev.target.closest("[data-tab]");
+        if (!b) return;
+        showTab(b.dataset.tab);
+        try { localStorage.setItem(TAB_KEY, tab); } catch (e) { /* not kept */ }
+      });
+
+      // The Campaign tab only when there's something in it (a campaign, or
+      // the controls for its sponsor and admins).
+      new MutationObserver(() => {
+        const button = tabBar.querySelector('[data-tab="campaign"]');
+        const empty  = !campaignPanel.innerHTML.trim();
+        if (button.hidden !== empty) {
+          button.hidden = empty;
+          showTab(tab);
+        }
+      }).observe(campaignPanel, { childList: true });
+
+      showTab(tab);
+
+
+      // ── Pet / Automaton tabs ─────────────────────────────────────────────
+      // Pet: whatever it has out (snapshot.pet) - and, for a Summoner, its
+      // pacts. Automaton: a Puppetmaster's head, frame and attachments, with
+      // the elemental capacity they use (snapshot.automaton; part names from
+      // /api/automaton-parts). Each tab shows only when it applies.
+      const PET_JOBS   = new Set([9, 14, 15, 18]); // BST DRG SMN PUP
+      const PET_TYPES  = { avatar: "Avatar", wyvern: "Wyvern", jug: "Jug pet", charmed: "Charmed", automaton: "Automaton", luopan: "Luopan", other: "Pet" };
+      const PACT_NAMES = { 288: "Fire Spirit", 289: "Ice Spirit", 290: "Air Spirit", 291: "Earth Spirit", 292: "Thunder Spirit", 293: "Water Spirit",
+                           294: "Light Spirit", 295: "Dark Spirit", 296: "Carbuncle", 297: "Fenrir", 298: "Ifrit", 299: "Titan", 300: "Leviathan",
+                           301: "Garuda", 302: "Shiva", 303: "Ramuh", 304: "Diabolos", 305: "Alexander", 306: "Odin", 307: "Cait Sith" };
+      const ELEMENTS   = [["Fire", "#e0703a"], ["Ice", "#7cc4e8"], ["Wind", "#7fcf8a"], ["Earth", "#c9a25a"],
+                          ["Thunder", "#b48ae0"], ["Water", "#5a8fe0"], ["Light", "#f0e6b0"], ["Dark", "#8a7aa0"]];
+      const MANEUVER_FX = [300, 301, 302, 303, 304, 305, 306, 307]; // Fire .. Dark Maneuver
+      let autoParts = null;
+      let petKey = "", autoKey = "";
+
+      function setTabVisible(name, on) {
+        const b = tabBar.querySelector(`[data-tab="${name}"]`);
+        if (b && b.hidden === on) {
+          b.hidden = !on;
+          showTab(tab);
+        }
+      }
+
+      function petBar(label, cur, max, cls) {
+        const pct = max > 0 ? Math.max(0, Math.min(100, (cur / max) * 100)) : 0;
+        return `<div class="vital"><span class="vital-label">${label}</span><span class="vital-track"><span class="vital-fill ${cls}" style="width:${pct}%"></span></span><span class="vital-num">${max > 0 ? `${cur.toLocaleString()} / ${max.toLocaleString()}` : "–"}</span></div>`;
+      }
+
+      function renderPetTabs(s) {
+        if (!s) return;
+        const petJob = PET_JOBS.has(s.job) || PET_JOBS.has(s.sub);
+        setTabVisible("pet", petJob || !!s.pet);
+        setTabVisible("automaton", !!s.automaton);
+
+        const pk = JSON.stringify([s.pet, s.pacts]);
+        if (pk !== petKey) {
+          petKey = pk;
+          const p = s.pet;
+          const pacts = (s.pacts || []).map(id => {
+            const name = PACT_NAMES[id] || `Spell ${id}`;
+            const out  = p && p.type === "avatar" && p.name === name;
+            return `<span class="pact-chip${out ? " is-out" : ""}" title="${out ? "Summoned now" : "Pact formed"}">${B.esc(name)}</span>`;
+          }).join("");
+          document.getElementById("pet-panel").innerHTML = (p ? `
+            <div class="pet-head">
+              <span class="pet-name">${B.esc(p.name)}</span>
+              <span class="party-tag">${B.esc(PET_TYPES[p.type] || "Pet")}</span>
+              ${p.level ? `<span class="pet-level">Lv ${p.level}</span>` : ""}
+            </div>
+            ${petBar("HP", p.hp, p.max_hp, "vital-hp")}
+            ${p.max_mp > 0 ? petBar("MP", p.mp, p.max_mp, "vital-mp") : ""}
+            ${petBar("TP", p.tp, 3000, "vital-tp")}
+            <div class="fx-row">${fxBadges(p.fx || [], false)}</div>` : `<p class="feed-empty">No pet out right now.</p>`) +
+            (pacts ? `<h3 class="pet-sub">Pacts</h3><div class="pact-list">${pacts}</div>` : "");
+        }
+
+        const a = s.automaton;
+        if (!a) return;
+        const ak = JSON.stringify([a, (s.fx || []).filter(f => MANEUVER_FX.includes(f[0]))]);
+        if (ak === autoKey && autoParts) return;
+        autoKey = ak;
+        if (!autoParts) {
+          B.getJson("/api/automaton-parts").then(d => { autoParts = d.parts || {}; autoKey = ""; renderPetTabs(snap); }).catch(() => {});
+          return;
+        }
+
+        const part = id => autoParts[id] || null;
+        const cell = (id, label, big) => {
+          const pt = part(id);
+          return id && pt ? `
+            <div class="eq-cell is-filled auto-cell${big ? " is-big" : ""}" data-tip="${B.esc(pt.name)}" data-auto="${id}">${icon(id, pt.name)}</div>` : `
+            <div class="eq-cell auto-cell${big ? " is-big" : ""}" data-tip="${label === "—" ? "Attachment slot" : label}: empty"><span class="eq-slot">${label}</span></div>`;
+        };
+        const maneuvers = {};
+        for (const f of s.fx || []) if (MANEUVER_FX.includes(f[0])) maneuvers[f[0] - 300] = (maneuvers[f[0] - 300] || 0) + 1;
+        const filled = a.attachments.filter(Boolean).length;
+        document.getElementById("auto-summary").textContent = `${a.name} · ${filled}/12 attachments`;
+        document.getElementById("auto-panel").innerHTML = `
+          <div class="auto-layout">
+            <div class="auto-body">
+              <div class="auto-pair">${cell(a.head, "Head", true)}${cell(a.frame, "Frame", true)}</div>
+              <div class="auto-names">${B.esc((part(a.head) || {}).name || "–")}<br>${B.esc((part(a.frame) || {}).name || "–")}</div>
+            </div>
+            <div class="auto-attach">${a.attachments.map(id => cell(id, "—", false)).join("")}</div>
+          </div>
+          <h3 class="pet-sub">Elemental capacity</h3>
+          <div class="auto-elements">${ELEMENTS.map(([name, colour], i) => {
+            const used = a.used[i] || 0, max = a.max[i] || 0;
+            const pct = max > 0 ? Math.min(100, (used / max) * 100) : 0;
+            const m = maneuvers[i] ? ` <span class="auto-man" title="${maneuvers[i]} ${name} Maneuver${maneuvers[i] > 1 ? "s" : ""} up">◆${maneuvers[i] > 1 ? maneuvers[i] : ""}</span>` : "";
+            return `<div class="auto-el"><span class="auto-el-name" style="color:${colour}">${name}${m}</span>
+              <span class="vital-track"><span class="vital-fill" style="width:${pct}%;background:${colour}"></span></span>
+              <span class="vital-num">${used}/${max}</span></div>`;
+          }).join("")}</div>`;
       }
 
       // ── Party ────────────────────────────────────────────────────────────
@@ -758,19 +1323,122 @@
       let partyJson = "";
 
       function partyMember(m) {
-        const job  = `${B.esc(m.main_abbr || "?")} ${m.main_level}${m.sub_abbr ? `/${B.esc(m.sub_abbr)} ${m.sub_level}` : ""}`;
+        const job  = `${B.esc(m.main_abbr || "?")} ${m.main_level}${m.synced_level ? ` <span class="synced" title="Level synced down to ${m.synced_level} in this party">(synced ${m.synced_level})</span>` : ""}${m.sub_abbr ? `/${B.esc(m.sub_abbr)} ${m.sub_level}` : ""}`;
         const name = m.me ? `<strong>${B.esc(m.name)}</strong>`
                    : m.bot ? `<a href="watch.html?id=${m.charid}">${B.esc(m.name)}</a>`
                    : B.esc(m.name);
-        const tags = [m.leader ? `<span class="party-tag is-leader" title="Party leader">Leader</span>` : "",
-                      m.bot ? "" : `<span class="party-tag is-player" title="A real player">Player</span>`].join("");
+        const crown = m.leader ? `<span class="party-leader" title="Party leader" aria-label="Party leader">★</span>` : "";
+        // Hall of Famers: name in their best medal's metal, a stripe down the row, the breakdown on hover.
+        const METAL = ["gold", "silver", "bronze"];
+        const fameTip = (m.hall_medals || []).map((n, i) => n ? `${n} ${METAL[i]}` : "").filter(Boolean).join(", ");
+        const tags  = (m.bot ? "" : `<span class="party-tag is-player" title="A real player">Player</span>`);
         return `
-          <li class="party-row ${m.me ? "is-me" : ""}">
+          <li class="party-row ${m.me ? "is-me" : ""}${m.hall_best ? ` is-famed famed-${m.hall_best}` : ""}">
             <span class="bot-presence ${m.online ? "is-online" : ""}" title="${m.online ? "Online" : "Offline"}"></span>
-            <span class="party-name">${name}${tags}</span>
+            <span class="party-name">${crown}<span class="party-name-text${m.hall_best ? ` hall-name hall-name-${m.hall_best}` : ""}"${fameTip ? ` title="Hall of Fame: ${fameTip}"` : ""}>${name}</span>${tags}</span>
             <span class="party-job">${job}</span>
             <span class="party-zone">${B.esc(m.zone)}</span>
+            <div class="party-vitals" data-cid="${m.charid}" hidden>
+              <span class="pv"><span class="pv-label">HP</span><span class="pv-track"><span class="pv-fill vital-hp"></span></span><span class="pv-num" data-k="hp"></span></span>
+              <span class="pv"><span class="pv-label">MP</span><span class="pv-track"><span class="pv-fill vital-mp"></span></span><span class="pv-num" data-k="mp"></span></span>
+              <span class="pv"><span class="pv-label">TP</span><span class="pv-track"><span class="pv-fill vital-tp"></span></span><span class="pv-num" data-k="tp"></span></span>
+              <div class="fx-row party-fx"></div>
+              <div class="party-pet" hidden><span class="party-pet-name"></span><span class="pv"><span class="pv-label">HP</span><span class="pv-track"><span class="pv-fill vital-hp"></span></span><span class="pv-num"></span></span></div>
+            </div>
           </li>`;
+      }
+
+      // Live HP / MP / TP under each party member, from the snapshot (every
+      // poll). Members this map process can't see (another server) stay hidden.
+      // Status effects (the snapshot's fx: [[id, seconds left (-1 = none)], ...])
+      // as the game's own icons (status-icons/<id>.png), name and time left on
+      // hover; an effect with no icon falls back to a text badge (debuffs red,
+      // buffs blue, the rest grey). Names and kinds from status-effects.json
+      // (tools/gen_status_effects_json.py).
+      let FX = {};
+      fetch("status-effects.json").then(r => r.ok ? r.json() : {}).then(j => { FX = j || {}; }).catch(() => {});
+      const FX_ORDER = { d: 0, b: 1, o: 2 };
+      const FX_NO_ICON = new Set(); // ids whose icon failed to load: text badges from then on
+      window.fxNoIcon = (id) => FX_NO_ICON.add(String(id));
+      function fxTime(left) {
+        if (left < 0) return "";
+        return left >= 3600 ? `${Math.floor(left / 3600)}h` : left >= 60 ? `${Math.floor(left / 60)}m` : `${left}s`;
+      }
+      function fxBadges(list, compact) {
+        if (!list || !list.length) return "";
+        return list
+          .map(([id, left]) => ({ id, left, e: FX[id] || [`Effect ${id}`, "o"] }))
+          .sort((a, b) => FX_ORDER[a.e[1]] - FX_ORDER[b.e[1]] || a.e[0].localeCompare(b.e[0]))
+          .map(({ id, left, e }) => {
+            const t     = fxTime(left);
+            const title = B.esc(e[0] + (left >= 0 ? ` - ${t} left` : ""));
+            if (!FX_NO_ICON.has(String(id))) {
+              return `<span class="fx-icon fx-${e[1]}" title="${title}"><img src="status-icons/${id}.png" alt="${B.esc(e[0])}" ` +
+                `onerror="this.parentNode.classList.add('is-missing');window.fxNoIcon&&window.fxNoIcon(${id})">` +
+                `${t && !compact ? `<small>${t}</small>` : ""}<span class="fx-name">${B.esc(e[0])}</span></span>`;
+            }
+            const name = compact && e[0].length > 9 ? e[0].replace(/ (I{1,3}|IV|V|VI)$/, "").slice(0, 9) : e[0];
+            return `<span class="fx fx-${e[1]}" title="${title}">${B.esc(name)}${t ? `<small>${t}</small>` : ""}</span>`;
+          }).join("");
+      }
+
+      // Tap a status icon (phones have no hover): its name and time left in a
+      // small tip under it; tap elsewhere, or wait a few seconds, to close.
+      const fxTip = document.createElement("div");
+      fxTip.className = "fx-tip";
+      fxTip.hidden = true;
+      document.body.appendChild(fxTip);
+      let fxTipTimer = null;
+      document.addEventListener("click", (ev) => {
+        const badge = ev.target.closest(".fx-icon, .fx");
+        if (!badge) {
+          fxTip.hidden = true;
+          return;
+        }
+
+        fxTip.textContent = badge.title;
+        fxTip.hidden = false;
+        const r = badge.getBoundingClientRect();
+        const w = fxTip.offsetWidth;
+        fxTip.style.left = Math.max(8, Math.min(window.innerWidth - w - 8, r.left + r.width / 2 - w / 2)) + window.scrollX + "px";
+        fxTip.style.top  = r.bottom + 6 + window.scrollY + "px";
+        clearTimeout(fxTipTimer);
+        fxTipTimer = setTimeout(() => { fxTip.hidden = true; }, 3500);
+      });
+      window.addEventListener("scroll", () => { fxTip.hidden = true; }, { passive: true });
+
+      let partyVitals = [];
+      function renderPartyVitals() {
+        const byId = new Map(partyVitals.map(v => [v.id, v]));
+        for (const el of document.querySelectorAll(".party-vitals")) {
+          const v = byId.get(Number(el.dataset.cid));
+          el.hidden = !v;
+          if (!v) continue;
+          const bars = el.querySelectorAll(".pv");
+          const set = (i, cur, max, text) => {
+            const pct = max > 0 ? Math.max(0, Math.min(100, (cur / max) * 100)) : 0;
+            bars[i].hidden = max <= 0;
+            bars[i].querySelector(".pv-fill").style.width = pct + "%";
+            bars[i].querySelector(".pv-num").textContent = text;
+            bars[i].classList.toggle("is-low", i === 0 && pct < 35);
+          };
+          set(0, v.hp, v.max_hp, `${v.hp}`);
+          set(1, v.mp, v.max_mp, `${v.mp}`);
+          set(2, v.tp, 3000, `${v.tp}`);
+          bars[0].title = `HP ${v.hp} / ${v.max_hp}`;
+          bars[1].title = `MP ${v.mp} / ${v.max_mp}`;
+          bars[2].title = `TP ${v.tp} / 3000`;
+          el.querySelector(".party-fx").innerHTML = fxBadges(v.fx, true);
+          const petRow = el.querySelector(".party-pet");
+          petRow.hidden = !v.pet;
+          if (v.pet) {
+            const pct = v.pet.max_hp > 0 ? Math.max(0, Math.min(100, (v.pet.hp / v.pet.max_hp) * 100)) : 0;
+            petRow.querySelector(".party-pet-name").textContent = v.pet.name;
+            petRow.querySelector(".pv-fill").style.width = pct + "%";
+            petRow.querySelector(".pv-num").textContent = `${v.pet.hp}`;
+            petRow.querySelector(".pv").title = `${v.pet.name}: HP ${v.pet.hp} / ${v.pet.max_hp}`;
+          }
+        }
       }
 
       async function loadParty() {
@@ -792,6 +1460,7 @@
           document.getElementById("party-list").innerHTML = parties.map((p, i) => `
             ${parties.length > 1 ? `<div class="party-sub">${i === 0 ? "Their party" : `Party ${i + 1}`}</div>` : ""}
             <ul class="watch-list">${p.map(partyMember).join("")}</ul>`).join("");
+          renderPartyVitals();
         } catch (e) { /* keep what's shown */ }
       }
 
@@ -826,7 +1495,7 @@
           document.getElementById("ah-sales").innerHTML = ah.recent_sales.length ? ah.recent_sales.map(sale => `
             <li class="ah-row is-sale">
               <span class="ah-icon">${sale.item_id ? icon(sale.item_id, sale.name) : ""}</span>
-              <span class="ah-name">${B.esc(sale.name)}<span class="ah-sub">${B.ago(sale.ts)}</span></span>
+              <span class="ah-name">${B.esc(sale.name)}${sale.stack && sale.quantity > 1 ? ` ×${sale.quantity}` : ""}<span class="ah-sub">${sale.buyer ? `to ${B.esc(sale.buyer)} · ` : ""}${B.ago(sale.ts)}</span></span>
               <span class="ah-price">${sale.price.toLocaleString()}<span class="ah-sub"> gil</span></span>
             </li>`).join("") : `<li class="feed-empty">No sales yet.</li>`;
         } catch (e) { /* keep what's shown */ }
@@ -839,24 +1508,66 @@
         renderItems();
       });
 
-      // One tooltip for every gear and item cell.
-      document.addEventListener("mouseover", (ev) => {
-        const cell = ev.target.closest(".eq-cell, .inv-cell");
-        if (!cell || !cell.dataset.tip) { gearTip.hidden = true; return; }
-        const sl = (cell.dataset.slot && gearSlots[cell.dataset.slot]) || (cell.dataset.card && itemCards[cell.dataset.card]);
+      // An automaton part's card: what it is, its elemental cost (attachment) or
+      // capacity (head/frame), and what it does at 0-3 maneuvers of its element.
+      function autoCard(pt) {
+        const els = ELEMENTS.map(([name], i) => [name, pt.element[i] || 0]).filter(([, v]) => v > 0);
+        const kind = pt.slot === 1 ? "Head" : pt.slot === 2 ? "Frame" : "Attachment";
+        const meta = pt.slot === 3
+          ? `${kind} · costs ${els.map(([n, v]) => `${v} ${n}`).join(", ") || "nothing"}`
+          : `${kind} · capacity ${els.map(([n, v]) => `${n} ${v}`).join(", ") || "none"}`;
+        const el = els.length ? els[0][0] : "";
+        const fmt = (v, unit) => {
+          if (v === null || v === undefined) return "?";
+          const sign = unit.startsWith("-") ? "-" : (v > 0 ? "+" : "");
+          return `${sign}${v}${unit.replace("-", "")}`;
+        };
+        const rows = (pt.effects || []).map(e => {
+          const scales = e.values.some(v => v === null);
+          const vals = scales ? "scales with level and maneuvers" : e.values.map(v => fmt(v, e.unit)).join(" / ");
+          return `<div class="auto-tip-row"><span>${B.esc(e.label)}</span><span>${B.esc(vals)}</span></div>`;
+        }).join("");
+        return `
+          <div class="tip-name">${B.esc(pt.name)}</div>
+          <div class="tip-meta">${B.esc(meta)}</div>
+          ${rows ? `<div class="auto-tip-head">With 0 / 1 / 2 / 3 ${B.esc(el)} Maneuvers</div>${rows}` : ""}
+          ${pt.note ? `<div class="auto-tip-note">${B.esc(pt.note)}</div>` : ""}`;
+      }
+
+      // One tooltip for every gear and item cell: on hover, or pinned by a press.
+      function showTip(cell, ev) {
+        const auto = cell.dataset.auto && autoParts && autoParts[cell.dataset.auto];
+        if (auto) {
+          gearTip.innerHTML = autoCard(auto);
+          gearTip.classList.add("is-card", "is-auto");
+          gearTip.hidden = false;
+          placeTip(ev);
+          return;
+        }
+        const sl = cardFor(cell);
         if (sl) {
           // In a bag: say how many, and whether it's worn.
           const extra = cell.dataset.card
             ? [Number(cell.dataset.qty) > 1 ? `×${cell.dataset.qty}` : "", cell.dataset.equipped === "1" ? "equipped" : ""].filter(Boolean).join(" · ")
             : "";
+          gearTip.classList.remove("is-auto");
           gearTip.innerHTML = gearCard(sl) + (extra ? `<div class="tip-meta tip-extra">${B.esc(extra)}</div>` : "");
           gearTip.classList.add("is-card");
         } else {
           gearTip.textContent = cell.dataset.tip;
-          gearTip.classList.remove("is-card");
+          gearTip.classList.remove("is-card", "is-auto");
         }
         gearTip.hidden = false;
         placeTip(ev);
+      }
+
+      document.addEventListener("mouseover", (ev) => {
+        const cell = ev.target.closest(".eq-cell, .inv-cell");
+        if (!cell || !cell.dataset.tip || !tagMenu.hidden) {
+          if (!ev.target.closest("#gear-tip")) gearTip.hidden = true;
+          return;
+        }
+        showTip(cell, ev);
       });
 
       // Just below-right of the cursor, flipped to the other side near the
@@ -885,6 +1596,7 @@
           if (d < h.r && d < bestD) { best = h; bestD = d; }
         }
         tip.hidden = !best;
+        canvas.style.cursor = best && best.mobId ? "pointer" : "";
         if (best) {
           tip.textContent = best.text;
           tip.style.left = Math.min(x + 12, r.width - 220) + "px";
@@ -892,6 +1604,102 @@
         }
       });
       canvas.addEventListener("mouseleave", () => { tip.hidden = true; });
+
+      // ── Monster card: click a monster for its stats and drops ────────────
+      const mobCard = document.getElementById("mob-card");
+      const mobBody = document.getElementById("mob-card-body");
+      const mobCache = new Map();
+      let mobShown = 0;
+
+      function fmtRespawn(sec) {
+        if (!sec) return null;
+        if (sec >= 3600) return `${Math.round(sec / 360) / 10} h`;
+        if (sec >= 60) return `${Math.round(sec / 60)} min`;
+        return `${sec} s`;
+      }
+
+      function dropRows(items) {
+        return items.map(d => `
+          <li class="mob-drop">
+            <img class="mob-drop-icon" src="icons/${d.item_id}.png" alt="" loading="lazy" onerror="this.style.visibility='hidden'">
+            <span class="mob-drop-name">${B.esc(d.name)}</span>
+            <span class="mob-drop-rate">${d.rate == null ? "" : `${d.rate >= 1 && d.rate % 1 === 0 ? d.rate.toFixed(0) : d.rate.toFixed(d.rate < 1 ? 2 : 1)}%`}</span>
+          </li>`).join("");
+      }
+
+      // Live facts (level, HP, claim) from the latest snapshot; the rest is static.
+      function renderMobCard(card, live) {
+        const levels = card.min_level && card.max_level
+          ? (card.min_level === card.max_level ? `Lv ${card.min_level}` : `Lv ${card.min_level}–${card.max_level}`) : "";
+        const facts = [
+          card.job ? `${card.job}${card.sub ? "/" + card.sub : ""}` : null,
+          card.aggressive ? "Aggressive" : "Passive",
+          card.links ? "Links" : null,
+          card.detects.length ? `Detects by ${card.detects.join(", ").toLowerCase()}` : null,
+          card.true_detection ? "True sight/sound" : null,
+          card.hp ? `${card.hp.toLocaleString()} HP` : null,
+          fmtRespawn(card.respawn_sec) ? `Respawns in ${fmtRespawn(card.respawn_sec)}` : null,
+          (card.spawn || []).length ? `Spawn: ${card.spawn.join(", ")}` : null,
+          (card.immune || []).length ? `Immune to ${card.immune.join(", ")}` : null,
+        ].filter(Boolean);
+        const d = card.drops;
+        const none = !d.normal.length && !d.groups.length && !d.steal.length && !d.despoil.length;
+        mobBody.innerHTML = `
+          <h3 class="mob-card-name">${B.esc(live ? live.name : card.name)}${card.notorious ? ' <span class="mob-nm">NM</span>' : ""}</h3>
+          <p class="mob-card-sub">${[levels, card.family, card.ecosystem && card.ecosystem !== card.family ? card.ecosystem : null].filter(Boolean).map(B.esc).join(" · ")}</p>
+          ${live ? `<p class="mob-card-live">Now: Lv ${live.level} · ${live.hpp}% HP${claimText(live.claim)}${live.engaged ? " · fighting" : ""}</p>` : ""}
+          <div class="mob-facts">${facts.map(f => `<span>${B.esc(f)}</span>`).join("")}</div>
+          <h4 class="mob-card-label">Drops</h4>
+          ${none ? `<p class="mob-card-empty">Drops nothing.</p>` : ""}
+          ${d.normal.length ? `<ul class="mob-drops">${dropRows(d.normal)}</ul>` : ""}
+          ${d.groups.map(g => `<p class="mob-group-label">One of these (${g.rate}% chance):</p><ul class="mob-drops">${dropRows(g.items)}</ul>`).join("")}
+          ${d.steal.length ? `<h4 class="mob-card-label">Steal</h4><ul class="mob-drops">${dropRows(d.steal)}</ul>` : ""}
+          ${d.despoil.length ? `<h4 class="mob-card-label">Despoil</h4><ul class="mob-drops">${dropRows(d.despoil)}</ul>` : ""}`;
+      }
+
+      async function openMobCard(mobId) {
+        mobShown = mobId;
+        mobCard.hidden = false;
+        const live = () => (snap && snap.mobs || []).find(m => m.id === mobId);
+        if (!mobCache.has(mobId)) {
+          mobBody.innerHTML = `<p class="mob-card-empty">Loading…</p>`;
+          try {
+            mobCache.set(mobId, await B.getJson(`/api/mobs/${mobId}`));
+          } catch (e) {
+            mobCache.set(mobId, null);
+          }
+        }
+        if (mobShown !== mobId) return;
+        const card = mobCache.get(mobId);
+        if (!card) {
+          const m = live();
+          mobBody.innerHTML = `<h3 class="mob-card-name">${B.esc(m ? m.name : "Monster")}</h3><p class="mob-card-empty">No details for this one (it isn't a regular spawn).</p>`;
+          return;
+        }
+        renderMobCard(card, live());
+      }
+
+      canvas.addEventListener("click", (ev) => {
+        const r = canvas.getBoundingClientRect();
+        const x = ev.clientX - r.left, y = ev.clientY - r.top;
+        let best = null, bestD = Infinity;
+        for (const h of hoverables) {
+          if (!h.mobId) continue;
+          const d = Math.hypot(h.sx - x, h.sy - y);
+          if (d < h.r + 2 && d < bestD) { best = h; bestD = d; }
+        }
+        if (best) openMobCard(best.mobId);
+      });
+      document.getElementById("mob-card-close").addEventListener("click", () => { mobCard.hidden = true; mobShown = 0; });
+      document.addEventListener("keydown", (ev) => { if (ev.key === "Escape") { mobCard.hidden = true; mobShown = 0; } });
+
+      // Keep the live line on an open card current.
+      setInterval(() => {
+        if (!mobShown || mobCard.hidden) return;
+        const card = mobCache.get(mobShown);
+        const m = (snap && snap.mobs || []).find(x => x.id === mobShown);
+        if (card) renderMobCard(card, m);
+      }, 2000);
       canvas.addEventListener("wheel", (ev) => {
         if (mode !== "follow") return;
         ev.preventDefault();
@@ -910,6 +1718,25 @@
       document.getElementById("toggle-spawns").onclick = (ev) => { showSpawns = !showSpawns; ev.target.classList.toggle("is-active", showSpawns); };
       document.getElementById("toggle-labels").onclick = (ev) => { showLabels = !showLabels; ev.target.classList.toggle("is-active", showLabels); };
       document.getElementById("toggle-map").onclick = (ev) => { showMap = !showMap; ev.target.classList.toggle("is-active", showMap); };
+      // Camp: show the party's camp - the whole area, so it and the pin both fit.
+      document.getElementById("toggle-camp").onclick = (ev) => {
+        showCamp = !showCamp;
+        ev.target.classList.toggle("is-active", showCamp);
+        if (showCamp && snap && snap.camp && snap.camp.zone_id === snap.zone_id && snap.camp.x != null) setMode("zone");
+        renderCampNote();
+      };
+
+      function renderCampNote() {
+        const note = document.getElementById("camp-note");
+        const camp = snap && snap.camp;
+        document.getElementById("toggle-camp").hidden = !camp;
+        if (!camp || !showCamp) { note.hidden = true; return; }
+        note.hidden = false;
+        note.textContent = camp.zone_id !== snap.zone_id
+          ? `Party camp: ${camp.zone || "another area"} - heading there.`
+          : camp.x == null ? `Party camp: here in ${camp.zone || "this area"} - spot not picked yet.`
+          : `Party camp: here in ${camp.zone || "this area"}.`;
+      }
 
       window.addEventListener("resize", resize);
       loadColours();

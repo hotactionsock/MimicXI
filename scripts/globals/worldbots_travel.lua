@@ -28,8 +28,8 @@ local WAIT_MAX_SEC          = 45   -- give up waiting after this...
 local WAIT_COOLDOWN_SEC     = 30   -- ...and don't wait again for this long
 local ITEM_USE_PAUSE_SEC    = 3    -- hold still while an item is used
 
-local SNEAK_ITEMS     = { 'SILENT_OIL' }
-local INVISIBLE_ITEMS = { 'PRISM_POWDER' }
+local SNEAK_ITEMS     = { 'POT_OF_SILENT_OIL' }
+local INVISIBLE_ITEMS = { 'PINCH_OF_PRISM_POWDER' }
 
 local function safetyState(state)
     state.safety = state.safety or {}

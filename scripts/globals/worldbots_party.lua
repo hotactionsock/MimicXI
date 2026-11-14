@@ -5,8 +5,9 @@
 -- puts itself on a "seeking party" list (it keeps levelling solo while it
 -- waits), with a party size in mind (WANT_SIZE: duos and trios early on,
 -- mostly full parties later). Every few seconds the matchmaker groups seekers
--- of similar level (within PARTY_LEVEL_SPREAD) who are a few zone hops apart
--- into a balanced party - a tank, a healer, a support job, then damage - and
+-- within PARTY_FORM_RANGE levels of each other (everyone is synced down to its
+-- lowest member - party.syncStep - so the range can be wide) who are a few
+-- zone hops apart into a balanced party - a tank, a healer, a support job, then damage - and
 -- forms a real engine party (FormBotParty). It waits for the size the
 -- longest-waiting seeker wants, settling for one fewer every
 -- SETTLE_EVERY_SEC (never below a duo). A party short of the size it wanted
@@ -37,12 +38,13 @@ xi.worldbots.party = xi.worldbots.party or {}
 
 local party = xi.worldbots.party
 
+local PARTY_FORM_RANGE     = 10      -- forming / recruiting: highest and lowest member at most this far apart
+local PARTY_BREAK_RANGE    = 15      -- a party drifting further apart than this (unless it's going well) ends
 local PARTY_MIN_LEVEL      = 5       -- below this, bots solo; from here they can team up for harder early camps
 local SEEK_CHANCE          = 0.35    -- on picking a levelling goal, chance to also seek a party...
 local SEEK_CHANCE_READY    = 0.55    -- ...plus this much for a bot whose gear is up to date
 local SEEK_TIMEOUT_SEC     = 15 * 60 -- give up seeking after this
 local SEEK_TIMEOUT_SEC_13  = 30 * 60 -- ...from level 13: long enough to settle all the way down to a duo
-local PARTY_LEVEL_SPREAD   = 4       -- max level gap within a party
 local PARTY_MAX_HOPS       = 4       -- seekers this many zone hops apart can be grouped
 local PARTY_MIN_SIZE       = 2
 local PARTY_MAX_SIZE       = 6
@@ -83,9 +85,9 @@ local PARTY_GOAL_HOPS      = 6
 local JOB_ROLE =
 {
     PLD = 'tank', NIN = 'tank', RUN = 'tank',
-    WHM = 'healer',
+    WHM = 'healer', SCH = 'healer',
     RDM = 'support', BRD = 'support', COR = 'support', GEO = 'support',
-    BLM = 'damage', SCH = 'damage', SMN = 'damage',
+    BLM = 'damage', SMN = 'damage',
 }
 
 -- Slots a party tries to fill, in order. Anything else is damage.
@@ -209,7 +211,7 @@ local function adoptEngineParty(charId, now)
         return nil
     end
 
-    local leaderId, members, list, maxLevel = nil, {}, {}, 0
+    local leaderId, members, list, minLevel = nil, {}, {}, nil
     for _, m in ipairs(engine) do
         if m.isLeader then
             leaderId = m.charId
@@ -217,7 +219,11 @@ local function adoptEngineParty(charId, now)
 
         table.insert(members, m.charId)
         table.insert(list, { charId = m.charId, job = m.mainJob })
-        maxLevel = math.max(maxLevel, m.level)
+        local level = GetBotTrueLevel(m.charId)
+        if level == nil or level <= 0 then
+            level = m.level
+        end
+        minLevel = math.min(minLevel or level, level)
     end
 
     if leaderId == nil then
@@ -229,7 +235,7 @@ local function adoptEngineParty(charId, now)
         leaderId  = leaderId,
         members   = members,
         roles     = designateRoles(list),
-        level     = maxLevel, -- the party's EXP level: its highest member (see party.huntLevel)
+        level     = minLevel or 1, -- the party's level: its lowest member, all synced to it (see party.huntLevel)
         size      = #members,
         formedAt  = now,
         untilTime = now + math.random(PARTY_SESSION_MIN, PARTY_SESSION_MAX),
@@ -270,11 +276,88 @@ function party.huntSize(bot)
     return math.max(1, bot:getPartySize())
 end
 
--- Level used for prey, camps and zones: the party's EXP level. FFXI works a
--- party's EXP out from its highest-level member, so mobs that con Decent
--- Challenge .. Tough to the highest member are what pay - a 14/10/14 party
--- hunts as a level 14 party, not a level 10 one. (The level spread is capped by
--- PARTY_LEVEL_SPREAD, so the lowest member isn't out of their depth.)
+-- The lowest true (unsynced) level in the party led by leaderId, and whose it
+-- is: what the party is synced to (party.syncStep). nil if unknown.
+local function lowestTrueLevel(leaderId)
+    local low, lowId = nil, nil
+    for _, m in ipairs(GetBotParty(leaderId) or {}) do
+        local level = GetBotTrueLevel(m.charId)
+        if level == nil or level <= 0 then
+            level = m.level -- not a bot (a player in the party): as it stands
+        end
+
+        if level and level > 0 and (low == nil or level < low) then
+            low, lowId = level, m.charId
+        end
+    end
+
+    return low, lowId
+end
+
+-- Is this bot a capped one, mentoring (worldbots_capped.lua)?
+local function isMentor(charId)
+    local bot = GetPlayerByID(charId)
+    if bot and xi.worldbots.campaign and not xi.worldbots.campaign.allowsMentoring(bot) then
+        return false -- on a campaign of its own (a treasure hunt): it parties as a peer
+    end
+
+    return (xi.worldbots.capped ~= nil and xi.worldbots.capped.isId(charId)) or
+        (xi.worldbots.mentor ~= nil and xi.worldbots.mentor.isMentoring(charId)) -- a friend's mentor (worldbots_mentor.lua)
+end
+
+-- The party's lowest and highest true levels. A mentor doesn't count -
+-- unless everyone is one.
+local function trueRange(leaderId)
+    local low, high = nil, nil
+    local allLow, allHigh = nil, nil
+    for _, m in ipairs(GetBotParty(leaderId) or {}) do
+        local level = GetBotTrueLevel(m.charId)
+        if level == nil or level <= 0 then
+            level = m.level
+        end
+
+        if level and level > 0 then
+            allLow  = math.min(allLow or level, level)
+            allHigh = math.max(allHigh or level, level)
+            if not isMentor(m.charId) then
+                low  = math.min(low or level, level)
+                high = math.max(high or level, level)
+            end
+        end
+    end
+
+    if low == nil then
+        return allLow, allHigh
+    end
+
+    return low, high
+end
+
+-- Does this party (or chosen list) already have its one mentor?
+local function hasMentor(ids)
+    for _, id in ipairs(ids) do
+        if isMentor(id) then
+            return true
+        end
+    end
+
+    return false
+end
+
+-- Can seeker c join a party whose levels run low..high (range: how far
+-- apart they may be)? A mentor fits any party from MENTOR_MIN_LEVEL.
+local function levelFits(c, low, high, range)
+    if c.mentor then
+        return low >= xi.worldbots.capped.MENTOR_MIN_LEVEL
+    end
+
+    return math.max(high, c.level) - math.min(low, c.level) <= range
+end
+
+-- Level used for prey, camps and zones: the party's level - its lowest
+-- member's, which everyone is synced down to (party.syncStep). Mobs that con
+-- Decent Challenge .. Tough at that level are what pay a synced party, and
+-- what its lowest member can stand up to.
 function party.huntLevel(bot, charId, now)
     local record = party.get(bot, charId, now)
     return record and record.level or bot:getMainLvl()
@@ -339,7 +422,10 @@ end
 
 -- Called when a bot picks a new levelling goal: maybe put it on the list.
 function party.maybeSeek(bot, charId, now)
+    local state = xi.worldbots.internal and xi.worldbots.internal.getState(charId, now)
     if
+        (state and now < (state.noPartyUntil or 0)) or -- its sponsor took it out of one
+        (xi.worldbots.campaign and not xi.worldbots.campaign.allowsParty(bot)) or
         bot:getPartySize() > 1 or
         seekers[charId] or
         bot:getMainLvl() < PARTY_MIN_LEVEL
@@ -347,12 +433,30 @@ function party.maybeSeek(bot, charId, now)
         return
     end
 
+    -- A veteran may go and help a low-level friend instead (worldbots_mentor.lua).
+    if xi.worldbots.mentor and xi.worldbots.mentor.consider(bot, charId, now) then
+        return
+    end
+
     -- Well-geared bots look for a party far more often: they're ready to push on.
     -- From PARTY_FIRST_LEVEL, always: partying is the point.
-    local ready = GetBotGearReadiness(charId).score or 0
-    if bot:getMainLvl() >= PARTY_FIRST_LEVEL or math.randomFloat(0, 1) < SEEK_CHANCE + SEEK_CHANCE_READY * ready then
+    -- Personality: social bots look for company more, loners less - even
+    -- past PARTY_FIRST_LEVEL a loner sometimes goes it alone.
+    local ready  = GetBotGearReadiness(charId).score or 0
+    local social = xi.worldbots.relations and xi.worldbots.relations.seekFactor(bot) or 1
+    local chance = bot:getMainLvl() >= PARTY_FIRST_LEVEL and math.min(1, social + 0.3) or (SEEK_CHANCE + SEEK_CHANCE_READY * ready) * social
+
+    -- At the level cap: looking for a party to mentor, some of the time
+    -- (worldbots_capped.lua) - the rest goes to its capped goals.
+    local mentor = isMentor(charId)
+    if mentor then
+        chance = xi.worldbots.capped.MENTOR_SEEK * math.min(1, social + 0.3)
+    end
+
+    if math.randomFloat(0, 1) < chance then
         seekers[charId] =
         {
+            mentor = mentor,
             charId = charId,
             sub    = bot:getSubJob(),
             level  = bot:getMainLvl(),
@@ -373,11 +477,32 @@ end
 local function compose(anchor, candidates, size)
     local chosen, used, need = { anchor }, { [anchor.charId] = true }, {}
 
+    -- Friends first, strangers next, and nobody the anchor can't stand
+    -- (worldbots_relations.lua).
+    if xi.worldbots.relations then
+        candidates = xi.worldbots.relations.rankForParty(anchor.charId, candidates)
+    end
+
     for _, role in ipairs(COMPOSITION) do
         need[role] = (need[role] or 0) + 1
     end
 
     need[roleOfJob(anchor.job)] = (need[roleOfJob(anchor.job)] or 1) - 1
+
+    -- One mentor at most (worldbots_capped.lua) - unless the anchor is one:
+    -- a party of capped bots.
+    local mentors = anchor.mentor and -99 or 0
+    local function mentorOk(c)
+        return not c.mentor or mentors < 1
+    end
+
+    local function take(c)
+        table.insert(chosen, c)
+        used[c.charId] = true
+        if c.mentor then
+            mentors = mentors + 1
+        end
+    end
 
     -- First pass: fill the roles the party wants.
     for _, c in ipairs(candidates) do
@@ -386,9 +511,8 @@ local function compose(anchor, candidates, size)
         end
 
         local role = roleOfJob(c.job)
-        if not used[c.charId] and (need[role] or 0) > 0 then
-            table.insert(chosen, c)
-            used[c.charId] = true
+        if not used[c.charId] and mentorOk(c) and (need[role] or 0) > 0 then
+            take(c)
             need[role] = need[role] - 1
         end
     end
@@ -399,9 +523,8 @@ local function compose(anchor, candidates, size)
             break
         end
 
-        if not used[c.charId] then
-            table.insert(chosen, c)
-            used[c.charId] = true
+        if not used[c.charId] and mentorOk(c) then
+            take(c)
         end
     end
 
@@ -415,7 +538,7 @@ local function compose(anchor, candidates, size)
 
     if not healed then
         for _, c in ipairs(candidates) do
-            if not used[c.charId] and canHeal(c.job, c.sub) then
+            if not used[c.charId] and mentorOk(c) and canHeal(c.job, c.sub) then
                 if #chosen >= size then
                     for i = #chosen, 2, -1 do
                         if roleOfJob(chosen[i].job) == 'damage' then
@@ -427,8 +550,7 @@ local function compose(anchor, candidates, size)
                 end
 
                 if #chosen < size then
-                    table.insert(chosen, c)
-                    used[c.charId] = true
+                    take(c)
                 end
 
                 break
@@ -465,10 +587,10 @@ local function formParty(chosen, now, keepFirstAsLeader)
 
     local leader    = chosen[1]
     local memberIds = {}
-    local maxLevel  = leader.level
+    local minLevel  = leader.level
     for i = 2, #chosen do
         table.insert(memberIds, chosen[i].charId)
-        maxLevel = math.max(maxLevel, chosen[i].level)
+        minLevel = math.min(minLevel, chosen[i].level)
     end
 
     local joined = FormBotParty(leader.charId, memberIds)
@@ -497,7 +619,7 @@ local function formParty(chosen, now, keepFirstAsLeader)
         leaderId  = leader.charId,
         members   = members,
         roles     = designateRoles(list),
-        level     = maxLevel, -- the party's EXP level: its highest member (see party.huntLevel)
+        level     = minLevel, -- the party's level: its lowest member, all synced to it (see party.huntLevel)
         size      = #members,
         wantSize  = #members, -- the matchmaker raises this to what the party was formed for
         formedAt  = now,
@@ -543,7 +665,7 @@ local function sendToCamp(record, now)
     -- bolder and further afield than solo, more so when everyone's well geared.
     local camp = xi.worldbots.internal.pickLevelingZone(leaderBot, leaderBot:getZoneID())
     if camp == nil then
-        local zones = GetBotLevelingZones(record.level, leaderBot:getZoneID(), PARTY_GOAL_HOPS, record.size)
+        local zones = GetBotLevelingZones(record.level, leaderBot:getZoneID(), PARTY_GOAL_HOPS, record.size, leaderBot:getID())
         camp = zones[1] and zones[1].zoneId or leaderBot:getZoneID()
     end
     record.zoneId = camp
@@ -579,25 +701,50 @@ local function recruit(record, list, now)
         have[role] = (have[role] or 0) + 1
     end
 
+    local low, high = trueRange(record.leaderId)
+    low, high = low or record.level, high or record.level
+
+    local memberIds = {}
+    for _, m in ipairs(GetBotParty(record.leaderId) or {}) do
+        table.insert(memberIds, m.charId)
+    end
+
+    local mentored = hasMentor(memberIds)
+
     local fits = {}
     for _, c in ipairs(list) do
         if
             seekers[c.charId] and
-            math.abs(c.level - record.level) <= PARTY_LEVEL_SPREAD and
+            not (c.mentor and mentored) and
+            levelFits(c, low, high, PARTY_FORM_RANGE) and
             hopsBetween(leaderBot:getZoneID(), c.zoneId) <= PARTY_MAX_HOPS
         then
             table.insert(fits, c)
         end
     end
 
-    -- Missing roles first (no tank, no healer...), then longest waiting.
+    -- Missing roles first (no tank, no healer...), then the leader's friends,
+    -- then longest waiting. Nobody the leader can't stand (worldbots_relations.lua).
+    table.sort(fits, function(a, b)
+        return a.since < b.since
+    end)
+
+    if xi.worldbots.relations then
+        fits = xi.worldbots.relations.rankForParty(record.leaderId, fits)
+    end
+
+    local order = {}
+    for i, c in ipairs(fits) do
+        order[c.charId] = i
+    end
+
     table.sort(fits, function(a, b)
         local aMissing, bMissing = have[roleOfJob(a.job)] == nil, have[roleOfJob(b.job)] == nil
         if aMissing ~= bMissing then
             return aMissing
         end
 
-        return a.since < b.since
+        return order[a.charId] < order[b.charId]
     end)
 
     local room, ids = math.min(record.wantSize, PARTY_MAX_SIZE) - leaderBot:getPartySize(), {}
@@ -661,6 +808,7 @@ function party.matchmake(now)
         if
             bot == nil or
             bot:getPartySize() > 1 or
+            (xi.worldbots.campaign and not xi.worldbots.campaign.allowsParty(bot)) or
             now >= s.since + (s.level >= PARTY_FIRST_LEVEL and SEEK_TIMEOUT_SEC_13 or SEEK_TIMEOUT_SEC)
         then
             seekers[id] = nil
@@ -690,7 +838,8 @@ function party.matchmake(now)
                 if
                     c.charId ~= anchor.charId and
                     seekers[c.charId] and
-                    math.abs(c.level - anchor.level) <= PARTY_LEVEL_SPREAD and
+                    (anchor.mentor and c.mentor or not anchor.mentor) and -- a mentor only anchors a capped party
+                    levelFits(c, anchor.level - PARTY_FORM_RANGE / 2, anchor.level + PARTY_FORM_RANGE / 2, PARTY_FORM_RANGE) and
                     hopsBetween(anchor.zoneId, c.zoneId) <= PARTY_MAX_HOPS
                 then
                     table.insert(candidates, c)
@@ -733,9 +882,32 @@ function party.forceForm(charIds, now)
     return record
 end
 
+-- GM: breaks up every bot party (whose leader is in zoneId, if given).
+-- Returns how many.
+function party.disbandAll(now, zoneId)
+    local list = {}
+    for _, record in pairs(parties) do
+        local leader = GetPlayerByID(record.leaderId)
+        if zoneId == nil or (leader and leader:getZoneID() == zoneId) then
+            table.insert(list, record)
+        end
+    end
+
+    for _, record in ipairs(list) do
+        party.disband(record, now)
+    end
+
+    return #list
+end
+
 -- Breaks the party up and sends everyone back to their own goals.
 function party.disband(record, now)
     local api     = xi.worldbots.internal
+
+    -- How the session went changes how they feel about each other (worldbots_relations.lua).
+    if xi.worldbots.relations then
+        pcall(xi.worldbots.relations.onPartyEnded, record, now)
+    end
     local minutes = math.floor((now - record.formedAt) / 60)
     for _, id in ipairs(record.members) do
         local member = GetPlayerByID(id)
@@ -795,6 +967,13 @@ local function everyoneReady(bot, charId, record)
     local waiting  = {}
     local readyHpp = partyHasHealer(engine) and READY_HPP or READY_HPP_NO_HEALER
 
+    -- Personality: a reckless leader pulls before everyone's topped up, a
+    -- careful one waits for more (worldbots_relations.lua).
+    if xi.worldbots.relations then
+        local reckless = xi.worldbots.relations.trait(bot, 'reckless')
+        readyHpp = math.max(40, math.min(100, readyHpp + math.floor((0.5 - reckless) * 30)))
+    end
+
     -- The leader too: with nobody to cure it, it rests to full before pulling.
     if bot:getHPP() < readyHpp then
         table.insert(waiting, charId)
@@ -847,8 +1026,111 @@ function party.readyToPull(bot, charId, now)
     return false
 end
 
+-----------------------------------
+-- A good party holds together. Once it has been going a while
+-- (GOOD_JUDGED_AFTER_SEC) and its EXP/hour is good for its level, it stays
+-- together for at least HOLD_MIN_SEC from forming - and, past its planned
+-- end, for HOLD_EXTEND_SEC at a time while it stays good: nobody leaves to
+-- buy spells, change jobs or log off, and levels drifting apart don't end
+-- it. Unless deaths have broken it: DEATHS_BREAK deaths (or half the party,
+-- if more) within DEATH_WINDOW_SEC, or half of it lying dead at once - then
+-- the normal rules apply again.
+-----------------------------------
+local GOOD_JUDGED_AFTER_SEC = 10 * 60
+local GOOD_EXP_PER_LEVEL    = 120     -- per member per hour, per level of the party (16: 1,920/hour)
+local HOLD_MIN_SEC          = 60 * 60
+local HOLD_EXTEND_SEC       = 30 * 60
+local DEATH_WINDOW_SEC      = 20 * 60
+local DEATHS_BREAK          = 2
+
+-- EXP per member per hour since the party formed (or since this was first
+-- asked - after a reload), from the engine's running hunt totals.
+function party.expRate(record, now)
+    record.expBase  = record.expBase or {}
+    record.expSince = record.expSince or now
+
+    local gained, counted = 0, 0
+    for _, id in ipairs(record.members) do
+        local total = (GetBotHuntTotal(id) or {}).exp or 0
+        if record.expBase[id] == nil then
+            record.expBase[id] = total -- joined (or first seen) now
+        end
+
+        gained  = gained + math.max(0, total - record.expBase[id])
+        counted = counted + 1
+    end
+
+    local hours = (now - record.expSince) / 3600
+    if counted == 0 or hours <= 0 then
+        return 0
+    end
+
+    return gained / counted / hours
+end
+
+-- A party member died (worldbots.lua deathStep).
+function party.noteDeath(bot, charId, now)
+    local record = party.get(bot, charId, now)
+    if record then
+        record.deaths = record.deaths or {}
+        table.insert(record.deaths, now)
+    end
+end
+
+-- Have deaths stopped the party working?
+local function brokenByDeaths(record, now)
+    local recent = 0
+    for _, at in ipairs(record.deaths or {}) do
+        if now - at <= DEATH_WINDOW_SEC then
+            recent = recent + 1
+        end
+    end
+
+    if recent >= math.max(DEATHS_BREAK, math.ceil(#record.members / 2)) then
+        return true
+    end
+
+    local engine = GetBotParty(record.leaderId)
+    if engine then
+        local dead = 0
+        for _, m in ipairs(engine) do
+            dead = dead + (m.dead and 1 or 0)
+        end
+
+        if dead * 2 >= #engine then
+            return true
+        end
+    end
+
+    return false
+end
+
+-- Good EXP/hour for its level, and working (not broken by deaths)?
+local function goingWell(record, now)
+    if now < (record.formedAt or now) + GOOD_JUDGED_AFTER_SEC then
+        return false
+    end
+
+    return party.expRate(record, now) >= GOOD_EXP_PER_LEVEL * (record.level or 1) and not brokenByDeaths(record, now)
+end
+
+-- Should the bot's party hold together right now (nobody leaves)?
+function party.holdsTogether(bot, charId, now)
+    local record = party.get(bot, charId, now)
+    return record ~= nil and goingWell(record, now)
+end
+
 -- Leader housekeeping: session over, or levels drifted too far apart.
 local function leaderCheck(record, now)
+    local good = goingWell(record, now)
+    if good then
+        -- At least an hour together, and on past the planned end while it stays good.
+        record.untilTime = math.max(record.untilTime, (record.formedAt or now) + HOLD_MIN_SEC)
+        if now >= record.untilTime - CHECK_INTERVAL_SEC then
+            record.untilTime = now + HOLD_EXTEND_SEC
+        end
+    end
+
     if now >= record.untilTime then
         party.disband(record, now)
         return
@@ -860,20 +1142,17 @@ local function leaderCheck(record, now)
         return
     end
 
-    local low, high = 99, 0
-    for _, m in ipairs(engine) do
-        low  = math.min(low, m.level)
-        high = math.max(high, m.level)
-    end
-
     record.size = #engine
 
-    -- Someone out-levelled the rest: end it; else keep aiming at the highest
-    -- level (it rises as members level up).
-    if high - low > PARTY_LEVEL_SPREAD + 2 then
+    -- Everyone is synced to its lowest member, so it hunts at that level (it
+    -- rises as the lowest levels up). Only drifting further apart than
+    -- PARTY_BREAK_RANGE - members levelling at very different speeds - ends a
+    -- party, and not while it's going well.
+    local low, high = trueRange(record.leaderId)
+    if low and high and high - low > PARTY_BREAK_RANGE and not good then
         party.disband(record, now)
-    elseif high ~= record.level then
-        record.level = high
+    elseif low and low ~= record.level then
+        record.level = low
     end
 end
 
@@ -900,6 +1179,25 @@ function party.setCampSpot(bot, charId, spot, now)
     end
 
     record.spot = { x = spot.x, y = spot.y, z = spot.z }
+end
+
+-- A leader away from the party's camp zone without having chosen to leave it -
+-- killed and home-pointed, or warped home when it got stuck - goes back there
+-- rather than picking somewhere new: the party is waiting for it (memberStep).
+-- nil = no camp to go back to, or one that keeps killing it (worldbots_memory:
+-- pick a new one; setDestination moves the party there).
+function party.campToReturnTo(bot, charId, now)
+    local record = party.get(bot, charId, now)
+    if record == nil or record.leaderId ~= charId or record.zoneId == nil or record.zoneId == bot:getZoneID() then
+        return nil
+    end
+
+    local mem = xi.worldbots.memory
+    if mem and mem.avoid(bot, mem.ZONE, record.zoneId, now) then
+        return nil
+    end
+
+    return record.zoneId
 end
 
 -- Points the bot's goal at the leader's zone (if it isn't already).
@@ -941,8 +1239,26 @@ local function memberStep(bot, charId, state, now, moving, record)
         now >= (state.nextPartyCheckAt or 0)
     then
         state.nextPartyCheckAt = now + CHECK_INTERVAL_SEC
-        if xi.worldbots.jobs.plan(bot, charId, state) then
+        if not goingWell(record, now) and xi.worldbots.jobs.plan(bot, charId, state) then
             xi.worldbots.log.leftParty(bot, 'to change jobs', math.floor((now - record.formedAt) / 60))
+            LeaveBotParty(charId)
+            memberOf[charId] = nil
+            state.goal = nil
+            return false
+        end
+    end
+
+    -- A Puppetmaster whose automaton is long overdue a refit (never fitted, or
+    -- 10+ levels behind): off to Shamarhaan - between fights, unless hired.
+    -- planning then sends it there (worldbots.lua, the 'workshop' goal).
+    if
+        not xi.worldbots.hire.isHired(state) and
+        not bot:isEngaged() and
+        now >= (state.nextRefitCheckAt or 0)
+    then
+        state.nextRefitCheckAt = now + CHECK_INTERVAL_SEC
+        if xi.worldbots.pets and xi.worldbots.pets.overdueRefit and xi.worldbots.pets.overdueRefit(bot, charId, state, now) then
+            xi.worldbots.log.leftParty(bot, 'to refit its automaton', math.floor((now - record.formedAt) / 60))
             LeaveBotParty(charId)
             memberOf[charId] = nil
             state.goal = nil
@@ -982,6 +1298,30 @@ local function memberStep(bot, charId, state, now, moving, record)
         return not bot:isEngaged()
     end
 
+    -- Leader gone from the party's camp zone while this bot is in it - killed
+    -- and home-pointed, or warped home stuck: it's coming back
+    -- (party.campToReturnTo), so wait here rather than trail it home. (A leader
+    -- choosing a new camp moves record.zoneId - then this bot follows.)
+    if leader.zoneId ~= bot:getZoneID() and record.zoneId and bot:getZoneID() == record.zoneId then
+        followGoal(charId, state, record.zoneId)
+        state.goal.settled   = true
+        state.goal.untilTime = now + 24 * 60 * 60
+        state.travel, state.walk = nil, nil
+
+        state.waitSpot = state.waitSpot or { x = bot:getXPos(), y = bot:getYPos(), z = bot:getZPos() }
+        local spot = state.waitSpot
+        if not moving and not bot:isEngaged() then
+            local dx, dz = spot.x - bot:getXPos(), spot.z - bot:getZPos()
+            if math.sqrt(dx * dx + dz * dz) > FOLLOW_FAR_YALMS then
+                WalkBotTo(charId, spot.x, spot.y, spot.z)
+            end
+        end
+
+        return not bot:isEngaged()
+    end
+
+    state.waitSpot = nil
+
     -- Leader in another zone: travel there (the normal goal routing does it).
     -- Moving as a unit, it's only a step behind.
     if leader.zoneId ~= bot:getZoneID() then
@@ -1015,6 +1355,11 @@ local function memberStep(bot, charId, state, now, moving, record)
         end
     end
 
+    -- (A pure caster low on MP sits this one out and rests - see magic.partyRest.)
+    if fighter and xi.worldbots.magic.staysOutOfMelee(bot) then
+        fighter = nil
+    end
+
     if fighter then
         if state.healing then
             SetBotHealing(charId, false)
@@ -1045,7 +1390,7 @@ local function memberStep(bot, charId, state, now, moving, record)
             not moving and
             (bot:getHPP() < party.restBelowHpp(bot, charId, now) or (bot:getMaxMP() > 0 and bot:getMPP() < MEMBER_REST_MPP))
         then
-            SetBotHealing(charId, true)
+            xi.worldbots.startResting(bot, charId)
             state.healing = true
             return true
         end
@@ -1063,6 +1408,7 @@ local function memberStep(bot, charId, state, now, moving, record)
             state.nextRoleActAt = now + 1
             xi.worldbots.gear.base(bot, charId, state)
             if
+                (xi.worldbots.pets and xi.worldbots.pets.upkeep(bot, charId, state, now)) or
                 xi.worldbots.magic.idle(bot, charId, state, now) or
                 xi.worldbots.roles.act(bot, charId, state, now, false)
             then
@@ -1169,6 +1515,25 @@ function party.holdForParty(bot, charId, state, now)
     state.gatherWalking, state.gatherHolding = nil, nil
 
     local ready, behind = together(bot, charId, REGROUP_YALMS, record)
+
+    -- On its way back to the camp zone (after a death or getting stuck):
+    -- members waiting there aren't behind - don't stand about for them.
+    if not ready and record.zoneId and bot:getZoneID() ~= record.zoneId then
+        local zoneOf = {}
+        for _, m in ipairs(GetBotParty(charId) or {}) do
+            zoneOf[m.charId] = m.zoneId
+        end
+
+        local still = {}
+        for _, id in ipairs(behind) do
+            if zoneOf[id] ~= record.zoneId then
+                table.insert(still, id)
+            end
+        end
+
+        ready, behind = #still == 0, still
+    end
+
     if ready then
         if record.regroupSince then
             record.regroupSince = nil
@@ -1193,11 +1558,12 @@ function party.holdForParty(bot, charId, state, now)
 end
 
 -----------------------------------
--- Level sync: in a bot party, everyone above the leader's level is synced down
--- to it (a Level Restriction, as FFXI's Level Sync does), so a wide spread of
--- levels still fights - and earns EXP - as one party at the leader's level.
--- The leader never is. Leaving the party lifts it. Hired bots are synced to
--- their player instead (worldbots_hire.lua).
+-- Level sync: in a bot party, everyone above its lowest member's level is
+-- synced down to it (a Level Restriction, as FFXI's Level Sync does), leader
+-- included, so a wide spread of levels still fights - and earns EXP - as one
+-- party at the lowest level, and nobody is out of their depth. Leaving the
+-- party lifts it. Hired bots are synced to their player instead
+-- (worldbots_hire.lua).
 -----------------------------------
 local SYNC_CHECK_SEC = 10
 
@@ -1209,11 +1575,12 @@ function party.syncStep(bot, charId, state, now)
     state.nextSyncCheckAt = now + SYNC_CHECK_SEC
 
     local record = bot:getPartySize() > 1 and party.get(bot, charId, now) or nil
-    local want   = 0
-    if record and record.leaderId ~= charId then
-        local leaderLevel = GetBotTrueLevel(record.leaderId)
-        if leaderLevel > 0 and GetBotTrueLevel(charId) > leaderLevel then
-            want = leaderLevel
+    local want, lowestId = 0, nil
+    if record then
+        local low
+        low, lowestId = lowestTrueLevel(record.leaderId)
+        if low and low > 0 and GetBotTrueLevel(charId) > low then
+            want = low
         end
     end
 
@@ -1226,7 +1593,8 @@ function party.syncStep(bot, charId, state, now)
     if want ~= (state.partySync or 0) then
         state.partySync = want ~= 0 and want or nil
         if want ~= 0 then
-            xi.worldbots.log.synced(bot, want, GetPlayerByID(record.leaderId) and GetPlayerByID(record.leaderId):getName() or 'the party leader')
+            local lowest = lowestId and GetPlayerByID(lowestId)
+            xi.worldbots.log.synced(bot, want, lowest and lowest:getName() or 'the party')
         end
     end
 end
@@ -1243,6 +1611,7 @@ local PULL_ARRIVE_YALMS    = 6   -- back this close to camp: turn and fight
 local PULL_APPROACH_MAX    = 45  -- seconds to reach and hit the target before giving up on it
 local PULL_RETURN_MAX      = 25  -- seconds to bring it home before just fighting
 local PULL_RETURN_MIN_HPP  = 40  -- puller lower than this on the way back: fight now
+local PULL_APPROACH_MIN_HPP = 50 -- puller lower than this on the way out: give up the pull and rest
 local PULL_ENGAGE_YALMS    = 25  -- engage from here (the engine allows < 30)
 
 -- The mob the party's puller is bringing in right now (members leave it alone
@@ -1318,7 +1687,13 @@ function party.pullStep(bot, charId, state, now)
             return true
         end
 
-        if now >= pull.since + PULL_APPROACH_MAX then
+        -- Out of time, or too hurt to be going out for more: drop it (the
+        -- puller rests first - worldbots.lua combatStep).
+        if now >= pull.since + PULL_APPROACH_MAX or bot:getHPP() < PULL_APPROACH_MIN_HPP then
+            if bot:isEngaged() then
+                bot:disengage()
+            end
+
             endPull(bot, charId, state, now)
             return false
         end
@@ -1381,6 +1756,11 @@ function party.assistStep(bot, charId, state, now)
     state.assistUntil = nil
 
     state.nextAssistCheckAt = now + ASSIST_CHECK_SEC
+
+    -- A pure caster low on MP rests rather than joining the melee.
+    if xi.worldbots.magic.staysOutOfMelee(bot) then
+        return false
+    end
 
     local threat = FindBotPartyThreat(charId, ASSIST_RANGE_YALMS)
     if threat == nil then
@@ -1452,6 +1832,21 @@ function party.step(bot, charId, state, now, moving)
     end
 
     if record.leaderId == charId then
+        -- An NM camp picked before the party formed (or by older code): drop
+        -- it - the party's here for EXP - and pick a camp for everyone.
+        if state.goal and state.goal.kind == 'nm' then
+            state.goal = nil
+        end
+
+        -- Levelling somewhere the party has outgrown (a starter zone - picked
+        -- solo, or before the cap came down): pick again - out into the open.
+        if
+            state.goal and state.goal.kind == 'level' and not bot:isEngaged() and
+            xi.worldbots.outgrownZone and xi.worldbots.outgrownZone(bot, state.goal.zoneId)
+        then
+            state.goal = nil
+        end
+
         if now >= (state.nextPartyCheckAt or 0) then
             state.nextPartyCheckAt = now + CHECK_INTERVAL_SEC
             leaderCheck(record, now)
@@ -1461,6 +1856,30 @@ function party.step(bot, charId, state, now, moving)
     end
 
     return memberStep(bot, charId, state, now, moving, record)
+end
+
+-- The party record as the AI sees it, for the live view (worldbots.lua watchNote).
+function party.debugLine(bot, charId, now)
+    local record = party.get(bot, charId, now)
+    if record == nil then
+        return seekers[charId] and 'party: none (seeking)' or nil
+    end
+
+    local excused = {}
+    for id in pairs(record.excused or {}) do
+        table.insert(excused, tostring(id))
+    end
+
+    local rate = party.expRate(record, now)
+    return string.format('party exp/hr=%d good=%s leader=%s me=%s zone=%s assembled=%s spot=%s rally=%s gatherFor=%s regroupFor=%s pulling=%s excused=[%s] members=%d',
+        math.floor(rate), tostring(goingWell(record, now)),
+        tostring(record.leaderId), record.leaderId == charId and 'leader' or (record.roles[charId] or '?'), tostring(record.zoneId),
+        tostring(record.assembled or false),
+        record.spot and string.format('(%.0f,%.0f,%.0f)', record.spot.x, record.spot.y, record.spot.z) or '-',
+        record.rally and string.format('(%.0f,%.0f,%.0f)', record.rally.x, record.rally.y, record.rally.z) or '-',
+        record.gatherSince and tostring(now - record.gatherSince) .. 's' or '-',
+        record.regroupSince and tostring(now - record.regroupSince) .. 's' or '-',
+        tostring(record.pulling), table.concat(excused, ','), #record.members)
 end
 
 -- One-line summary for !worldbot party.

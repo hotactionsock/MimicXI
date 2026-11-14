@@ -13,45 +13,92 @@ xi.fate = xi.fate or {}
 -----------------------------------
 xi.fate.settings =
 {
+    -- Master switch. false = no FATE starts anywhere, and any FATE that is
+    -- running is shut down quietly (no callout, no chest) the next time its
+    -- zone ticks. Set back to true to turn FATEs on again.
+    ENABLED          = false, -- off while the world bots are being worked on
+
     CHEST_DURATION   = 300,   -- seconds chest persists after resolution
     SCHEDULER_PERIOD = 60,    -- minimum seconds between scheduler ticks per zone
-    DEFAULT_CHANCE   = 0.30,  -- default per-tick spawn probability
+    DEFAULT_CHANCE   = 0.15,  -- default per-tick spawn probability
     DEFAULT_COOLDOWN = 600,   -- default seconds between FATEs in a zone
+
+    -- Boss max HP is a function of the FATE's level ONLY - the base mob a boss clones
+    -- (its job/family/template) contributes nothing to HP. Anchors are { level, HP } for a
+    -- 1-star boss at the 1-player baseline; levels in between are linearly interpolated.
+    BOSS_HP_BY_LEVEL =
+    {
+        {  1,   150 },
+        { 10,  1100 },
+        { 20,  3000 },
+        { 30,  5500 },
+        { 40,  8000 },
+        { 50, 11000 },
+        { 60, 14500 },
+        { 75, 20000 },
+        { 99, 32000 },
+    },
+
+    -- HP multiplier per boss star rating (def.bossStars, default 1). Applied on top of the
+    -- level table. Player-count and dynamic-difficulty scaling stack on top of this.
+    BOSS_STAR_HP_MULT = { [1] = 1, [2] = 3, [3] = 8 },
+
+    -- Defaults for events that opt into a kill trigger (def.killTrigger = true, or a table
+    -- overriding any of these). The event stops rolling the random spawn chance. Instead, while
+    -- it is idle (off cooldown), each OTHER FATE that activates in the zone has `chance` to carry
+    -- ONE `name` mob at that FATE's level; killing `kills` of them (zone-wide) fires the event's
+    -- pre-announce. templateZoneId is resolved lazily (see getTriggerCfg) so this table doesn't
+    -- depend on xi.zone being loaded yet.
+    KILL_TRIGGER =
+    {
+        name           = 'Damselfly',
+        templateName   = 'Damselfly',
+        templateZone   = 'VALKURM_DUNES',  -- key into xi.zone; Damselfly's template lives in Valkurm Dunes' mobs.yaml
+        kills          = 25,               -- kills (any players, whole zone) needed to fire the event
+        chance         = 0.10,             -- per host FATE activation
+    },
 }
 
+-- NOTE: every runtime registry below uses `or {}` on purpose. The file watcher hot-reloads this
+-- file on save, and resetting these to {} at that point wipes the zone event definitions, entry
+-- NPCs and mob entities while pre-announce/respawn timers and server-var state are still live -
+-- pending FATEs then silently never fire (timers can't find their event def).
 -- Zone event definitions - populated by fate_zones/ files
-xi.fate.zones = {}
+xi.fate.zones = xi.fate.zones or {}
 
 -- In-memory participant registry: [zoneID][eventIdx] = { [playerID] = true }
-xi.fate.participants = {}
+xi.fate.participants = xi.fate.participants or {}
 
 -- Players who have the FATETracker addon: [playerID] = true
 -- Populated by !fateaddon register; cleared on zone-out / logout.
-xi.fate.addonUsers = {}
+xi.fate.addonUsers = xi.fate.addonUsers or {}
 
 -- Entry NPC entity references: [zoneID][eventIdx] = entity
-xi.fate.entryNPCs = {}
+xi.fate.entryNPCs = xi.fate.entryNPCs or {}
 
 -- Chest NPC entity references: [zoneID][eventIdx] = entity
-xi.fate.chestNPCs = {}
+xi.fate.chestNPCs = xi.fate.chestNPCs or {}
 
 -- Mob entity references: [zoneID][eventIdx] = { {entity, spawnPt}, ... }
-xi.fate.mobEntities = {}
+xi.fate.mobEntities = xi.fate.mobEntities or {}
 
 -- Scheduler rate limiter: [zoneID] = last tick unix timestamp
-xi.fate.lastTick = {}
+xi.fate.lastTick = xi.fate.lastTick or {}
 
 -- Leash rate limiter: [zoneID] = last leash check unix timestamp
-xi.fate.lastLeashTick = {}
+xi.fate.lastLeashTick = xi.fate.lastLeashTick or {}
 
 -- Superboss tombstone data (in-memory, lives as long as the tombstone NPC): [eventID] = data table
-xi.fate.tombstones = {}
+xi.fate.tombstones = xi.fate.tombstones or {}
 
 -- Collection-point NPC entity references: [zoneID][eventIdx] = { npc, npc, ... }
-xi.fate.collectNPCs = {}
+xi.fate.collectNPCs = xi.fate.collectNPCs or {}
 
 -- Defense target NPC entity references: [zoneID][eventIdx] = { npc, npc, npc }
-xi.fate.defenseTargetNPCs = {}
+xi.fate.defenseTargetNPCs = xi.fate.defenseTargetNPCs or {}
+
+-- Kill-trigger carrier mobs: [zoneID] = { gatedIdx = <trigger event>, cfg = <settings>, hosts = { [hostEventIdx] = { entity = mob } } }
+xi.fate.triggerMobs = xi.fate.triggerMobs or {}
 
 
 -----------------------------------
@@ -106,6 +153,7 @@ local function sbRageKey(z,i)        return string.format("[SBOSS][%d][%d]Rage",
 local function sbPersonalCoolKey(id) return string.format("[SBOSS][%s]Personal",      id)      end  -- char var, last loot timestamp
 
 local function momentumKey(z)        return string.format("[FATE][%d]Streak",          z)        end  -- server var, consecutive victories
+local function triggerKillsKey(z, i) return string.format("[FATE][%d][%d]TriggerKills", z, i)   end  -- server var, carrier-mob kills toward the kill trigger
 local function dynDiffKey(z, i)      return string.format("[FATE][%d][%d]DynDiff",     z, i)     end  -- server var, dynamic difficulty tier
 local function collectCountKey(z, i) return string.format("[FATE][%d][%d]CollectN",    z, i)     end  -- char var, personal collection count
 
@@ -230,7 +278,17 @@ xi.fate.onWS      = function(player, wsID, zoneID, eventIdx)
     local credited = creditedPlayer(player)
     if credited then xi.fate.addScore(credited, zoneID, eventIdx, "ws", SCORE_WS) end
 end
-xi.fate.onMelee   = function(target, zoneID, eventIdx)           end
+-- Fires once per combat AI tick while a FATE mob is engaged (see onMobFight
+-- below) - was a no-op despite SCORE_MELEE and every job's "melee" weight in
+-- xi.fate.jobWeights already being defined for exactly this. Left unwired,
+-- basic melee swings (most jobs' primary damage source, and often ALL of a
+-- solo fight's damage) earned zero score - only weaponskills/magic/abilities/
+-- the kill did, capping a melee-heavy solo player's score in the low teens
+-- regardless of how much of the mob's HP they actually accounted for.
+xi.fate.onMelee   = function(target, zoneID, eventIdx)
+    local credited = creditedPlayer(target)
+    if credited then xi.fate.addScore(credited, zoneID, eventIdx, "melee", SCORE_MELEE) end
+end
 
 -- Calls a named function from a FATE mob's zone script, if one exists.
 -- Dynamic entities are named "DE_<prefix><base>" so we strip the DE_ prefix
@@ -513,7 +571,7 @@ end
 xi.fate.notify = function(zone, eventDef, zoneID, eventIdx)
     local n         = xi.fate.getScaleN(zoneID, eventIdx)
     local scaleStr  = n > 1 and string.format(" [%dp scale]", n) or ""
-    local stars   = eventDef.superboss and 5 or (eventDef.isBoss and (eventDef.bossStars or 1) or 0)
+    local stars   = eventDef.superboss and 5 or ((eventDef.isBoss or eventDef.bossStars) and (eventDef.bossStars or 1) or 0)
     local bossStr = stars > 0 and (string.rep(string.char(0x81, 0x9A), stars) .. " ") or ""
     local posStr = eventDef.mapPos and string.format(" at (%s)", eventDef.mapPos) or ""
     local msg = string.format("[FATE] %s%s (Lv%d)%s has begun! Approach the marker%s to participate.", bossStr, eventDef.name, eventDef.level, scaleStr, posStr)
@@ -542,13 +600,14 @@ xi.fate.spawnMobs = function(zoneID, eventIdx)
     local hpPct  = 100 + (n - 1) * 50
     local dmgPct = 100 + (n - 1) * 15
 
-    if def.isBoss then
+    -- Star-based HP is applied to the boss's max HP directly (see getBossMaxHP), so only
+    -- damage scales through here.
+    -- (bossStars also works on a non-isBoss event, e.g. a chain link that spawns a starred boss.)
+    if def.isBoss or def.bossStars then
         local stars = def.bossStars or 1
         if stars == 2 then
-            hpPct  = math.floor(hpPct  * 2)
             dmgPct = math.floor(dmgPct * 1.9)
         elseif stars >= 3 then
-            hpPct  = math.floor(hpPct  * 3)
             dmgPct = math.floor(dmgPct * 2.5)
         end
     end
@@ -582,6 +641,56 @@ xi.fate.spawnMobs = function(zoneID, eventIdx)
     end
 end
 
+-- Base (1-star, 1-player) boss HP for a FATE level, from settings.BOSS_HP_BY_LEVEL.
+xi.fate.getBossBaseHP = function(level)
+    local anchors = xi.fate.settings.BOSS_HP_BY_LEVEL
+    local first   = anchors[1]
+    local last    = anchors[#anchors]
+    if level <= first[1] then return first[2] end
+    if level >= last[1]  then return last[2]  end
+    for i = 2, #anchors do
+        local lo, hi = anchors[i - 1], anchors[i]
+        if level <= hi[1] then
+            return lo[2] + (hi[2] - lo[2]) * (level - lo[1]) / (hi[1] - lo[1])
+        end
+    end
+    return last[2]
+end
+
+-- Max HP for a boss entry, or nil for non-boss entries (which keep the native mob HP).
+-- HP comes from the FATE's level and star rating, never from the cloned base mob.
+-- entry.targetHP, if set, replaces the level table as the 1-star/1-player baseline
+-- (superbosses use this; stars don't apply to them). hpPct carries player-count and
+-- dynamic-difficulty scaling.
+xi.fate.getBossMaxHP = function(entry, def, hpPct)
+    if not entry.isBoss then return nil end
+
+    local base     = entry.targetHP or xi.fate.getBossBaseHP(def.level)
+    local starMult = 1
+    if not def.superboss then
+        local mults = xi.fate.settings.BOSS_STAR_HP_MULT
+        starMult = mults[math.min(def.bossStars or 1, #mults)] or 1
+    end
+
+    return math.max(1, math.floor(base * starMult * hpPct / 100))
+end
+
+-- Re-applies a boss entry's level/star-based max HP. Needed after every spawn()/setMobLevel(),
+-- which recompute max HP from the base mob's job and level.
+xi.fate.applyBossHP = function(mob, entry)
+    if entry and entry.bossMaxHP then
+        mob:setMaxHP(entry.bossMaxHP)
+    end
+end
+
+xi.fate.findMobEntry = function(mob, zoneID, eventIdx)
+    local entries = xi.fate.mobEntities[zoneID] and xi.fate.mobEntities[zoneID][eventIdx]
+    for _, entry in ipairs(entries or {}) do
+        if entry.entity:getID() == mob:getID() then return entry end
+    end
+    return nil
+end
+
 -- Spawn a single mob entry with the given scaling percentages.
 -- Shared by spawnMobs (regular FATEs) and spawnWave (superboss waves).
 xi.fate.spawnMobEntry = function(entry, hpPct, dmgPct, eventIdx, zoneID, def)
@@ -607,18 +716,24 @@ xi.fate.spawnMobEntry = function(entry, hpPct, dmgPct, eventIdx, zoneID, def)
     mob:setMobMod(xi.mobMod.BASE_DAMAGE_MULTIPLIER, dmgScale)
     mob:setSpawn(entry.spawnPt[1], entry.spawnPt[2], entry.spawnPt[3], entry.spawnPt[4] or 0)
     mob:setDropID(0)
-    DisallowRespawn(mob:getID(), false)
+    -- DisallowRespawn(id, false) sets m_AllowRespawn = true (the parameter is
+    -- inverted from what it looks like) - that opts this mob into the engine's
+    -- OWN native respawn-after-death handling (CDespawnState registers it with
+    -- the zone's spawnHandler whenever m_AllowRespawn is true), racing against
+    -- and bypassing every bit of FATE's own respawn logic below: it ignores
+    -- xi.fate.isActive entirely (mobs kept coming back after the FATE ended)
+    -- and its native respawn resets state without restoring fateEventIdx/
+    -- fateZoneID, so kills off a natively-respawned mob never reach onKill.
+    -- FATE mobs must stay on m_AllowRespawn = false for their entire lifetime
+    -- (set once in initFATEEvent) - never call DisallowRespawn(id, false) here.
     mob:spawn()
-    print(string.format("[FATE DEBUG] spawnMobEntry: %s id=%d targid=%d pos=(%.2f,%.2f,%.2f) isSpawned=%s isAlive=%s status=%s untargetable=%s",
-        mob:getName(), mob:getID(), mob:getTargID(),
-        mob:getXPos(), mob:getYPos(), mob:getZPos(),
-        tostring(mob:isSpawned()), tostring(mob:isAlive()), tostring(mob:getStatus()), tostring(mob:getUntargetable())))
     mob:setLocalVar("fateEventIdx", eventIdx)
     mob:setLocalVar("fateZoneID",   zoneID)
     mob:setMobLevel(def.level)
+    entry.bossMaxHP = xi.fate.getBossMaxHP(entry, def, hpPct)
+    xi.fate.applyBossHP(mob, entry)
     mob:setLocalVar("NO_CASKET", 1)
     mob:setCallForHelpBlocked(true)
-    mob:setRespawnTime(30)
     mob:setHP(mob:getMaxHP())
     mob:updateHealth()
 
@@ -751,8 +866,12 @@ xi.fate.leashMobs = function(zoneID)
                         local zID = m:getLocalVar("fateZoneID")
                         local i   = m:getLocalVar("fateEventIdx")
                         if not xi.fate.isActive(zID, i) then return end
-                        DisallowRespawn(m:getID(), false)
+                        -- Not DisallowRespawn(id, false) - see spawnMobEntry's comment.
+                        -- That sets m_AllowRespawn = true and hands this mob to the
+                        -- engine's native respawn handler instead of keeping it under
+                        -- FATE control.
                         m:spawn()
+                        xi.fate.applyBossHP(m, xi.fate.findMobEntry(m, zID, i))
                         m:setHP(m:getMaxHP())
                         m:updateHealth()
                     end)
@@ -764,6 +883,31 @@ xi.fate.leashMobs = function(zoneID)
     end
 end
 
+-- Actually applies a quickRespawn - factored out so the timer below can
+-- retry it once without duplicating the whole respawn body.
+xi.fate.finishQuickRespawn = function(m)
+    local zID = m:getLocalVar("fateZoneID")
+    local i   = m:getLocalVar("fateEventIdx")
+    if not xi.fate.isActive(zID, i) then return end
+    local def = xi.fate.getEventDef(zID, i)
+    m:spawn()
+    m:setLocalVar("fateEventIdx", i)
+    m:setLocalVar("fateZoneID",   zID)
+    m:setDropID(0)
+    m:setLocalVar("NO_CASKET", 1)
+    m:setCallForHelpBlocked(true)
+    -- Do NOT call DisallowRespawn(id, false) here - see the comment in
+    -- spawnMobEntry. It sets m_AllowRespawn = true, opting this mob into the
+    -- engine's native respawn-after-death handling, which ignores
+    -- xi.fate.isActive and doesn't restore fateEventIdx/fateZoneID - exactly
+    -- what caused mobs to keep respawning after the FATE ended and stop
+    -- crediting kills. FATE mobs must stay on m_AllowRespawn = false always.
+    if def then m:setMobLevel(def.level) end
+    xi.fate.applyBossHP(m, xi.fate.findMobEntry(m, zID, i))
+    m:setHP(m:getMaxHP())
+    m:updateHealth()
+end
+
 -- Quickly respawn a mob at a random spawn point in its event pool.
 -- Used for non-counting kills so the FATE pool stays full for registered players.
 xi.fate.quickRespawn = function(mob, zoneID, eventIdx)
@@ -773,20 +917,20 @@ xi.fate.quickRespawn = function(mob, zoneID, eventIdx)
         mob:setSpawn(pt[1], pt[2], pt[3], pt[4] or 0)
     end
     mob:timer(20000, function(m)
-        local zID = m:getLocalVar("fateZoneID")
-        local i   = m:getLocalVar("fateEventIdx")
-        if not xi.fate.isActive(zID, i) then return end
-        local def = xi.fate.getEventDef(zID, i)
-        m:spawn()
-        m:setLocalVar("fateEventIdx", i)
-        m:setLocalVar("fateZoneID",   zID)
-        m:setDropID(0)
-        m:setLocalVar("NO_CASKET", 1)
-        m:setCallForHelpBlocked(true)
-        DisallowRespawn(m:getID(), false)
-        if def then m:setMobLevel(def.level) end
-        m:setHP(m:getMaxHP())
-        m:updateHealth()
+        if not xi.fate.isActive(m:getLocalVar("fateZoneID"), m:getLocalVar("fateEventIdx")) then return end
+
+        -- The engine occasionally still reports the mob as spawned this soon
+        -- after death (its corpse/despawn transition hasn't finished) - spawn()
+        -- silently no-ops when that happens ("SpawnMob: ... is already
+        -- spawned" in the map log), which used to mean the mob just never
+        -- came back and the FATE permanently ran short of live targets. One
+        -- short retry covers that race instead of losing the mob for good.
+        if m:isSpawned() then
+            m:timer(5000, function(m2) xi.fate.finishQuickRespawn(m2) end)
+            return
+        end
+
+        xi.fate.finishQuickRespawn(m)
     end)
 end
 
@@ -982,15 +1126,47 @@ xi.fate.openChest = function(player, npc)
                 if band >= 2 then rollInto(pools.silver or {}) end
                 if band >= 3 then rollInto(pools.gold   or {}) end
 
-                -- Merge regional loot on top of per-event loot (victory only)
-                if victory and band >= 1 then
+                -- Merge regional loot on top of per-event loot - boss FATEs only,
+                -- and at most one item total regardless of band or drop-rate
+                -- bonuses (regional items are rare/very rare/extremely rare by
+                -- design, not a second independent loot table to roll repeatedly).
+                if victory and band >= 1 and def.isBoss then
                     local zoneData = xi.fate.zones[zoneID]
                     local regionPool = zoneData and zoneData.region and xi.fate.regions and xi.fate.regions[zoneData.region]
                     if regionPool and regionPool.loot and regionPool.loot.victory then
                         local rp = regionPool.loot.victory
-                        if band >= 1 then rollInto(rp.bronze or {}) end
-                        if band >= 2 then rollInto(rp.silver or {}) end
-                        if band >= 3 then rollInto(rp.gold   or {}) end
+                        local candidates = {}
+                        local function addCandidates(pool)
+                            for _, entry in ipairs(pool or {}) do
+                                if entry[1] and entry[1] ~= 0 then
+                                    table.insert(candidates, entry)
+                                end
+                            end
+                        end
+                        if band >= 1 then addCandidates(rp.bronze) end
+                        if band >= 2 then addCandidates(rp.silver) end
+                        if band >= 3 then addCandidates(rp.gold)   end
+
+                        local totalWeight = 0
+                        for _, entry in ipairs(candidates) do
+                            totalWeight = totalWeight + entry[2]
+                        end
+                        if totalWeight > 0 then
+                            -- Single roll out of 1000 (same scale as every other
+                            -- loot table) - the unused remainder is an implicit
+                            -- "no regional item this time" outcome.
+                            local roll = math.random(1, 1000)
+                            if roll <= totalWeight then
+                                local cumulative = 0
+                                for _, entry in ipairs(candidates) do
+                                    cumulative = cumulative + entry[2]
+                                    if roll <= cumulative then
+                                        table.insert(rolled, entry[1])
+                                        break
+                                    end
+                                end
+                            end
+                        end
                     end
                 end
 
@@ -1028,7 +1204,15 @@ xi.fate.openChest = function(player, npc)
     for s = nextSlot, stored do
         local itemID = player:getCharVar(lootSlotKey(zoneID, eventIdx, s))
         if itemID ~= 0 then
-            if not npcUtil.giveItem(player, itemID) then
+            -- Silent give + msg 98 (0x0029, param=item, value=qty) instead of the zone
+            -- ITEM_OBTAINED text (0x002A, per-zone ID) so XIUI's item toast picks it up.
+            if npcUtil.giveItem(player, itemID, { silent = true }) then
+                player:messageBasic(xi.msg.basic.ITEM_YOU_OBTAIN_FROM, itemID, 1, npc)
+            else
+                local ID = zones[player:getZoneID()]
+                if ID and ID.text.ITEM_CANNOT_BE_OBTAINED then
+                    player:messageSpecial(ID.text.ITEM_CANNOT_BE_OBTAINED, itemID)
+                end
                 return
             end
         end
@@ -1139,6 +1323,7 @@ xi.fate.resolve = function(zoneID, eventIdx, victory, silent)
     SetServerVariable(victoryKey(zoneID, eventIdx), victory and 1 or 0)
 
     xi.fate.sweepMobs(zoneID, eventIdx)
+    xi.fate.despawnTriggerMob(zoneID, eventIdx)
 
     local entry = xi.fate.entryNPCs[zoneID] and xi.fate.entryNPCs[zoneID][eventIdx]
     if entry then entry:setStatus(xi.status.DISAPPEAR) end
@@ -1278,6 +1463,9 @@ xi.fate.resolve = function(zoneID, eventIdx, victory, silent)
     xi.fate.participants[zoneID]           = xi.fate.participants[zoneID] or {}
     xi.fate.participants[zoneID][eventIdx] = {}
 
+    -- A kill-triggered event has to be earned again from scratch next time.
+    SetServerVariable(triggerKillsKey(zoneID, eventIdx), 0)
+
     xi.fate.broadcastEventSync(zoneID, eventIdx)
 
     if victory and def.chainOnWin then
@@ -1298,6 +1486,8 @@ end
 -- Boss pre-announce (10-min lead-up)
 -----------------------------------
 xi.fate.preannounce = function(zone, eventDef, zoneID, eventIdx)
+    if not xi.fate.settings.ENABLED then return end -- FATEs switched off
+
     SetServerVariable(stateKey(zoneID, eventIdx), STATE_PENDING)
 
     local isSuperBoss = eventDef.superboss == true
@@ -1394,6 +1584,8 @@ xi.fate.activateByID = function(zoneID, eventID)
 end
 
 xi.fate.activate = function(zone, eventDef, zoneID, eventIdx)
+    if not xi.fate.settings.ENABLED then return end -- FATEs switched off
+
     ClearCharVarFromAll(regKey(zoneID, eventIdx))
     ClearCharVarFromAll(scoreKey(zoneID, eventIdx))
     ClearCharVarFromAll(bandKey(zoneID, eventIdx))
@@ -1461,6 +1653,10 @@ xi.fate.activate = function(zone, eventDef, zoneID, eventIdx)
     else
         xi.fate.spawnMobs(zoneID, eventIdx)
     end
+
+    -- While a kill-triggered event in this zone is waiting on its window, this FATE may carry one
+    -- of its trigger mobs.
+    xi.fate.rollTriggerMob(zone, eventDef, zoneID, eventIdx)
 
     local entry = xi.fate.entryNPCs[zoneID] and xi.fate.entryNPCs[zoneID][eventIdx]
     if entry then
@@ -1945,6 +2141,7 @@ local function initFATEEvent(zone, zoneID, idx, eventDef, areaID)
         local mobGroup = item.group
         local waveIdx  = item.waveIdx
         local aggroType = mobGroup.aggroType  -- captured per-group before inner loop; nil = keep template default
+        local animationSub = mobGroup.animationSub  -- nil = keep template default (which Spawn() resets to 0 for dynamic mobs)
         for n = 1, mobGroup.count do
             local spawnPt
             -- A mob group's own hand-placed spawnPoints (recorded in-game via
@@ -1960,8 +2157,53 @@ local function initFATEEvent(zone, zoneID, idx, eventDef, areaID)
             if mobGroup.spawnPoints and #mobGroup.spawnPoints > 0 then
                 spawnPt = mobGroup.spawnPoints[((n - 1) % #mobGroup.spawnPoints) + 1]
             elseif useNavmeshSpawns then
-                local pt = zone:getRandomNavmeshPoint({ x = areaX, y = areaY, z = areaZ }, areaR)
-                spawnPt = pt and { pt.x, pt.y, pt.z, math.random(0, 255) } or { areaX, areaY, areaZ, 0 }
+                -- getRandomNavmeshPoint's own first step is a poly lookup AT THE
+                -- EXACT centre point (+-2.5/5.0/2.5 units) - if that lookup itself
+                -- misses (survey point a little off the walkable surface), every
+                -- retry against the SAME centre fails identically, no matter how
+                -- many times we ask. Nudging the query's centre a little more on
+                -- each retry gives the lookup a genuinely different point to latch
+                -- onto, on top of covering findRandomPointAroundCircle's own
+                -- per-call random sampling variance.
+                --
+                -- Detour's findRandomPointAroundCircle (which this wraps) searches
+                -- by NAVMESH GRAPH distance, not straight-line distance - it can
+                -- legitimately hand back a point from a polygon that pokes outside
+                -- the requested circle. leashMobs (and everything else that treats
+                -- "area" as a hard control radius) uses plain Euclidean distance, so
+                -- a graph-valid-but-geometrically-outside point gets leashed and
+                -- despawned again almost immediately. Explicitly re-checking the
+                -- straight-line distance here and discarding anything outside areaR
+                -- keeps every accepted point genuinely inside the same radius the
+                -- rest of the FATE system enforces.
+                local pt
+                for attempt = 1, 8 do
+                    local nudge = math.floor((attempt - 1) * 1.5)
+                    local qx = areaX + (nudge > 0 and math.random(-nudge, nudge) or 0)
+                    local qz = areaZ + (nudge > 0 and math.random(-nudge, nudge) or 0)
+                    local candidate = zone:getRandomNavmeshPoint({ x = qx, y = areaY, z = qz }, areaR)
+                    if candidate then
+                        local ddx = candidate.x - areaX
+                        local ddz = candidate.z - areaZ
+                        if (ddx * ddx + ddz * ddz) <= (areaR * areaR) then
+                            pt = candidate
+                            break
+                        end
+                    end
+                end
+                if pt then
+                    spawnPt = { pt.x, pt.y, pt.z, math.random(0, 255) }
+                else
+                    -- Every attempt failed, including nudged centres - this area
+                    -- likely has no usable navmesh coverage nearby at all, so any
+                    -- point we invent ourselves (e.g. an XZ offset with the centre's
+                    -- Y held fixed) isn't navmesh-validated and can land off-geometry
+                    -- entirely - unreachable and untargetable, worse than stacking.
+                    -- The one point known for certain to be valid is the surveyed
+                    -- area centre itself (players/NPCs already stand there), so fall
+                    -- back to that rather than guessing at an unvalidated offset.
+                    spawnPt = { areaX, areaY, areaZ, 0 }
+                end
             elseif sharedPool then
                 sharedPoolIdx = sharedPoolIdx + 1
                 spawnPt = sharedPool[((sharedPoolIdx - 1) % #sharedPool) + 1]
@@ -2005,8 +2247,21 @@ local function initFATEEvent(zone, zoneID, idx, eventDef, areaID)
                     -- produce a FATE mob that stands idle and cannot be engaged.
                     mob:setAggressive(true)
                     mob:setUntargetable(false)
+                    -- A stealth-roam template (e.g. Omphuabo) has its name hidden and is
+                    -- made untargetable by CMobEntity::Spawn() and again on every roam
+                    -- tick; only the family mixin (never applied to dynamic entities)
+                    -- ever reveals it on engage, so it would attack while invisible and
+                    -- untargetable. Strip the flag so FATE mobs are always targetable.
+                    mob:setRoamFlags(bit.band(mob:getRoamFlags(), bit.bnot(xi.roamFlag.STEALTH)))
                     if aggroType then
                         mob:setMobMod(xi.mobMod.DETECTION, aggroType)
+                    end
+                    -- CMobEntity::Spawn() resets animationsub to the SPAWN_ANIMATIONSUB mob
+                    -- mod (0), and only static zone spawns get it filled in from the template.
+                    -- A template whose family mixin drives the pose (e.g. Omphuabo: 5 hidden,
+                    -- 6 surfaced) never gets that mixin here, so pin the visible pose per group.
+                    if animationSub then
+                        mob:setMobMod(xi.mobMod.SPAWN_ANIMATIONSUB, animationSub)
                     end
                 end,
 
@@ -2174,14 +2429,26 @@ xi.fate.onZoneInitialize = function(zone, zoneID)
     local zoneData = xi.fate.zones[zoneID]
     if not zoneData then return end
 
+    xi.fate.triggerMobs[zoneID] = nil
+
     local areaID = FATE_AREA_ID_BASE
     for eventIdx, eventDef in ipairs(zoneData.events) do
         local a = eventDef.area
         if a and a.x ~= nil then
             eventDef.area = { a.x, a.y, a.z, a.radius }
         end
+        -- Pre-announce timers don't survive a restart, but the PENDING state is a persisted
+        -- server variable: without this a FATE caught mid-countdown stays PENDING forever.
+        if GetServerVariable(stateKey(zoneID, eventIdx)) == STATE_PENDING then
+            SetServerVariable(stateKey(zoneID, eventIdx), STATE_IDLE)
+        end
         initFATEEvent(zone, zoneID, eventIdx, eventDef, areaID)
         areaID = areaID + 1
+    end
+
+    -- Areas are normalised above, so every event's area is usable as a host for trigger mobs.
+    for eventIdx, eventDef in ipairs(zoneData.events) do
+        xi.fate.initTriggerMobs(zone, zoneID, eventIdx, eventDef)
     end
 end
 
@@ -2390,18 +2657,289 @@ xi.fate.notifyActiveOnZoneIn = function(player, zoneID)
 end
 
 -----------------------------------
+-- Kill triggers
+-- An event with def.killTrigger (true, or a table overriding xi.fate.settings.KILL_TRIGGER)
+-- never rolls the random spawn chance. Instead, while it is idle (its own cooldown is over),
+-- every OTHER FATE that activates in the zone has a small chance to carry ONE extra mob
+-- (a Damselfly by default) at that FATE's level, standing in that FATE's area. Killing
+-- `kills` of them (zone-wide tally, any player, across FATEs) fires the event's pre-announce.
+-- The mob is removed when its host FATE ends, and none appear while the trigger event is
+-- pending/active/cooling down. One kill-trigger event per zone is supported.
+-----------------------------------
+local function getTriggerCfg(def)
+    if not def.killTrigger then return nil end
+
+    local cfg = {}
+    for k, v in pairs(xi.fate.settings.KILL_TRIGGER) do cfg[k] = v end
+    if type(def.killTrigger) == "table" then
+        for k, v in pairs(def.killTrigger) do cfg[k] = v end
+    end
+    cfg.templateZoneId = cfg.templateZoneId or (cfg.templateZone and xi.zone[cfg.templateZone])
+    return cfg
+end
+
+-- True when this event is gated by a working kill trigger. An event that asked for one but has
+-- no surveyed host FATE to carry the mob falls back to the normal random scheduler instead of
+-- being stuck idle forever.
+local function isKillTriggered(zoneID, eventIdx, def)
+    if not def.killTrigger then return false end
+    local reg = xi.fate.triggerMobs[zoneID]
+    return reg ~= nil and reg.gatedIdx == eventIdx
+end
+
+-- A FATE area is usable as a spawn area once it has been surveyed (not the (0,0) placeholder).
+local function hasSurveyedArea(def)
+    local a = def.area
+    return a ~= nil and a[1] ~= nil and a[3] ~= nil and a[4] ~= nil and a[4] > 0 and (a[1] ~= 0 or a[3] ~= 0)
+end
+
+local function pickAreaPoint(zone, area)
+    for _ = 1, 6 do
+        local pt = zone:getRandomNavmeshPoint({ x = area[1], y = area[2], z = area[3] }, area[4])
+        if pt then
+            local dx = pt.x - area[1]
+            local dz = pt.z - area[3]
+            if (dx * dx + dz * dz) <= (area[4] * area[4]) then
+                return { pt.x, pt.y, pt.z, math.random(0, 255) }
+            end
+        end
+    end
+    return nil
+end
+
+-- Creates one (initially despawned) carrier mob per host FATE in the zone, each at its host's level.
+xi.fate.initTriggerMobs = function(zone, zoneID, gatedIdx, def)
+    local cfg = getTriggerCfg(def)
+    if not cfg or xi.fate.triggerMobs[zoneID] then return end
+
+    local reg = { gatedIdx = gatedIdx, cfg = cfg, hosts = {} }
+
+    for hostIdx, hostDef in ipairs(xi.fate.zones[zoneID].events) do
+        if hostIdx ~= gatedIdx and not hostDef.killTrigger and not hostDef.superboss and hasSurveyedArea(hostDef) then
+            local a         = hostDef.area
+            local mobEntity = zone:insertDynamicEntity({
+                objtype         = xi.objType.MOB,
+                name            = string.char(0xA6) .. cfg.name,  -- FATE symbol prefix, same as the zone files' FATE mobs
+                templateName    = cfg.templateName,
+                templateZoneId  = cfg.templateZoneId,
+                minLevel        = hostDef.level,
+                maxLevel        = hostDef.level,
+                isAggroable     = false,
+                x = a[1], y = a[2], z = a[3],
+                rotation        = 0,
+
+                onMobInitialize = function(mob)
+                    mob:setMobMod(xi.mobMod.CHARMABLE, 0)
+                    -- Just a stray bug: leave it to the players to go and swat it.
+                    mob:setAggressive(false)
+                    mob:setUntargetable(false)
+                end,
+
+                onMobDeath = function(mob, player, optParams)
+                    xi.fate.onTriggerMobDeath(mob, player, optParams, zoneID, hostIdx)
+                end,
+            })
+
+            if mobEntity then
+                -- Same rule as FATE mobs: never hand it to the engine's native respawn.
+                DisallowRespawn(mobEntity:getID(), true)
+                if mobEntity:isSpawned() then
+                    DespawnMob(mobEntity:getID())
+                end
+                reg.hosts[hostIdx] = { entity = mobEntity }
+            end
+        end
+    end
+
+    if next(reg.hosts) ~= nil then
+        xi.fate.triggerMobs[zoneID] = reg
+    end
+end
+
+-- Places and spawns a host FATE's carrier mob at a random point in the host's area.
+local function placeTriggerMob(zone, hostDef, host)
+    local pt = pickAreaPoint(zone, hostDef.area)
+    if not pt then return false end
+
+    local mob = host.entity
+    mob:setSpawn(pt[1], pt[2], pt[3], pt[4])
+    mob:setDropID(0)
+    -- Same order as spawnMobEntry: spawn first, then level, then top HP back up.
+    mob:spawn()
+    mob:setMobLevel(hostDef.level)
+    mob:setLocalVar("NO_CASKET", 1)
+    mob:setHP(mob:getMaxHP())
+    mob:updateHealth()
+    return true
+end
+
+-- Called when a FATE activates: while the trigger event is idle, maybe drop one carrier mob into
+-- this FATE's area.
+xi.fate.rollTriggerMob = function(zone, hostDef, zoneID, hostIdx)
+    local reg  = xi.fate.triggerMobs[zoneID]
+    local host = reg and reg.hosts[hostIdx]
+    if not host or host.entity:isSpawned() then return end
+    if GetServerVariable(stateKey(zoneID, reg.gatedIdx)) ~= STATE_IDLE then return end
+    if math.random() >= reg.cfg.chance then return end
+
+    if placeTriggerMob(zone, hostDef, host) then
+        xi.fate.messageArea(zone, zoneID, hostIdx, string.format("[FATE] A stray %s has wandered into the fray...", reg.cfg.name))
+    end
+end
+
+-- Removes a host FATE's carrier mob (its FATE ended).
+xi.fate.despawnTriggerMob = function(zoneID, hostIdx)
+    local reg  = xi.fate.triggerMobs[zoneID]
+    local host = reg and reg.hosts[hostIdx]
+    if host and host.entity:isSpawned() then
+        DespawnMob(host.entity:getID())
+    end
+end
+
+-- Brings an uncounted carrier mob back, as long as its host FATE is still running and the
+-- trigger window is still open.
+local function attemptTriggerRespawn(zoneID, hostIdx, isRetry)
+    local reg  = xi.fate.triggerMobs[zoneID]
+    local host = reg and reg.hosts[hostIdx]
+    if not host then return end
+    if not xi.fate.isActive(zoneID, hostIdx) then return end
+    if GetServerVariable(stateKey(zoneID, reg.gatedIdx)) ~= STATE_IDLE then return end
+
+    local zone    = GetZone(zoneID)
+    local hostDef = xi.fate.getEventDef(zoneID, hostIdx)
+    if not zone or not hostDef then return end
+
+    -- The engine can still report the mob as spawned right after death (corpse hasn't finished
+    -- despawning), and spawn() no-ops then - one short retry covers it, same as quickRespawn.
+    if host.entity:isSpawned() then
+        if not isRetry then
+            host.entity:timer(5000, function() attemptTriggerRespawn(zoneID, hostIdx, true) end)
+        end
+        return
+    end
+
+    placeTriggerMob(zone, hostDef, host)
+end
+
+-- 20s after an uncounted death, like a FATE mob's quick respawn. respawnQueued dedupes the
+-- several onMobDeath callbacks a single kill can produce.
+local function queueTriggerRespawn(zoneID, hostIdx)
+    local reg  = xi.fate.triggerMobs[zoneID]
+    local host = reg and reg.hosts[hostIdx]
+    if not host or host.respawnQueued then return end
+
+    host.respawnQueued = true
+    host.entity:timer(20000, function()
+        host.respawnQueued = false
+        attemptTriggerRespawn(zoneID, hostIdx, false)
+    end)
+end
+
+xi.fate.onTriggerMobDeath = function(mob, player, optParams, zoneID, hostIdx)
+    local reg = xi.fate.triggerMobs[zoneID]
+    if not reg or not optParams then return end
+
+    -- One callback per kill can arrive for every party member; only the killer's (or the
+    -- no-killer one) matters, so ignore the rest - they must not trigger a respawn either.
+    if not (optParams.isKiller or optParams.noKiller) then return end
+    if GetServerVariable(stateKey(zoneID, reg.gatedIdx)) ~= STATE_IDLE then return end
+
+    -- Credit only goes to a player registered in the FATE carrying this mob. Anything else
+    -- (killed outside the FATE, by an unregistered player, or with no killer) doesn't count
+    -- and the mob respawns like normal.
+    local credited = optParams.isKiller and player ~= nil and xi.fate.isActive(zoneID, hostIdx) and
+        player:getCharVar(regKey(zoneID, hostIdx)) > 0
+    if not credited then
+        if optParams.isKiller and player and xi.fate.isActive(zoneID, hostIdx) then
+            player:printToPlayer(
+                string.format("[FATE] That %s only counts for FATE participants - join the FATE first.", reg.cfg.name),
+                xi.msg.channel.SYSTEM_3
+            )
+        end
+        queueTriggerRespawn(zoneID, hostIdx)
+        return
+    end
+
+    if xi.fate.getActiveSuperbossIdx(zoneID) then return end
+
+    local kills = GetServerVariable(triggerKillsKey(zoneID, reg.gatedIdx)) + 1
+    if kills < reg.cfg.kills then
+        -- Deliberately silent: players don't get told how close they are.
+        SetServerVariable(triggerKillsKey(zoneID, reg.gatedIdx), kills)
+        return
+    end
+
+    -- Trigger reached: clear any other carrier mobs still out and fire the pre-announce.
+    SetServerVariable(triggerKillsKey(zoneID, reg.gatedIdx), 0)
+    for _, host in pairs(reg.hosts) do
+        if host.entity:isSpawned() and host.entity:getID() ~= mob:getID() then
+            DespawnMob(host.entity:getID())
+        end
+    end
+
+    local zone = GetZone(zoneID)
+    local def  = xi.fate.getEventDef(zoneID, reg.gatedIdx)
+    if zone and def then
+        xi.fate.preannounce(zone, def, zoneID, reg.gatedIdx)
+    end
+end
+
+-- Safety net, run from the 10s tick: no carrier mob should outlive its host FATE or the window
+-- (e.g. a GM force-ending a FATE, or the trigger event being started by hand).
+xi.fate.tickTriggers = function(zone, zoneID, now)
+    local reg = xi.fate.triggerMobs[zoneID]
+    if not reg then return end
+
+    local idle = GetServerVariable(stateKey(zoneID, reg.gatedIdx)) == STATE_IDLE
+    for hostIdx, host in pairs(reg.hosts) do
+        if host.entity:isSpawned() and (not idle or not xi.fate.isActive(zoneID, hostIdx)) then
+            DespawnMob(host.entity:getID())
+        end
+    end
+end
+
+-----------------------------------
 -- Scheduler (called from onZoneTick override)
 -- Each non-chain event runs its own independent state machine.
 -----------------------------------
+xi.fate.disabledSwept = xi.fate.disabledSwept or {}
+
+-- FATEs switched off (xi.fate.settings.ENABLED): shut down whatever is still
+-- running in this zone - quietly, no chest - once per zone.
+local function shutDownZoneFATEs(zone, zoneID, zoneData)
+    if xi.fate.disabledSwept[zoneID] then return end
+    xi.fate.disabledSwept[zoneID] = true
+
+    for eventIdx in ipairs(zoneData.events) do
+        local state = GetServerVariable(stateKey(zoneID, eventIdx))
+        if state == STATE_ACTIVE then
+            xi.fate.resolve(zoneID, eventIdx, false, true)
+        elseif state == STATE_PENDING then
+            SetServerVariable(stateKey(zoneID, eventIdx), STATE_IDLE)
+        end
+    end
+
+    -- Trigger carriers only live while their host FATE runs.
+    xi.fate.tickTriggers(zone, zoneID, GetSystemTime())
+end
+
 xi.fate.tick = function(zone, zoneID)
     local zoneData = xi.fate.zones[zoneID]
     if not zoneData then return end
+
+    if not xi.fate.settings.ENABLED then
+        shutDownZoneFATEs(zone, zoneID, zoneData)
+        return
+    end
+
+    xi.fate.disabledSwept[zoneID] = nil
 
     local now = GetSystemTime()
     if (xi.fate.lastLeashTick[zoneID] or 0) + 10 <= now then
         xi.fate.lastLeashTick[zoneID] = now
         xi.fate.leashMobs(zoneID)
         xi.fate.tickDefenseFATEs(zone, zoneID, now)
+        xi.fate.tickTriggers(zone, zoneID, now)
     end
 
     -- Always run superboss maintenance (enrage, wipe-reset, phases) regardless of scheduler throttle.
@@ -2441,11 +2979,14 @@ xi.fate.tick = function(zone, zoneID)
             elseif state == STATE_COOLDOWN then
                 if now >= GetServerVariable(cooldownKey(zoneID, eventIdx)) then
                     SetServerVariable(stateKey(zoneID, eventIdx), STATE_IDLE)
-                    table.insert(eligible, { idx = eventIdx, def = def })
+                    -- Kill-triggered events never roll the spawn chance; the swarm fires them.
+                    if not isKillTriggered(zoneID, eventIdx, def) then
+                        table.insert(eligible, { idx = eventIdx, def = def })
+                    end
                 end
             elseif state == STATE_PENDING then
                 -- pre-announce timers running; skip
-            else
+            elseif not isKillTriggered(zoneID, eventIdx, def) then
                 table.insert(eligible, { idx = eventIdx, def = def })
             end
         end

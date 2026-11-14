@@ -11,12 +11,16 @@ set(UTIL_SOURCES
     ${CMAKE_CURRENT_SOURCE_DIR}/blueutils.h
     ${CMAKE_CURRENT_SOURCE_DIR}/botcombat.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/botcombat.h
+    ${CMAKE_CURRENT_SOURCE_DIR}/botconsole.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/botconsole.h
     ${CMAKE_CURRENT_SOURCE_DIR}/botjobs.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/botjobs.h
     ${CMAKE_CURRENT_SOURCE_DIR}/botlog.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/botlog.h
     ${CMAKE_CURRENT_SOURCE_DIR}/botauction.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/botauction.h
+    ${CMAKE_CURRENT_SOURCE_DIR}/botcrafting.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/botcrafting.h
     ${CMAKE_CURRENT_SOURCE_DIR}/botmemory.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/botmemory.h
     ${CMAKE_CURRENT_SOURCE_DIR}/botnm.cpp

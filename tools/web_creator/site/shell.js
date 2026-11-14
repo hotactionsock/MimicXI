@@ -40,8 +40,8 @@
 
   function renderHeader() {
     const navLinks = PAGES.map(p => {
-      // A bot's own page, its live view and the leaderboards count as the Adventurers section.
-      const page = ["bot.html", "leaderboards.html", "watch.html"].includes(here) ? "bots.html" : here;
+      // A bot's own page, its live view, the leaderboards and linkshells count as the Adventurers section.
+      const page = ["bot.html", "leaderboards.html", "hall-of-fame.html", "watch.html", "linkshells.html", "linkshell.html", "chronicle.html", "hunts.html", "friends.html", "spotlight.html"].includes(here) ? "bots.html" : here;
       const cls = p.href.toLowerCase() === page ? "active" : "";
       return `<a href="${p.href}" class="nav-link ${cls}">${p.label}</a>`;
     }).join("");
@@ -162,7 +162,10 @@
       wireMobileNav();
     }
 
-    if (isAdmin) wireMaintenanceToggle(base);
+    if (isAdmin) {
+      wireMaintenanceToggle(base);
+      showConsoleLink();
+    }
   }
 
   function wireMobileNav() {
@@ -241,6 +244,16 @@
     } catch (e) {
       applyServerStatus({ mode: "offline", count: 0 });
     }
+  }
+
+  // Admins: a link to the world bot console (console.html).
+  function showConsoleLink() {
+    document.querySelectorAll("#maint-toggle").forEach(btn => {
+      if (btn.previousElementSibling && btn.previousElementSibling.classList.contains("console-link")) return;
+      btn.insertAdjacentHTML("beforebegin",
+        `<a href="console.html" class="console-link" title="World bot console"
+            style="font-family:var(--mono);font-size:0.75rem;color:${here === "console.html" ? "var(--crystal-amber)" : "var(--ink-soft)"};text-decoration:none;padding:0 6px">&gt;_</a>`);
+    });
   }
 
   function wireMaintenanceToggle(base) {

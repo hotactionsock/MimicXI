@@ -13,7 +13,7 @@ xi.fate.zones = xi.fate.zones or {}
 xi.fate.zones[xi.zone.LUFAISE_MEADOWS] =
 {
     zoneName    = "Lufaise_Meadows",
-    spawnChance = 0.35,
+    spawnChance = 0.15,
     minCooldown = 600,
     region      = "LUFAISE_MISAREAUX",
 

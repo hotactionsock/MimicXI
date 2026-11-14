@@ -1,4 +1,4 @@
-﻿-----------------------------------
+-----------------------------------
 -- FATE Zone: Al'Taieu
 -- Zone ID: 33
 -- Region pool: SKY_SEA_HIGHEND
@@ -13,7 +13,7 @@ xi.fate.zones = xi.fate.zones or {}
 xi.fate.zones[xi.zone.ALTAIEU] =
 {
     zoneName    = "AlTaieu",
-    spawnChance = 0.35,
+    spawnChance = 0.15,
     minCooldown = 600,
     region      = "SKY_SEA_HIGHEND",
 
@@ -33,12 +33,13 @@ xi.fate.zones[xi.zone.ALTAIEU] =
             duration    = 600,
             chainOnly   = false,
             progressVal = 1,
+            mapPos = "F-12",
 
             objective = { type = "kill", count = 8 },
 
-            area = { 0, 0, 0, 75 },
+            area = { -294.515, 0.000, -590.500, 75 },
 
-            entryPos = { 0, 0, 0, 0 }, -- TODO: !pos survey 33
+            entryPos = { -294.515, 0.000, -590.500, 35 }, -- !pos -294.515 0.000 -590.500 33
 
             mobs =
             {
@@ -46,13 +47,14 @@ xi.fate.zones[xi.zone.ALTAIEU] =
                     templateName = "Omphuabo",
                     name        = string.char(0xA6) .. "Taieu Phuabo",
                     count       = 5,
+                    animationSub = 6,  -- surfaced pose; Omphuabo's mixin (hides at 5) isn't applied to FATE mobs
                     spawnPoints =
                     {
-                        { 0, 0, 0, 0 }, -- TODO: !pos survey 33
-                        { 0, 0, 0, 0 }, -- TODO: !pos survey 33
-                        { 0, 0, 0, 0 }, -- TODO: !pos survey 33
-                        { 0, 0, 0, 0 }, -- TODO: !pos survey 33
-                        { 0, 0, 0, 0 }, -- TODO: !pos survey 33
+                        { -352.389, 0.000, -544.676, 48 }, -- !pos -352.389 0.000 -544.676 33
+                        { -320.608, 0.000, -531.386, 202 }, -- !pos -320.608 0.000 -531.386 33
+                        { -318.454, 0.000, -563.310, 170 }, -- !pos -318.454 0.000 -563.310 33
+                        { -267.877, 0.000, -520.761, 227 }, -- !pos -267.877 0.000 -520.761 33
+                        { -260.540, 0.000, -539.533, 185 }, -- !pos -260.540 0.000 -539.533 33
                     },
                 },
                 {
@@ -61,9 +63,9 @@ xi.fate.zones[xi.zone.ALTAIEU] =
                     count       = 3,
                     spawnPoints =
                     {
-                        { 0, 0, 0, 0 }, -- TODO: !pos survey 33
-                        { 0, 0, 0, 0 }, -- TODO: !pos survey 33
-                        { 0, 0, 0, 0 }, -- TODO: !pos survey 33
+                        { -310.920, 0.000, -557.840, 227 }, -- !pos -310.920 0.000 -557.840 33
+                        { -302.969, 0.000, -662.871, 242 }, -- !pos -302.969 0.000 -662.871 33
+                        { -306.342, 0.000, -656.843, 248 }, -- !pos -306.342 0.000 -656.843 33
                     },
                 },
             },
@@ -89,20 +91,16 @@ xi.fate.zones[xi.zone.ALTAIEU] =
                 victory =
                 {
                     guaranteed = {},
-                    bronze = { { xi.item.ANGEL_SKIN,              150 } },
-                    silver = { { xi.item.ANGEL_SKIN,              200 },
-                               { xi.item.CHUNK_OF_MYTHRIL_ORE,    100 } },
-                    gold   = { { xi.item.ANGEL_SKIN,              200 },
-                               { xi.item.CHUNK_OF_MYTHRIL_ORE,    150 },
-                               { xi.item.BONE_CHIP,               100 } },
+                    bronze = { { xi.item.ANGEL_SKIN, 150 } },
+                    silver = { { xi.item.ANGEL_SKIN, 240 }, { xi.item.CHUNK_OF_MYTHRIL_ORE, 100 } },
+                    gold   = { { xi.item.ANGEL_SKIN, 240 }, { xi.item.CHUNK_OF_MYTHRIL_ORE, 150 }, { xi.item.BONE_CHIP, 100 } },
                 },
                 fail =
                 {
                     guaranteed = {},
                     bronze = {},
-                    silver = { { xi.item.ANGEL_SKIN,               50 } },
-                    gold   = { { xi.item.ANGEL_SKIN,              100 },
-                               { xi.item.CHUNK_OF_MYTHRIL_ORE,     50 } },
+                    silver = { { xi.item.ANGEL_SKIN, 50 } },
+                    gold   = { { xi.item.ANGEL_SKIN, 100 }, { xi.item.CHUNK_OF_MYTHRIL_ORE, 50 } },
                 },
             },
         },
@@ -123,6 +121,7 @@ xi.fate.zones[xi.zone.ALTAIEU] =
             isBoss      = true,
             minCooldown = 5400,
             progressVal = 2,
+            mapPos = "D-9",
 
             objective = { type = "kill", count = 1 },
 
@@ -149,9 +148,9 @@ xi.fate.zones[xi.zone.ALTAIEU] =
                 end
             end,
 
-            area = { 0, 0, 0, 88 },
+            area = { -633.446, -0.943, -33.277, 88 },
 
-            entryPos = { 0, 0, 0, 0 }, -- TODO: !pos survey 33
+            entryPos = { -617.455, 0.000, -58.956, 32 }, -- !pos -617.455 0.000 -58.956 33
 
             mobs =
             {
@@ -166,7 +165,7 @@ xi.fate.zones[xi.zone.ALTAIEU] =
                     size         = 3,
                     spawnPoints  =
                     {
-                        { 0, 0, 0, 0 }, -- TODO: !pos survey 33
+                        { -633.446, -0.943, -33.277, 50 }, -- !pos -633.446 -0.943 -33.277 33
                     },
                 },
                 {
@@ -174,12 +173,13 @@ xi.fate.zones[xi.zone.ALTAIEU] =
                     name        = string.char(0xA6) .. "Taieu Zphar",
                     count       = 4,
                     noCount     = true,
+                    animationSub = 6,  -- surfaced pose; Omphuabo's mixin (hides at 5) isn't applied to FATE mobs
                     spawnPoints =
                     {
-                        { 0, 0, 0, 0 }, -- TODO: !pos survey 33
-                        { 0, 0, 0, 0 }, -- TODO: !pos survey 33
-                        { 0, 0, 0, 0 }, -- TODO: !pos survey 33
-                        { 0, 0, 0, 0 }, -- TODO: !pos survey 33
+                        { -613.529, -0.943, 23.445, 156 }, -- !pos -613.529 -0.943 23.445 33
+                        { -706.097, -0.943, -47.448, 69 }, -- !pos -706.097 -0.943 -47.448 33
+                        { -648.889, -0.943, 6.518, 62 }, -- !pos -648.889 -0.943 6.518 33
+                        { -638.329, -0.943, -108.582, 126 }, -- !pos -638.329 -0.943 -108.582 33
                     },
                 },
             },
@@ -205,23 +205,16 @@ xi.fate.zones[xi.zone.ALTAIEU] =
                 victory =
                 {
                     guaranteed = { xi.item.ANGEL_SKIN },
-                    bronze = { { xi.item.ANGEL_SKIN,              240 },
-                               { xi.item.CHUNK_OF_MYTHRIL_ORE,    150 } },
-                    silver = { { xi.item.ANGEL_SKIN,              240 },
-                               { xi.item.CHUNK_OF_MYTHRIL_ORE,    200 },
-                               { xi.item.BONE_CHIP,               150 } },
-                    gold   = { { xi.item.ANGEL_SKIN,              240 },
-                               { xi.item.CHUNK_OF_MYTHRIL_ORE,    200 },
-                               { xi.item.BONE_CHIP,               150 },
-                               { xi.item.BROKEN_IRON_GIANT_GEAR,  100 } },
+                    bronze = { { xi.item.ANGEL_SKIN, 240 }, { xi.item.CHUNK_OF_MYTHRIL_ORE, 150 } },
+                    silver = { { xi.item.ANGEL_SKIN, 240 }, { xi.item.CHUNK_OF_MYTHRIL_ORE, 240 }, { xi.item.BONE_CHIP, 150 } },
+                    gold   = { { xi.item.ANGEL_SKIN, 240 }, { xi.item.CHUNK_OF_MYTHRIL_ORE, 240 }, { xi.item.BONE_CHIP, 150 }, { xi.item.STARWEAVERS_ROBE, 100 } },
                 },
                 fail =
                 {
                     guaranteed = {},
                     bronze = {},
-                    silver = { { xi.item.ANGEL_SKIN,               50 } },
-                    gold   = { { xi.item.ANGEL_SKIN,              100 },
-                               { xi.item.CHUNK_OF_MYTHRIL_ORE,     50 } },
+                    silver = { { xi.item.ANGEL_SKIN, 50 } },
+                    gold   = { { xi.item.ANGEL_SKIN, 100 }, { xi.item.CHUNK_OF_MYTHRIL_ORE, 50 } },
                 },
             },
         },

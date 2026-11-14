@@ -517,6 +517,17 @@ void applyZoneNavMeshOverrides(const xi::ZoneId zoneId, NavMeshConfig& config)
         };
     }
 
+    // Maze of Shakhrami: Argus's spawn area is reached by a drop deeper than the
+    // default 5 wu link - without a 10 wu / 4 wu-reach link it's an island no bot
+    // can path to. Only when the defaults are in use (an explicit !rebuildnavmesh /
+    // !worldbot navrebuild value wins).
+    if (zoneId == xi::ZoneId::MazeOfShakhrami && config.offMeshMaxDrop == NavMeshConfig{}.offMeshMaxDrop &&
+        config.offMeshHorizReach == NavMeshConfig{}.offMeshHorizReach)
+    {
+        config.offMeshMaxDrop    = 10.0f;
+        config.offMeshHorizReach = 4.0f;
+    }
+
     // An explicitly-supplied list (e.g. from !rebuildnavmesh) wins over the
     // per-zone defaults below.
     if (!config.ySkipPlanes.empty())

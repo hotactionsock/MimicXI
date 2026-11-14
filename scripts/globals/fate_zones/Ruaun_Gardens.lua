@@ -13,7 +13,7 @@ xi.fate.zones = xi.fate.zones or {}
 xi.fate.zones[xi.zone.RUAUN_GARDENS] =
 {
     zoneName    = "RuAun_Gardens",
-    spawnChance = 0.35,
+    spawnChance = 0.15,
     minCooldown = 600,
     region      = "SKY_SEA_HIGHEND",
 

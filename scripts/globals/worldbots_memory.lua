@@ -88,6 +88,17 @@ function memory.recordDeath(bot, charId, state, now)
 
     RecordBotDeath(charId, memory.ZONE, zoneId, level)
 
+    -- Died going for an NM it came across (worldbots_nm.lua opportunity):
+    -- remembered like a camped one, so it doesn't keep trying.
+    local chase = state.nmChase
+    if chase then
+        state.nmChase = nil
+        RecordBotDeath(charId, memory.NM, chase.mobId, level)
+        state.nmCooldown = state.nmCooldown or {}
+        state.nmCooldown[chase.mobId] = now + 2 * 60 * 60
+        xi.worldbots.log.nmResult(bot, chase.name, 'it was too strong')
+    end
+
     if goal == nil then
         return
     end

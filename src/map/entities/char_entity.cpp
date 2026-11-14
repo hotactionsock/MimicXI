@@ -100,6 +100,7 @@
 #include "trust_entity.h"
 #include "unitychat.h"
 #include "universal_container.h"
+#include "utils/botwatch.h"
 #include "utils/battleutils.h"
 #include "map_session.h"
 #include "utils/charutils.h"
@@ -427,6 +428,11 @@ void CCharEntity::pushPacket(std::unique_ptr<CBasicPacket>&& packet)
     // at the source instead of letting the queue grow and draining it later.
     if (PSession != nullptr && PSession->isBotSession)
     {
+        // ...except combat, for a watched bot's battle log (website live view).
+        if (botutils::IsBotWatched(id))
+        {
+            botutils::CaptureBotBattlePacket(this, *packet);
+        }
         return;
     }
 

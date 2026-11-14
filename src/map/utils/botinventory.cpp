@@ -20,6 +20,7 @@
 */
 
 #include "botinventory.h"
+#include "botcrafting.h"
 #include "botlog.h"
 #include "trade_container.h"
 #include "utils/itemutils.h"
@@ -36,6 +37,7 @@
 
 #include "entities/char_entity.h"
 #include "item_container.h"
+#include "trait.h"
 #include "items/item_equipment.h"
 #include "items/item_weapon.h"
 #include "items/transactions/item_claim.h"
@@ -58,6 +60,7 @@
 #include <algorithm>
 #include <cmath>
 #include <format>
+#include <functional>
 #include <array>
 #include <fstream>
 #include <iterator>
@@ -135,6 +138,17 @@ auto weaponFitsJob(CCharEntity* PChar, CItemEquipment* PItem) -> bool
 
 auto canWear(CCharEntity* PChar, CItemEquipment* PItem) -> bool
 {
+    // Warp items are for warping (worldbots_warp.lua), not for wearing: never
+    // in a gear set.
+    switch (PItem->getID())
+    {
+        case 17040: // Warp Cudgel
+        case 28540: // Warp Ring
+            return false;
+        default:
+            break;
+    }
+
     const auto job      = static_cast<uint8>(PChar->GetMJob());
     const auto jobLevel = settings::get<bool>("map.DISABLE_GEAR_SCALING") ? PChar->GetMLevel() : PChar->jobs.job[job];
 
@@ -145,24 +159,36 @@ auto canWear(CCharEntity* PChar, CItemEquipment* PItem) -> bool
            weaponFitsJob(PChar, PItem);
 }
 
-// First-pass "how good is this item" - a generic stat sum, not job-tuned yet.
-// Weapons are dominated by damage per delay; armour by DEF and stats. Item
-// level breaks ties so newer gear wins over equivalent older gear.
+// The stat points an item carries, DEF aside: attributes, half-weight
+// accuracy/attack/evasion and their magic versions, crit and multi-attack.
+// What makes a piece worth wearing - DEF is a tie-breaker.
+auto statPoints(CItemEquipment* PItem) -> float
+{
+    using xi::Mod;
+
+    return static_cast<float>(PItem->getModifier(Mod::STR) + PItem->getModifier(Mod::DEX) + PItem->getModifier(Mod::VIT) +
+                              PItem->getModifier(Mod::AGI) + PItem->getModifier(Mod::INT) + PItem->getModifier(Mod::MND) +
+                              PItem->getModifier(Mod::CHR)) +
+           0.5f * (PItem->getModifier(Mod::ACC) + PItem->getModifier(Mod::ATT) + PItem->getModifier(Mod::EVA) +
+                   PItem->getModifier(Mod::MACC) + PItem->getModifier(Mod::MATT) + PItem->getModifier(Mod::RACC) +
+                   PItem->getModifier(Mod::RATT)) +
+           2.0f * (PItem->getModifier(Mod::CRITHITRATE) + PItem->getModifier(Mod::DOUBLE_ATTACK)) +
+           0.05f * (PItem->getModifier(Mod::HP) + PItem->getModifier(Mod::MP));
+}
+
+// First-pass "how good is this item" for a bot without planned sets - a
+// generic score, not job-tuned. Weapons are dominated by damage per delay;
+// armour by its stats, with DEF counting for little. Item level breaks ties.
 auto scoreItem(CItemEquipment* PItem) -> float
 {
     using xi::Mod;
 
-    float score = PItem->getModifier(Mod::DEF) +
-                  0.1f * (PItem->getModifier(Mod::HP) + PItem->getModifier(Mod::MP)) +
-                  1.5f * (PItem->getModifier(Mod::STR) + PItem->getModifier(Mod::DEX) + PItem->getModifier(Mod::VIT) +
-                          PItem->getModifier(Mod::AGI) + PItem->getModifier(Mod::INT) + PItem->getModifier(Mod::MND) +
-                          PItem->getModifier(Mod::CHR)) +
-                  0.5f * (PItem->getModifier(Mod::ACC) + PItem->getModifier(Mod::ATT) + PItem->getModifier(Mod::EVA)) +
-                  0.25f * PItem->getReqLvl();
+    float score = 0.25f * PItem->getModifier(Mod::DEF) + 1.5f * statPoints(PItem) + 0.01f * PItem->getReqLvl();
 
     if (auto* PWeapon = dynamic_cast<CItemWeapon*>(PItem))
     {
-        const float delay = std::max<float>(PWeapon->getDelay(), 1.0f);
+        // The real delay (getDelay is in milliseconds).
+        const float delay = std::max<float>(PWeapon->getBaseDelay(), 1.0f);
         score += 4.0f * PWeapon->getDamage() * 240.0f / delay;
     }
 
@@ -172,7 +198,9 @@ auto scoreItem(CItemEquipment* PItem) -> float
 auto equippedItems(CCharEntity* PChar) -> std::unordered_set<CItem*>
 {
     std::unordered_set<CItem*> result;
-    for (uint8 slot = SLOT_MAIN; slot <= SLOT_BACK; ++slot)
+    // Gear, and the linkshells it wears (Linkshell 1 and 2) - never stowed,
+    // sold or thrown away.
+    for (uint8 slot = SLOT_MAIN; slot <= SLOT_LINK2; ++slot)
     {
         if (auto* PItem = PChar->getEquip(static_cast<SLOTTYPE>(slot)))
         {
@@ -182,20 +210,104 @@ auto equippedItems(CCharEntity* PChar) -> std::unordered_set<CItem*>
     return result;
 }
 
-template <typename Slots, typename Scorer>
-auto equipBest(CCharEntity* PChar, const Slots& slots, Scorer&& scoreItem) -> uint8
+// The best score among what the bot could wear in a slot (that hides no other
+// slot itself) - nothing counts as 0.
+template <typename Scorer>
+auto bestFreeScore(CCharEntity* PChar, SLOTTYPE slot, Scorer& score) -> float
 {
+    float best = 0.0f;
+    for (const auto containerId : kEquipContainers)
+    {
+        auto* PContainer = PChar->getStorage(containerId);
+        if (PContainer == nullptr)
+        {
+            continue;
+        }
+
+        for (uint8 i = 1; i <= PContainer->GetSize(); ++i)
+        {
+            auto* PItem = dynamic_cast<CItemEquipment*>(PContainer->GetItem(i));
+            if (PItem != nullptr && (PItem->getEquipSlotId() & (1 << slot)) != 0 && PItem->getRemoveSlotId() == 0 && canWear(PChar, PItem))
+            {
+                best = std::max(best, score(PItem));
+            }
+        }
+    }
+
+    return best;
+}
+
+// Gear that hides other slots - a Cloak hides the head, a robe the hands -
+// costs what the bot would have worn there. A Cloak's DEF+27 is no reason to
+// take off an Empress Hairpin (DEX+3 AGI+3): it's worth its score minus the
+// best of the slots it hides.
+template <typename Scorer>
+auto hiddenSlotsCost(CCharEntity* PChar, CItemEquipment* PItem, Scorer& score) -> float
+{
+    const uint16 hidden = PItem->getRemoveSlotId();
+    if (hidden == 0)
+    {
+        return 0.0f;
+    }
+
+    float cost = 0.0f;
+    for (uint8 slot = SLOT_HEAD; slot <= SLOT_BACK; ++slot)
+    {
+        if ((hidden & (1 << slot)) != 0)
+        {
+            cost += bestFreeScore(PChar, static_cast<SLOTTYPE>(slot), score);
+        }
+    }
+
+    return cost;
+}
+
+// Is the slot hidden by something worn elsewhere (a Cloak for the head)?
+auto slotHiddenByWorn(CCharEntity* PChar, SLOTTYPE slot) -> bool
+{
+    for (uint8 other = SLOT_MAIN; other <= SLOT_BACK; ++other)
+    {
+        auto* PWorn = PChar->getEquip(static_cast<SLOTTYPE>(other));
+        if (other != slot && PWorn != nullptr && (PWorn->getRemoveSlotId() & (1 << slot)) != 0)
+        {
+            return true;
+        }
+    }
+
+    return false;
+}
+
+template <typename Slots, typename Scorer>
+auto equipBest(CCharEntity* PChar, const Slots& slots, Scorer&& rawScore) -> uint8
+{
+    const auto scoreItem = [&](CItemEquipment* PItem)
+    {
+        return rawScore(PItem) - hiddenSlotsCost(PChar, PItem, rawScore);
+    };
+
     uint8 changed = 0;
 
     for (const auto slot : slots)
     {
-        // A two-handed main weapon blocks the sub slot.
+        // A two-handed main weapon blocks the sub slot; a dual wielder's
+        // off-hand weapon is equipDualWield's to manage.
         if (slot == SLOT_SUB)
         {
             if (auto* PMain = dynamic_cast<CItemWeapon*>(PChar->getEquip(SLOT_MAIN)); PMain && PMain->isTwoHanded())
             {
                 continue;
             }
+            if (auto* PSub = PChar->getEquip(SLOT_SUB); PSub && !PSub->IsShield() && dynamic_cast<CItemWeapon*>(PSub) != nullptr &&
+                charutils::hasTrait(PChar, TRAIT_DUAL_WIELD))
+            {
+                continue;
+            }
+        }
+
+        // Hidden by a Cloak or the like, chosen (against this slot) at its own slot.
+        if (slotHiddenByWorn(PChar, slot))
+        {
+            continue;
         }
 
         const auto  equipped     = equippedItems(PChar);
@@ -205,12 +317,15 @@ auto equipBest(CCharEntity* PChar, const Slots& slots, Scorer&& scoreItem) -> ui
         // sword): take it off - bare hands, or whatever fits, beat it.
         if (PCurrent != nullptr && !canWear(PChar, PCurrent))
         {
+            LogBotEvent(PChar->id, BotLogLevel::Notable, "gear", "unequipped", std::format("{} took off {} (can't use it now)", PChar->getName(), HumanName(PCurrent->getName())),
+                        std::format(R"({{"item_id":{},"slot":{}}})", PCurrent->getID(), static_cast<uint8>(slot)));
             charutils::UnequipItem(PChar, slot);
             ++changed;
             PCurrent = nullptr;
         }
 
         float       bestScore    = PCurrent ? scoreItem(PCurrent) : -1.0f;
+        const float currentScore = bestScore;
         uint8       bestContainer = 0;
         uint8       bestSlot      = 0;
 
@@ -263,7 +378,8 @@ auto equipBest(CCharEntity* PChar, const Slots& slots, Scorer&& scoreItem) -> ui
 
                 const auto name = HumanName(PCandidate->getName());
                 LogBotEvent(PChar->id, BotLogLevel::Notable, "gear", "equipped", std::format("{} equipped {}", PChar->getName(), name),
-                            std::format(R"({{"item_id":{},"item":"{}","slot":{}}})", PCandidate->getID(), JsonEscape(name), static_cast<uint8>(slot)));
+                            std::format(R"({{"item_id":{},"item":"{}","slot":{},"score":{:.2f},"replaced_score":{:.2f}}})", PCandidate->getID(), JsonEscape(name),
+                                        static_cast<uint8>(slot), bestScore, currentScore));
             }
         }
     }
@@ -360,17 +476,404 @@ auto learnScrolls(CCharEntity* PChar) -> uint8
     return learned;
 }
 
+// ---- a sponsor's say (world_bot_item_tags, world_bot_gearsets) ----
+//
+// Written by the website (tools/web_creator/sponsors.py); read here at most
+// every kSponsorPrefsTtl per bot, so a change applies within half a minute.
+
+constexpr uint8 kTagJunk = 1; // sell it: AH if that pays more, else a vendor
+constexpr uint8 kTagKeep = 2; // never sell, list or throw away
+
+constexpr auto kSponsorPrefsTtl = std::chrono::seconds(30);
+
+struct SponsorPrefs
+{
+    std::chrono::steady_clock::time_point loadedAt{};
+    std::unordered_map<uint16, uint8>     tags;
+    // job -> set name -> equip slot -> item
+    std::unordered_map<uint8, std::unordered_map<std::string, std::unordered_map<uint8, uint16>>> sets;
+    std::unordered_set<uint16> inSets; // any job's, any set's
+};
+
+std::unordered_map<uint32, SponsorPrefs> g_sponsorPrefs;
+
+auto sponsorPrefs(uint32 charId) -> const SponsorPrefs&
+{
+    auto&      prefs = g_sponsorPrefs[charId];
+    const auto now   = std::chrono::steady_clock::now();
+    if (prefs.loadedAt != std::chrono::steady_clock::time_point{} && now - prefs.loadedAt < kSponsorPrefsTtl)
+    {
+        return prefs;
+    }
+
+    prefs          = SponsorPrefs{};
+    prefs.loadedAt = now;
+
+    const auto tags = db::preparedStmt("SELECT itemid, tag FROM world_bot_item_tags WHERE charid = ?", charId);
+    FOR_DB_MULTIPLE_RESULTS(tags)
+    {
+        prefs.tags[tags->get<uint16>("itemid")] = tags->get<uint8>("tag");
+    }
+
+    const auto sets = db::preparedStmt("SELECT job, setname, slot, itemid FROM world_bot_gearsets WHERE charid = ?", charId);
+    FOR_DB_MULTIPLE_RESULTS(sets)
+    {
+        const auto itemId = sets->get<uint16>("itemid");
+        prefs.sets[sets->get<uint8>("job")][sets->get<std::string>("setname")][sets->get<uint8>("slot")] = itemId;
+        prefs.inSets.insert(itemId);
+    }
+
+    return prefs;
+}
+
+auto sponsorTag(uint32 charId, uint16 itemId) -> uint8
+{
+    const auto& tags = sponsorPrefs(charId).tags;
+    const auto  it   = tags.find(itemId);
+    return it == tags.end() ? 0 : it->second;
+}
+
+// Tagged "do not remove", or in one of its sponsor's gear sets.
+auto sponsorKeeps(uint32 charId, uint16 itemId) -> bool
+{
+    return sponsorTag(charId, itemId) == kTagKeep || sponsorPrefs(charId).inSets.contains(itemId);
+}
+
+// ---- the jobs a bot will level ----
+//
+// What its scrolls are kept for: its main job, its career and second career
+// (worldbots_jobs.lua), the jobs its sponsor told it to play - each up to the
+// server's level cap - and its support job, up to half of it (all a support
+// job ever reaches). Re-read at most every kPlannedJobsTtl per bot.
+
+constexpr auto kPlannedJobsTtl = std::chrono::seconds(60);
+
+struct PlannedJobs
+{
+    std::chrono::steady_clock::time_point loadedAt{};
+    std::vector<std::pair<xi::Job, uint8>> jobs; // job, highest level it will reach
+};
+
+std::unordered_map<uint32, PlannedJobs> g_plannedJobs;
+
+auto plannedJobs(CCharEntity* PChar) -> const std::vector<std::pair<xi::Job, uint8>>&
+{
+    auto&      planned = g_plannedJobs[PChar->id];
+    const auto now     = std::chrono::steady_clock::now();
+    if (planned.loadedAt != std::chrono::steady_clock::time_point{} && now - planned.loadedAt < kPlannedJobsTtl)
+    {
+        return planned.jobs;
+    }
+
+    planned          = PlannedJobs{};
+    planned.loadedAt = now;
+
+    const auto cap = std::clamp<uint8>(settings::get<uint8>("main.MAX_LEVEL"), 1, 99);
+    const auto add = [&](uint32 job, uint8 level)
+    {
+        if (job == 0 || job >= MAX_JOBTYPE)
+        {
+            return;
+        }
+
+        for (auto& [known, reach] : planned.jobs)
+        {
+            if (static_cast<uint32>(known) == job)
+            {
+                reach = std::max(reach, level);
+                return;
+            }
+        }
+
+        planned.jobs.emplace_back(static_cast<xi::Job>(job), level);
+    };
+
+    add(static_cast<uint32>(PChar->GetMJob()), cap);
+    add(static_cast<uint32>(PChar->GetSJob()), static_cast<uint8>(cap / 2));
+
+    const auto rset = db::preparedStmt("SELECT career_job FROM world_bots WHERE charid = ?", PChar->id);
+    FOR_DB_SINGLE_RESULT(rset)
+    {
+        add(rset->get<uint8>("career_job"), cap);
+    }
+
+    const auto second = charutils::GetCharVar(PChar, "[WB]Career2"); // 0 undecided, 99 none
+    if (second > 0 && second < MAX_JOBTYPE)
+    {
+        add(static_cast<uint32>(second), cap);
+    }
+
+    add(static_cast<uint32>(std::max(0, charutils::GetCharVar(PChar, "WB_S_MAIN"))), cap);
+    add(static_cast<uint32>(std::max(0, charutils::GetCharVar(PChar, "WB_S_SUB"))), static_cast<uint8>(cap / 2));
+
+    return planned.jobs;
+}
+
+// A scroll worth keeping: a spell it hasn't learned, on the spell list of a
+// job it will level (Cure II for a Warrior headed for Paladin). Any other
+// scroll - learned, or for jobs it won't play - is for the Auction House.
+auto wantsScroll(CCharEntity* PChar, uint16 itemId) -> bool
+{
+    const auto spellId = scrollSpell(itemId);
+    if (spellId == 0 || charutils::hasSpell(PChar, spellId))
+    {
+        return false;
+    }
+
+    for (const auto& [job, level] : plannedJobs(PChar))
+    {
+        if (spell::CanUseSpellWith(static_cast<SpellID>(spellId), job, level))
+        {
+            return true;
+        }
+    }
+
+    return false;
+}
+
+// Fishing rods and bait: bots don't fish, so these are loot, not gear -
+// even though every job can hold a rod.
+auto isFishingGear(CItem* PItem) -> bool
+{
+    const auto* PWeapon = dynamic_cast<CItemWeapon*>(PItem);
+    return PWeapon != nullptr && PWeapon->getSkillType() == xi::SkillType::Fishing;
+}
+
+// ---- what it has no more use for ----
+//
+// Veterans hoarded everything they ever found - three wardrobes and the Safe
+// full of gear from levels long gone, quest items from quests it never does.
+// Disposable (sold to a vendor, or thrown away) - unless its sponsor keeps
+// it, it's wearing it, or it's something it stocks and uses:
+//   * gear no job it will play can wear (its main, support, career, second
+//     career, the jobs its sponsor gave it - plannedJobs)
+//   * gear it has outgrown on every job that wears it: that job is
+//     kOutgrownLevels past the gear's level and it owns something better for
+//     the slot it can wear there. (Its best piece for a slot is never
+//     outgrown - an Animator with no upgrade stays. Synced down it still
+//     wears its own gear: gear scaling.)
+//   ...which, for gear, means Rare/Ex and augmented pieces (no Auction House
+//   for those), and Auction House gear past the kAuctionGearStock most
+//   valuable it holds back to list - the AH takes 7 at a time, not 150
+//   * Rare/Ex things that aren't gear: quest items (chest keys, fetiches,
+//     letters) - bots don't do those quests. Currency stays.
+// Worked out for the whole bot (every bag) at most every kDisposableTtl; by
+// item id.
+
+constexpr uint8  kOutgrownLevels    = 10;
+constexpr size_t kAuctionGearStock  = 40;
+constexpr auto   kDisposableTtl     = std::chrono::seconds(60);
+
+struct Disposables
+{
+    std::chrono::steady_clock::time_point loadedAt{};
+    std::unordered_set<uint16>            ids;
+};
+
+std::unordered_map<uint32, Disposables> g_disposables;
+
+auto isCurrency(uint16 itemId) -> bool;
+
+// Things it stocks up on and uses itself (worldbots_shop.lua CONSUMABLES,
+// worldbots_warp.lua): ninja tools, Silent Oil / Prism Powder, warp items,
+// Quick Draw cards. Never loot.
+auto isStockedKeeper(uint16 itemId) -> bool
+{
+    switch (itemId)
+    {
+        case 1179:  // Shihei
+        case 4164:  // Prism Powder
+        case 4165:  // Silent Oil
+        case 4181:  // Scroll of Instant Warp (worldbots_warp.lua - home in one go)
+        case 17040: // Warp Cudgel
+        case 28540: // Warp Ring
+            return true;
+        default:
+            return itemId >= 2176 && itemId <= 2183; // Fire .. Dark Card
+    }
+}
+
+// Every bag a bot owns, the Safe and Storage included.
+constexpr std::array<CONTAINER_ID, 15> kAllBags = {
+    LOC_INVENTORY, LOC_MOGSAFE, LOC_MOGSAFE2, LOC_STORAGE, LOC_MOGLOCKER, LOC_MOGSATCHEL, LOC_MOGSACK, LOC_MOGCASE,
+    LOC_WARDROBE, LOC_WARDROBE2, LOC_WARDROBE3, LOC_WARDROBE4, LOC_WARDROBE5, LOC_WARDROBE6, LOC_WARDROBE7,
+};
+
+auto isGear(CItem* PItem) -> bool
+{
+    return dynamic_cast<CItemEquipment*>(PItem) != nullptr;
+}
+
+// What makes two pieces rivals: the job, the slots, and for weapons the skill.
+auto rivalKey(uint8 job, CItemEquipment* PEquip) -> uint64
+{
+    const auto* PWeapon = dynamic_cast<CItemWeapon*>(PEquip);
+    const auto  skill   = PWeapon ? static_cast<uint64>(PWeapon->getSkillType()) : 0;
+    return (static_cast<uint64>(job) << 48) | (skill << 32) | PEquip->getEquipSlotId();
+}
+
+auto disposables(CCharEntity* PChar) -> const std::unordered_set<uint16>&
+{
+    auto&      cached = g_disposables[PChar->id];
+    const auto now    = std::chrono::steady_clock::now();
+    if (cached.loadedAt != std::chrono::steady_clock::time_point{} && now - cached.loadedAt < kDisposableTtl)
+    {
+        return cached.ids;
+    }
+
+    cached          = Disposables{};
+    cached.loadedAt = now;
+
+    const auto& jobs     = plannedJobs(PChar);
+    const auto  huntItem = static_cast<uint16>(std::max(0, charutils::GetCharVar(PChar, "WB_C_ITEM"))); // an NM item hunt counts these
+
+    std::vector<CItem*> items;
+    for (const auto loc : kAllBags)
+    {
+        auto* PBag = PChar->getStorage(loc);
+        for (uint8 slot = 1; PBag != nullptr && slot <= PBag->GetSize(); ++slot)
+        {
+            if (auto* PItem = PBag->GetItem(slot))
+            {
+                items.push_back(PItem);
+            }
+        }
+    }
+
+    const auto wears = [&](uint8 job, CItemEquipment* PEquip) -> bool
+    {
+        return job > 0 && (PEquip->getJobs() & (1 << (job - 1))) != 0 && PEquip->isEquippableByRace(PChar->look.race);
+    };
+
+    // Its best piece (highest level it can wear) per job and slot.
+    std::unordered_map<uint64, uint8> best;
+    for (auto* PItem : items)
+    {
+        auto* PEquip = dynamic_cast<CItemEquipment*>(PItem);
+        if (PEquip == nullptr || isFishingGear(PItem))
+        {
+            continue;
+        }
+
+        for (const auto& [job, reach] : jobs)
+        {
+            const auto j = static_cast<uint8>(job);
+            if (wears(j, PEquip) && PEquip->getReqLvl() <= PChar->jobs.job[j])
+            {
+                auto& top = best[rivalKey(j, PEquip)];
+                top       = std::max(top, PEquip->getReqLvl());
+            }
+        }
+    }
+
+    std::vector<std::pair<uint32, uint16>> auctionGear; // base price, item: AH gear it has no use for
+    std::unordered_set<uint16>             seen;
+    for (auto* PItem : items)
+    {
+        const auto id = PItem->getID();
+        if (!seen.insert(id).second || id == huntItem || isStockedKeeper(id) || isCurrency(id) || PItem->isType(ITEM_LINKSHELL) ||
+            sponsorKeeps(PChar->id, id))
+        {
+            continue;
+        }
+
+        const bool rareEx = PItem->hasFlag(ItemFlag::Rare) || PItem->hasFlag(ItemFlag::Exclusive);
+        auto*      PEquip = dynamic_cast<CItemEquipment*>(PItem);
+        if (PEquip == nullptr)
+        {
+            // Quest items. Not anything it can use (a Hi-Reraiser is Rare/Ex
+            // too - worldbots_consumables.lua uses those), nor scrolls.
+            if (rareEx && scrollSpell(id) == 0 && !PItem->hasFlag(ItemFlag::CanUse))
+            {
+                cached.ids.insert(id);
+            }
+
+            continue;
+        }
+
+        // Ammunition runs out: leave it to the ranged logic.
+        if (PEquip->getEquipSlotId() == (1 << SLOT_AMMO))
+        {
+            continue;
+        }
+
+        bool useful = false;
+        for (const auto& [job, reach] : jobs)
+        {
+            const auto j = static_cast<uint8>(job);
+            if (!wears(j, PEquip))
+            {
+                continue;
+            }
+
+            const auto level = PChar->jobs.job[j];
+            const auto it    = best.find(rivalKey(j, PEquip));
+            if (level < PEquip->getReqLvl() + kOutgrownLevels || it == best.end() || it->second <= PEquip->getReqLvl())
+            {
+                useful = true; // still levelling into it, or still its best
+                break;
+            }
+        }
+
+        if (useful && !isFishingGear(PItem))
+        {
+            continue;
+        }
+
+        if (rareEx || PEquip->getAugment(0) != 0 || PItem->hasFlag(ItemFlag::NoAuction))
+        {
+            cached.ids.insert(id);
+        }
+        else
+        {
+            auctionGear.emplace_back(PItem->getBasePrice(), id);
+        }
+    }
+
+    // The Auction House stock it holds back: the most valuable.
+    std::sort(auctionGear.begin(), auctionGear.end(), std::greater<>());
+    for (size_t i = kAuctionGearStock; i < auctionGear.size(); ++i)
+    {
+        cached.ids.insert(auctionGear[i].second);
+    }
+
+    return cached.ids;
+}
+
+auto isDisposable(CCharEntity* PChar, CItem* PItem, const std::unordered_set<CItem*>& equipped) -> bool
+{
+    return !equipped.contains(PItem) && disposables(PChar).contains(PItem->getID());
+}
+
 // ---- keepers vs loot ----
 
 auto isKeeper(CCharEntity* PChar, CItem* PItem, const std::unordered_set<CItem*>& equipped) -> bool
 {
-    if (equipped.contains(PItem))
+    if (equipped.contains(PItem) || sponsorKeeps(PChar->id, PItem->getID()))
     {
         return true;
     }
 
-    // Gear it can wear now or once it levels (job + race match).
-    if (auto* PEquip = dynamic_cast<CItemEquipment*>(PItem))
+    if (isStockedKeeper(PItem->getID()))
+    {
+        return true;
+    }
+
+    // Gear it has outgrown or can't use, quest items (see disposables).
+    if (isDisposable(PChar, PItem, equipped))
+    {
+        return false;
+    }
+
+    // Its sponsor called it junk: it goes, however useful it looks.
+    if (sponsorTag(PChar->id, PItem->getID()) == kTagJunk)
+    {
+        return false;
+    }
+
+    // Gear it can wear now or once it levels (job + race match) - not fishing
+    // gear, which every job can hold and no bot uses.
+    if (auto* PEquip = dynamic_cast<CItemEquipment*>(PItem); PEquip != nullptr && !isFishingGear(PItem))
     {
         const auto job = static_cast<uint8>(PChar->GetMJob());
         if ((PEquip->getJobs() & (1 << (job - 1))) != 0 && PEquip->isEquippableByRace(PChar->look.race))
@@ -379,19 +882,9 @@ auto isKeeper(CCharEntity* PChar, CItem* PItem, const std::unordered_set<CItem*>
         }
     }
 
-    // Spell scrolls any of its jobs will be able to learn.
-    if (const auto spellId = scrollSpell(PItem->getID()); spellId != 0)
-    {
-        for (uint8 job = 1; job < MAX_JOBTYPE; ++job)
-        {
-            if (spell::CanUseSpellWith(static_cast<SpellID>(spellId), static_cast<xi::Job>(job), 99))
-            {
-                return true;
-            }
-        }
-    }
-
-    return false;
+    // Spell scrolls for a job it will level, not yet learned. (One copy is
+    // kept; the AH takes the others - GetBotAuctionCandidates.)
+    return wantsScroll(PChar, PItem->getID());
 }
 
 // Loot a bot never throws away or sells to a vendor: Rare/Ex items (they
@@ -405,9 +898,40 @@ auto isKeeper(CCharEntity* PChar, CItem* PItem, const std::unordered_set<CItem*>
 // the AH first. See ReleaseBotKeptItem.
 std::unordered_map<uint32, std::unordered_set<uint16>> g_releasedLoot;
 
+// Currencies: seals and crests, the Dynamis ancient currencies, Ancient
+// Beastcoins, Imperial pieces, Alexandrite. Banked in the Mog Safe, never
+// sold to a vendor or thrown away. (Ordinary beastcoins are loot.)
+auto isCurrency(uint16 itemId) -> bool
+{
+    switch (itemId)
+    {
+        case 1126: // Beastmen's Seal
+        case 1127: // Kindred's Seal
+        case 2955: // Kindred's Crest
+        case 2956: // High Kindred's Crest
+        case 2957: // Sacred Kindred's Crest
+        case 1875: // Ancient Beastcoin
+        case 2184: // Imperial Bronze Piece
+        case 2185: // Imperial Silver Piece
+        case 2186: // Imperial Mythril Piece
+        case 2187: // Imperial Gold Piece
+        case 2488: // Alexandrite
+            return true;
+        default:
+            return itemId >= 1449 && itemId <= 1457; // Tukuku Whiteshell .. Ten Thousand Byne Bill
+    }
+}
+
 auto isKeptLoot(CItem* PItem) -> bool
 {
-    if (PItem->hasFlag(ItemFlag::Rare) || PItem->hasFlag(ItemFlag::Exclusive))
+    // Linkshells and pearls: its linkshell (worldbots_linkshell.lua takes a
+    // pearl away itself when it leaves) - no sale value, but never junk.
+    if (PItem->isType(ITEM_LINKSHELL))
+    {
+        return true;
+    }
+
+    if (PItem->hasFlag(ItemFlag::Rare) || PItem->hasFlag(ItemFlag::Exclusive) || isCurrency(PItem->getID()))
     {
         return true;
     }
@@ -415,7 +939,10 @@ auto isKeptLoot(CItem* PItem) -> bool
     auto* PEquip = dynamic_cast<CItemEquipment*>(PItem);
     if (PEquip == nullptr)
     {
-        return false;
+        // Crafted goods (lumber, ingots, food...) are for the Auction House -
+        // made to be sold to players, never dumped on a vendor. So are spell
+        // scrolls it doesn't want: someone else's job does.
+        return !PItem->hasFlag(ItemFlag::NoAuction) && (IsSynthResult(PItem->getID()) || scrollSpell(PItem->getID()) != 0);
     }
 
     return !PItem->hasFlag(ItemFlag::NoAuction) || PEquip->getAugment(0) != 0;
@@ -425,7 +952,32 @@ auto isKeptLoot(CItem* PItem) -> bool
 // Rare/Ex items are never given up.
 auto isKeptLoot(CCharEntity* PChar, CItem* PItem) -> bool
 {
+    if (sponsorKeeps(PChar->id, PItem->getID()))
+    {
+        return true;
+    }
+
+    // Junk: held for the Auction House only while it can go there - listable,
+    // the AH is on, and the AH visit hasn't sent it to a vendor instead
+    // (worldbots_ah.lua: a vendor pays more, or its listings are full).
+    if (sponsorTag(PChar->id, PItem->getID()) == kTagJunk)
+    {
+        const auto* PEquip  = dynamic_cast<CItemEquipment*>(PItem);
+        const bool listable = !PItem->hasFlag(ItemFlag::NoAuction) && !PItem->hasFlag(ItemFlag::Rare) &&
+                              !PItem->hasFlag(ItemFlag::Exclusive) && (PEquip == nullptr || PEquip->getAugment(0) == 0) &&
+                              (PItem->getStackSize() <= 1 || PItem->getQuantity() == PItem->getStackSize()); // the AH takes whole stacks
+        const auto it       = g_releasedLoot.find(PChar->id);
+        const bool released = it != g_releasedLoot.end() && it->second.contains(PItem->getID());
+        return listable && !released && settings::get<bool>("map.WORLDBOTS_AH");
+    }
+
     if (!isKeptLoot(PItem))
+    {
+        return false;
+    }
+
+    // No use to it any more (see disposables): a vendor's, or the bin's.
+    if (disposables(PChar).contains(PItem->getID()) && !equippedItems(PChar).contains(PItem))
     {
         return false;
     }
@@ -675,6 +1227,40 @@ auto TossBotJunk(uint32 charId, uint32 maxValue, uint8 wantFree) -> uint8
     return tossed;
 }
 
+// Elemental crystals: far more drop than the market takes (every bot carries
+// them). A bot keeps kCrystalReserveStacks of each - the fullest - to craft
+// with or list (worldbots_ah.lua); a vendor takes the rest. The inventory
+// slots held back.
+static auto crystalReserve(CItemContainer* PInventory) -> std::unordered_set<uint8>
+{
+    constexpr uint32 kCrystalReserveStacks = 2;
+
+    std::vector<std::pair<uint32, uint8>> crystals; // quantity, slot
+    for (uint8 i = 1; i <= PInventory->GetSize(); ++i)
+    {
+        if (auto* PItem = PInventory->GetItem(i); PItem != nullptr && PItem->getID() >= 4096 && PItem->getID() <= 4103)
+        {
+            crystals.emplace_back(PItem->getQuantity(), i);
+        }
+    }
+
+    std::sort(crystals.begin(), crystals.end(), std::greater<>());
+
+    std::unordered_set<uint8>          reserved;
+    std::unordered_map<uint16, uint32> keptStacks;
+    for (const auto& [quantity, slot] : crystals)
+    {
+        const auto id = PInventory->GetItem(slot)->getID();
+        if (keptStacks[id] < kCrystalReserveStacks)
+        {
+            ++keptStacks[id];
+            reserved.insert(slot);
+        }
+    }
+
+    return reserved;
+}
+
 auto GetBotSellableValue(uint32 charId) -> uint32
 {
     auto* PChar = liveBot(charId);
@@ -685,12 +1271,13 @@ auto GetBotSellableValue(uint32 charId) -> uint32
 
     auto*      PInventory = PChar->getStorage(LOC_INVENTORY);
     const auto equipped   = equippedItems(PChar);
+    const auto reserved   = crystalReserve(PInventory);
 
     uint32 total = 0;
     for (uint8 i = 1; i <= PInventory->GetSize(); ++i)
     {
         auto* PItem = PInventory->GetItem(i);
-        if (PItem != nullptr && !isKeeper(PChar, PItem, equipped) && !isKeptLoot(PChar, PItem))
+        if (PItem != nullptr && !reserved.contains(i) && !isKeeper(PChar, PItem, equipped) && !isKeptLoot(PChar, PItem))
         {
             total += lootValue(PItem);
         }
@@ -709,13 +1296,16 @@ auto SellBotItems(uint32 charId) -> BotSaleResult
         return result;
     }
 
+    StackBotItems(charId); // whole stacks first, so the crystal reserve is counted in full ones
+
     auto*      PInventory = PChar->getStorage(LOC_INVENTORY);
     const auto equipped   = equippedItems(PChar);
+    const auto reserved   = crystalReserve(PInventory);
 
     for (uint8 i = 1; i <= PInventory->GetSize(); ++i)
     {
         auto* PItem = PInventory->GetItem(i);
-        if (PItem == nullptr || isKeeper(PChar, PItem, equipped) || isKeptLoot(PChar, PItem) || !isSellable(PItem))
+        if (PItem == nullptr || reserved.contains(i) || isKeeper(PChar, PItem, equipped) || isKeptLoot(PChar, PItem) || !isSellable(PItem))
         {
             continue;
         }
@@ -742,6 +1332,8 @@ auto SellBotItems(uint32 charId) -> BotSaleResult
     return result;
 }
 
+// Any shopkeeper buys loot: the same shops bots buy from (xi.shop.general and
+// xi.shop.nation - Port Bastok's are all nation shops), at their customer spots.
 auto GetBotVendors(uint16 zoneId) -> std::vector<position_t>
 {
     if (const auto it = g_vendors.find(zoneId); it != g_vendors.end())
@@ -750,35 +1342,9 @@ auto GetBotVendors(uint16 zoneId) -> std::vector<position_t>
     }
 
     std::vector<position_t> vendors;
-
-    if (auto* PZone = zoneutils::GetZone(static_cast<xi::ZoneId>(zoneId)))
+    for (const auto& shop : GetBotShops(zoneId))
     {
-        const auto zoneName = PZone->getName();
-
-        // clang-format off
-        PZone->GetZoneEntities()->ForEachNpc([&](CNpcEntity* PNpc)
-        {
-            if (PNpc->status != xi::Status::Normal)
-            {
-                return;
-            }
-
-            std::ifstream file(fmt::format("./scripts/zones/{}/npcs/{}.lua", zoneName, PNpc->getName()));
-            if (!file)
-            {
-                return;
-            }
-
-            const std::string script((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
-            if (script.find("xi.shop.general") != std::string::npos)
-            {
-                if (const auto spot = customerSpot(PZone, PNpc))
-                {
-                    vendors.push_back(*spot);
-                }
-            }
-        });
-        // clang-format on
+        vendors.push_back(shop.pos);
     }
 
     g_vendors[zoneId] = vendors;
@@ -811,10 +1377,139 @@ std::unordered_map<uint32, std::unordered_map<std::string, GearSetPlan>> g_gearP
 std::unordered_map<uint32, std::vector<std::pair<std::string, BotGearWeights>>> g_gearWeights;
 std::unordered_map<uint32, std::string>                                         g_gearWeaponSet;
 
-// How well the bot's main job handles this weapon's type: its skill cap there
-// against its best melee skill (1 = its best weapon type, 0 = one it can't
-// skill up at all). Without it, raw damage per delay sends a Warrior after
-// whatever weapon hits hardest, axe or not.
+// Each rank a weapon type sits below the job's best one costs this much of
+// its score: a Warrior (great axe A+, axe A, scythe/great sword A-, sword B+,
+// club B) weighs them 1, 0.8, 0.64, 0.51, 0.41 - it fights with axes, and a
+// club has to hit far harder to get a look in.
+constexpr float kRankStepFactor = 0.8f;
+
+// Hand-to-hand with Martial Arts (MNK/PUP, or a MNK subjob) counts as a
+// strong weapon type for anyone who can use it at all.
+constexpr float kMartialArtsAptitude = 0.8f;
+
+auto isMeleeSkill(uint8 skill) -> bool
+{
+    return skill >= static_cast<uint8>(xi::SkillType::HandToHand) && skill <= static_cast<uint8>(xi::SkillType::Staff);
+}
+
+// The job's best (lowest) melee skill rank, 0 if it has none.
+auto bestMeleeRank(xi::Job job) -> uint8
+{
+    uint8 best = 0;
+    for (uint8 i = static_cast<uint8>(xi::SkillType::HandToHand); i <= static_cast<uint8>(xi::SkillType::Staff); ++i)
+    {
+        const auto rank = battleutils::GetSkillRank(static_cast<xi::SkillType>(i), job);
+        if (rank != 0 && (best == 0 || rank < best))
+        {
+            best = rank;
+        }
+    }
+
+    return best;
+}
+
+// How well a job handles a weapon type, by its skill rank there against its
+// best melee rank (1 = its best weapon type, 0 = one it has no skill in).
+// Without it, raw damage per delay sends a Warrior after whatever weapon hits
+// hardest, axe or not.
+auto rankAptitude(xi::Job job, uint8 skill, bool martialArts) -> float
+{
+    if (!isMeleeSkill(skill))
+    {
+        return 1.0f; // not a melee weapon type (grips, instruments...)
+    }
+
+    const auto rank = battleutils::GetSkillRank(static_cast<xi::SkillType>(skill), job);
+    const auto best = bestMeleeRank(job);
+    if (rank == 0 || best == 0)
+    {
+        return best == 0 ? 1.0f : 0.0f;
+    }
+
+    float aptitude = std::pow(kRankStepFactor, static_cast<float>(rank - best));
+    if (martialArts && skill == static_cast<uint8>(xi::SkillType::HandToHand))
+    {
+        aptitude = std::max(aptitude, kMartialArtsAptitude);
+    }
+
+    return aptitude;
+}
+
+// The weapon types each job is played with - its signature weapon first, then
+// a second it's also known for (DRK: scythe, then great sword). A job fights
+// with these in the vast majority of cases: anything else has to hit far
+// harder to get a look in (kOffWeaponFactor), so a Samurai swings a great
+// katana, not the club that dropped last.
+constexpr float kSecondWeaponAptitude = 0.85f;
+constexpr float kOffWeaponFactor      = 0.3f;
+
+auto jobWeapons(xi::Job job) -> std::array<xi::SkillType, 2>
+{
+    using S = xi::SkillType;
+    switch (job)
+    {
+        case xi::Job::WAR: return { S::GreatAxe, S::Axe };
+        case xi::Job::MNK: return { S::HandToHand, S::None };
+        case xi::Job::WHM: return { S::Club, S::Staff };
+        case xi::Job::BLM: return { S::Staff, S::Club };
+        case xi::Job::RDM: return { S::Sword, S::Dagger };
+        case xi::Job::THF: return { S::Dagger, S::None };
+        case xi::Job::PLD: return { S::Sword, S::None };
+        case xi::Job::DRK: return { S::Scythe, S::GreatSword };
+        case xi::Job::BST: return { S::Axe, S::None };
+        case xi::Job::BRD: return { S::Dagger, S::None };
+        case xi::Job::RNG: return { S::Dagger, S::Axe };
+        case xi::Job::SAM: return { S::GreatKatana, S::None };
+        case xi::Job::NIN: return { S::Katana, S::None };
+        case xi::Job::DRG: return { S::Polearm, S::None };
+        case xi::Job::SMN: return { S::Staff, S::None };
+        case xi::Job::BLU: return { S::Sword, S::None };
+        case xi::Job::COR: return { S::Sword, S::Dagger };
+        case xi::Job::PUP: return { S::HandToHand, S::None };
+        case xi::Job::DNC: return { S::Dagger, S::None };
+        case xi::Job::SCH: return { S::Staff, S::Club };
+        case xi::Job::GEO: return { S::Club, S::None };
+        case xi::Job::RUN: return { S::GreatSword, S::None };
+        default: return { S::None, S::None };
+    }
+}
+
+auto isJobWeapon(xi::Job job, uint8 skill) -> bool
+{
+    const auto weapons = jobWeapons(job);
+    return weapons[0] != xi::SkillType::None &&
+           (static_cast<uint8>(weapons[0]) == skill || static_cast<uint8>(weapons[1]) == skill);
+}
+
+// rankAptitude, with the job's own weapon types put first: 1 for its
+// signature type, kSecondWeaponAptitude for its second, and anything else
+// kOffWeaponFactor of its rank aptitude.
+auto jobWeaponAptitude(xi::Job job, uint8 skill, bool martialArts) -> float
+{
+    if (!isMeleeSkill(skill))
+    {
+        return 1.0f;
+    }
+
+    const auto weapons = jobWeapons(job);
+    if (weapons[0] == xi::SkillType::None)
+    {
+        return rankAptitude(job, skill, martialArts);
+    }
+
+    if (static_cast<uint8>(weapons[0]) == skill)
+    {
+        return 1.0f;
+    }
+
+    if (static_cast<uint8>(weapons[1]) == skill)
+    {
+        return kSecondWeaponAptitude;
+    }
+
+    return kOffWeaponFactor * rankAptitude(job, skill, martialArts);
+}
+
 auto weaponAptitude(CCharEntity* PChar, CItemWeapon* PWeapon) -> float
 {
     if (PChar == nullptr)
@@ -822,27 +1517,97 @@ auto weaponAptitude(CCharEntity* PChar, CItemWeapon* PWeapon) -> float
         return 1.0f;
     }
 
-    const auto skill = static_cast<uint8>(PWeapon->getSkillType());
-    if (skill < static_cast<uint8>(xi::SkillType::HandToHand) || skill > static_cast<uint8>(xi::SkillType::Staff))
-    {
-        return 1.0f; // not a melee weapon type (grips, instruments...)
-    }
-
-    const auto job   = PChar->GetMJob();
-    const auto level = PChar->GetMLevel();
-    uint16     best  = 0;
-    for (uint8 i = static_cast<uint8>(xi::SkillType::HandToHand); i <= static_cast<uint8>(xi::SkillType::Staff); ++i)
-    {
-        best = std::max(best, battleutils::GetMaxSkill(static_cast<xi::SkillType>(i), job, level));
-    }
-
-    if (best == 0)
-    {
-        return 1.0f;
-    }
-
-    return static_cast<float>(battleutils::GetMaxSkill(static_cast<xi::SkillType>(skill), job, level)) / best;
+    return jobWeaponAptitude(PChar->GetMJob(), static_cast<uint8>(PWeapon->getSkillType()), PChar->getMod(xi::Mod::MARTIAL_ARTS) > 0);
 }
+
+// Does the bot carry (where it can equip from) a weapon of its job's own
+// types that it can wear now? (Whether it's any good is judged by damage -
+// GetBotWeaponScore, worldbots_gear.lua.) MNK/PUP fight with their fists, so
+// never short.
+auto carriesJobWeapon(CCharEntity* PChar) -> bool
+{
+    const auto job = PChar->GetMJob();
+    if (job == xi::Job::MNK || job == xi::Job::PUP || jobWeapons(job)[0] == xi::SkillType::None)
+    {
+        return true;
+    }
+
+    if (auto* PMain = dynamic_cast<CItemWeapon*>(PChar->getEquip(SLOT_MAIN)); PMain && isJobWeapon(job, static_cast<uint8>(PMain->getSkillType())))
+    {
+        return true;
+    }
+
+    for (const auto containerId : kEquipContainers)
+    {
+        auto* PContainer = PChar->getStorage(containerId);
+        if (PContainer == nullptr)
+        {
+            continue;
+        }
+
+        for (uint8 i = 1; i <= PContainer->GetSize(); ++i)
+        {
+            auto* PWeapon = dynamic_cast<CItemWeapon*>(PContainer->GetItem(i));
+            if (PWeapon != nullptr && (PWeapon->getEquipSlotId() & (1 << SLOT_MAIN)) != 0 &&
+                isJobWeapon(job, static_cast<uint8>(PWeapon->getSkillType())) && canWear(PChar, PWeapon))
+            {
+                return true;
+            }
+        }
+    }
+
+    return false;
+}
+
+// Damage per delay, as the engine fights with it, per 240 delay (a Bronze
+// Sword: 6 damage / 231 delay = 6.2). Real delay, not getDelay's milliseconds -
+// in those, damage counted for a sixteenth of what the stat weights expect and
+// an ATT+3 Cesti out-scored a Mythril Dagger. Hand-to-hand: both fists swing
+// each round, each adding the natural bonus from H2H skill (skill * 0.11 + 3),
+// and Martial Arts (in delay units) cuts the delay.
+auto weaponDamagePerDelay(CItemWeapon* PWeapon, uint16 h2hSkill, int16 martialArts) -> float
+{
+    float damage = PWeapon->getDamage();
+    float delay  = PWeapon->getBaseDelay();
+
+    if (PWeapon->getSkillType() == xi::SkillType::HandToHand)
+    {
+        damage = (damage + std::floor(h2hSkill * 0.11f + 3.0f)) * 2.0f;
+        delay -= martialArts;
+    }
+
+    return damage * 240.0f / std::max(delay, 1.0f);
+}
+
+// Martial Arts (delay units) from a MNK subjob of this level - the trait's
+// tiers (traits table): 80 at 1, then +20 at 16, 31, 46, 61 and 75.
+auto subjobMartialArts(uint8 mnkLevel) -> int16
+{
+    int16 value = 0;
+    for (const auto [level, amount] : { std::pair<uint8, int16>{ 1, 80 }, { 16, 100 }, { 31, 120 }, { 46, 140 }, { 61, 160 }, { 75, 180 } })
+    {
+        if (mnkLevel >= level)
+        {
+            value = amount;
+        }
+    }
+
+    return value;
+}
+
+// A weapon's damage as a hit deals it: fists add the hand-to-hand base.
+auto weaponHitDamage(CItemWeapon* PWeapon, uint16 h2hSkill) -> float
+{
+    float damage = PWeapon->getDamage();
+    if (PWeapon->getSkillType() == xi::SkillType::HandToHand)
+    {
+        damage += std::floor(h2hSkill * 0.11f + 3.0f);
+    }
+
+    return std::max(damage, 1.0f);
+}
+
+constexpr float kLevelTieBreak = 0.0005f;
 
 // PChar (optional): weigh a weapon's damage by the job's skill with it.
 auto weightedScore(CItemEquipment* PItem, const BotGearWeights& weights, CCharEntity* PChar = nullptr) -> float
@@ -855,18 +1620,121 @@ auto weightedScore(CItemEquipment* PItem, const BotGearWeights& weights, CCharEn
 
     if (auto* PWeapon = dynamic_cast<CItemWeapon*>(PItem); PWeapon && weights.weaponDps != 0.0f)
     {
-        const float delay = std::max<float>(PWeapon->getDelay(), 1.0f);
-        score += weights.weaponDps * PWeapon->getDamage() * 240.0f / delay * weaponAptitude(PChar, PWeapon);
+        const uint16 h2hSkill    = PChar ? PChar->GetSkill(xi::SkillType::HandToHand) : 0;
+        const int16  martialArts = PChar ? PChar->getMod(xi::Mod::MARTIAL_ARTS) : 0;
+        score += weights.weaponDps * weaponDamagePerDelay(PWeapon, h2hSkill, martialArts) * weaponAptitude(PChar, PWeapon);
     }
 
-    // Tie-break: newer gear over equivalent older gear.
-    return score + 0.01f * PItem->getReqLvl();
+    if (auto* PWeapon = dynamic_cast<CItemWeapon*>(PItem); PWeapon && weights.weaponDamage != 0.0f)
+    {
+        const uint16 h2hSkill = PChar ? PChar->GetSkill(xi::SkillType::HandToHand) : 0;
+        score += weights.weaponDamage * weaponHitDamage(PWeapon, h2hSkill) * weaponAptitude(PChar, PWeapon);
+    }
+
+    // Tie-break only: newer gear over gear with the same stats. Small enough
+    // that it never outweighs a real stat (a level 49 earring with nothing
+    // the job uses must not beat a level 10 one with ACC+1).
+    return score + kLevelTieBreak * PItem->getReqLvl();
+}
+
+// A set's weights with the physical damage model applied (dpsPerPercent):
+// everything relative to the weapon in its main hand now (or its fists).
+//   weapon: +1% damage/delay over the current one = +1% DPS, and +1% damage
+//           another +0.5% (weapon skills, half of a melee job's damage),
+//   STR:    +1 STR ~ +1/4 weapon damage, so +25/D % - on top of the STR
+//           weight Lua gives it for the attack it adds.
+// How often the bot hits a tough monster (three levels above it - what it
+// levels on, where the hit rate matters), with what it wears now
+// (scripts/combat/physical_hit_rate.lua: 75% + (ACC - EVA) / 2, 20-95%).
+// Monster evasion: mobutils GetBaseDefEva (rank C, a typical job) + AGI / 2.
+auto estimatedHitRate(CCharEntity* PChar) -> float
+{
+    const float level   = static_cast<float>(PChar->GetMLevel()) + 3.0f;
+    const float baseEva = level > 50.0f ? 142.0f + (level - 50.0f) * 4.8f : 5.0f + (level - 1.0f) * 2.8f;
+    const float mobAgi  = 4.0f + level * 0.5f;
+    const float eva     = baseEva + mobAgi / 2.0f;
+    const float acc     = static_cast<float>(PChar->ACC(0, 0));
+    return std::clamp(0.75f + (acc - eva) / 200.0f, 0.2f, 0.95f);
+}
+
+// No MP pool (MNK/WAR and the like): MP and what restores it are worth nothing.
+auto withoutUnusedMp(CCharEntity* PChar, const BotGearWeights& base) -> BotGearWeights
+{
+    if (PChar->GetMaxMP() > 0)
+    {
+        return base;
+    }
+
+    BotGearWeights weights = base;
+    for (const auto mod : { xi::Mod::MP, xi::Mod::MPP, xi::Mod::REFRESH, xi::Mod::MPHEAL, xi::Mod::CONSERVE_MP, xi::Mod::CONVMPTOHP })
+    {
+        weights.mods.erase(static_cast<uint16>(mod));
+    }
+
+    return weights;
+}
+
+auto physicalWeights(CCharEntity* PChar, const BotGearWeights& input) -> BotGearWeights
+{
+    const BotGearWeights base = withoutUnusedMp(PChar, input);
+    if (base.dpsPerPercent <= 0.0f && base.hpAtHitCap <= 0.0f)
+    {
+        return base;
+    }
+
+    const float hitRate = estimatedHitRate(PChar);
+
+    if (base.dpsPerPercent <= 0.0f)
+    {
+        BotGearWeights weights = base;
+        weights.mods[static_cast<uint16>(xi::Mod::HP)] = base.hpAtHitCap * std::clamp((hitRate - 0.8f) / 0.1f, 0.1f, 1.0f);
+        return weights;
+    }
+
+    auto* PMain = dynamic_cast<CItemWeapon*>(PChar->m_Weapons[SLOT_MAIN]);
+    if (PMain == nullptr)
+    {
+        return base;
+    }
+
+    const uint16 h2hSkill = PChar->GetSkill(xi::SkillType::HandToHand);
+    const float  perDelay = std::max(weaponDamagePerDelay(PMain, h2hSkill, PChar->getMod(xi::Mod::MARTIAL_ARTS)), 1.0f);
+    const float  damage   = weaponHitDamage(PMain, h2hSkill);
+    const float  u        = base.dpsPerPercent;
+
+    BotGearWeights weights = base;
+    weights.weaponDps      = u * 100.0f / perDelay;
+    weights.weaponDamage   = u * 50.0f / damage;
+    weights.mods[static_cast<uint16>(xi::Mod::STR)] += u * 25.0f / damage;
+
+    // Accuracy by how often it hits now: +1 ACC = +0.5% hit rate, so
+    // (0.5% / hit rate) x 1.5 more damage (TP too) - worth most when it misses
+    // a lot. Hitting comes first, whatever the job: at least the melee
+    // emphasis, and still a first-rank stat at the estimated cap (harder
+    // monsters, evasion buffs, an estimate): ACC+1 ATT-2 beats nothing.
+    // DEX: 0.75 ACC here, plus a little crit.
+    const float accU   = std::max(u, 1.6f);
+    const float accW   = std::max(accU * 0.75f / hitRate, 0.65f * accU);
+    weights.mods[static_cast<uint16>(xi::Mod::ACC)] = accW;
+    weights.mods[static_cast<uint16>(xi::Mod::DEX)] = 0.75f * accW + 0.2f * u;
+
+    if (base.hpAtHitCap > 0.0f)
+    {
+        weights.mods[static_cast<uint16>(xi::Mod::HP)] = base.hpAtHitCap * std::clamp((hitRate - 0.8f) / 0.1f, 0.1f, 1.0f);
+    }
+
+    return weights;
 }
 
 auto planSet(CCharEntity* PChar, const BotGearWeights& weights) -> GearSetPlan
 {
     GearSetPlan             plan{};
     std::unordered_set<CItem*> used;
+
+    const auto rawScore = [&weights](CItemEquipment* PItem)
+    {
+        return weightedScore(PItem, weights);
+    };
 
     for (const auto slot : kSetSlots)
     {
@@ -890,7 +1758,12 @@ auto planSet(CCharEntity* PChar, const BotGearWeights& weights) -> GearSetPlan
                     continue;
                 }
 
-                const float score = weightedScore(PItem, weights);
+                const float score = rawScore(PItem) - hiddenSlotsCost(PChar, PItem, rawScore);
+                if (weights.sparse && score <= kLevelTieBreak * PItem->getReqLvl())
+                {
+                    continue; // adds nothing this set is for
+                }
+
                 if (score > bestScore)
                 {
                     bestScore = score;
@@ -904,6 +1777,26 @@ auto planSet(CCharEntity* PChar, const BotGearWeights& weights) -> GearSetPlan
         {
             plan[slot] = best;
             used.insert(bestItem);
+        }
+    }
+
+    // What a chosen Cloak (or the like) hides stays empty in the set: putting
+    // a hat on would take the Cloak off.
+    for (const auto slot : kSetSlots)
+    {
+        if (plan[slot].slot == 0)
+        {
+            continue;
+        }
+
+        auto* PItem = dynamic_cast<CItemEquipment*>(PChar->getStorage(plan[slot].container)->GetItem(plan[slot].slot));
+        const uint16 hidden = PItem ? PItem->getRemoveSlotId() : 0;
+        for (const auto other : kSetSlots)
+        {
+            if (other != slot && (hidden & (1 << other)) != 0)
+            {
+                plan[other] = {};
+            }
         }
     }
 
@@ -926,6 +1819,464 @@ auto pairedSlot(SLOTTYPE slot) -> SLOTTYPE
         default:
             return slot;
     }
+}
+
+// ── Dual wield ──────────────────────────────────────────────────────────────
+
+// Bots whose style is two weapons (NIN, DNC, THF/NIN, BLU, some WAR/NIN):
+// SetBotDualWieldFocus. They take a one-handed main over a two-handed one
+// that's only a little better, and always a weapon over a shield.
+std::unordered_set<uint32> g_dualWieldFocus;
+
+// Off-hand weapons are only worth so much: the second weapon swings about as
+// often but its damage counts for less (and it hits less often).
+constexpr float kOffHandWorth = 0.6f;
+
+// With the Dual Wield trait and a one-handed main weapon: the best one-handed
+// weapon of its job's types for the off-hand, in place of a shield (unless
+// the shield is worth more and dual wield isn't its style). Returns slots changed.
+auto equipDualWield(CCharEntity* PChar, const BotGearWeights& weights) -> uint8
+{
+    if (!charutils::hasTrait(PChar, TRAIT_DUAL_WIELD))
+    {
+        return 0;
+    }
+
+    const bool focus  = g_dualWieldFocus.contains(PChar->id);
+    const auto score  = [&](CItemEquipment* PItem) { return weightedScore(PItem, weights, PChar); };
+    const auto oneHanded = [&](CItem* PItem, SLOTTYPE slot) -> CItemWeapon*
+    {
+        auto* PWeapon = dynamic_cast<CItemWeapon*>(PItem);
+        if (PWeapon == nullptr || PWeapon->isTwoHanded() || PWeapon->getSkillType() == xi::SkillType::HandToHand ||
+            !isMeleeSkill(static_cast<uint8>(PWeapon->getSkillType())) || (PWeapon->getEquipSlotId() & (1 << slot)) == 0 ||
+            !canWear(PChar, PWeapon))
+        {
+            return nullptr;
+        }
+        return PWeapon;
+    };
+    const auto bestOneHanded = [&](SLOTTYPE slot, CItem* except, uint8& container, uint8& index) -> float
+    {
+        float best = -1.0f;
+        for (const auto containerId : kEquipContainers)
+        {
+            auto* PContainer = PChar->getStorage(containerId);
+            if (PContainer == nullptr)
+            {
+                continue;
+            }
+            for (uint8 i = 1; i <= PContainer->GetSize(); ++i)
+            {
+                auto* PItem = PContainer->GetItem(i);
+                if (PItem == except || PItem == PChar->getEquip(SLOT_RANGED) || PItem == PChar->getEquip(SLOT_AMMO))
+                {
+                    continue;
+                }
+                if (auto* PWeapon = oneHanded(PItem, slot); PWeapon && score(PWeapon) > best)
+                {
+                    best      = score(PWeapon);
+                    container = containerId;
+                    index     = i;
+                }
+            }
+        }
+        return best;
+    };
+
+    uint8 changed = 0;
+
+    // A dual wielder with a two-handed main: a one-handed one instead, if it's
+    // not far behind (two of them out-damage one big swing).
+    auto* PMain = dynamic_cast<CItemWeapon*>(PChar->getEquip(SLOT_MAIN));
+    if (focus && PMain != nullptr && PMain->isTwoHanded())
+    {
+        uint8       container = 0, index = 0;
+        const float best      = bestOneHanded(SLOT_MAIN, nullptr, container, index);
+        if (best > 0.0f && best * (1.0f + kOffHandWorth) >= score(PMain))
+        {
+            charutils::EquipItem(PChar, index, SLOT_MAIN, container);
+            ++changed;
+            PMain = dynamic_cast<CItemWeapon*>(PChar->getEquip(SLOT_MAIN));
+        }
+    }
+
+    if (PMain == nullptr || PMain->isTwoHanded() || PMain->getSkillType() == xi::SkillType::HandToHand)
+    {
+        return changed;
+    }
+
+    uint8       container = 0, index = 0;
+    const float best      = bestOneHanded(SLOT_SUB, PMain, container, index);
+    if (best <= 0.0f)
+    {
+        return changed;
+    }
+
+    auto* PCurrent = PChar->getEquip(SLOT_SUB);
+    if (PCurrent == PChar->getStorage(container)->GetItem(index))
+    {
+        return changed;
+    }
+
+    const bool  currentIsWeapon = dynamic_cast<CItemWeapon*>(PCurrent) != nullptr && !PCurrent->IsShield();
+    const float current         = PCurrent ? score(PCurrent) * (currentIsWeapon ? kOffHandWorth : 1.0f) : 0.0f;
+    if (focus || best * kOffHandWorth > current)
+    {
+        auto* PItem = PChar->getStorage(container)->GetItem(index);
+        charutils::EquipItem(PChar, index, SLOT_SUB, container);
+        if (PChar->getEquip(SLOT_SUB) == PItem)
+        {
+            ++changed;
+            const auto name = HumanName(PItem->getName());
+            LogBotEvent(PChar->id, BotLogLevel::Notable, "gear", "equipped", std::format("{} equipped {} in their off hand", PChar->getName(), name),
+                        std::format(R"({{"item_id":{},"item":"{}","slot":{}}})", PItem->getID(), JsonEscape(name), static_cast<uint8>(SLOT_SUB)));
+        }
+    }
+
+    return changed;
+}
+
+// ── Ranged weapons and ammo ─────────────────────────────────────────────────
+
+auto isRangedSkill(xi::SkillType skill) -> bool
+{
+    return skill == xi::SkillType::Archery || skill == xi::SkillType::Marksmanship || skill == xi::SkillType::Throwing;
+}
+
+// Can the job use this ranged skill at all (it has a rank in it)?
+auto jobHasRangedSkill(CCharEntity* PChar, xi::SkillType skill) -> bool
+{
+    return isRangedSkill(skill) && battleutils::GetMaxSkill(skill, PChar->GetMJob(), std::max<uint8>(PChar->GetMLevel(), 1)) > 0;
+}
+
+// Does this ammo go with this ranged weapon? As charutils::EquipItem rules it:
+// the same skill, and for anything but archery (any bow takes any arrow) the
+// same sub-type (bolts for crossbows, bullets for guns).
+auto ammoFits(const CItemWeapon* PRanged, const CItemWeapon* PAmmo) -> bool
+{
+    return PRanged != nullptr && PAmmo != nullptr && PRanged->getSkillType() == PAmmo->getSkillType() &&
+           (PRanged->getSkillType() == xi::SkillType::Archery || PRanged->getSubSkillType() == PAmmo->getSubSkillType());
+}
+
+// Ranged damage per delay, per 240 delay: weapon + ammo damage over their delay.
+auto rangedDamagePerDelay(const CItemWeapon* PRanged, const CItemWeapon* PAmmo) -> float
+{
+    const float damage = (PRanged ? PRanged->getDamage() : 0) + (PAmmo ? PAmmo->getDamage() : 0);
+    const float delay  = (PRanged ? PRanged->getBaseDelay() : 0) + (PAmmo ? PAmmo->getBaseDelay() : 0);
+    return damage * 240.0f / std::max(delay, 1.0f);
+}
+
+struct RangedPick
+{
+    uint8 rangedContainer{}, rangedSlot{}; // 0 slot = none
+    uint8 ammoContainer{}, ammoSlot{};
+    float score{ 0.0f };
+};
+
+// The best ranged set-up it carries: a ranged weapon with ammo that fits, a
+// thrown weapon in the ranged slot, or thrown ammo on its own (shuriken,
+// pebbles). By damage per delay, weighed by its skill rank in that type.
+auto bestRanged(CCharEntity* PChar) -> RangedPick
+{
+    struct Held
+    {
+        uint8        container, slot;
+        CItemWeapon* PWeapon;
+    };
+    std::vector<Held> ranged, ammo;
+
+    const auto equipped = equippedItems(PChar);
+    for (const auto containerId : kEquipContainers)
+    {
+        auto* PContainer = PChar->getStorage(containerId);
+        if (PContainer == nullptr)
+        {
+            continue;
+        }
+
+        for (uint8 i = 1; i <= PContainer->GetSize(); ++i)
+        {
+            auto* PWeapon = dynamic_cast<CItemWeapon*>(PContainer->GetItem(i));
+            if (PWeapon == nullptr || !jobHasRangedSkill(PChar, PWeapon->getSkillType()) || !canWear(PChar, PWeapon))
+            {
+                continue;
+            }
+            // Equipped items count only where they are (the ranged weapon in
+            // the ranged slot...), never twice.
+            if (equipped.contains(PWeapon) && PChar->getEquip(SLOT_RANGED) != PWeapon && PChar->getEquip(SLOT_AMMO) != PWeapon)
+            {
+                continue;
+            }
+
+            if ((PWeapon->getEquipSlotId() & (1 << SLOT_RANGED)) != 0)
+            {
+                ranged.push_back({ containerId, i, PWeapon });
+            }
+            else if ((PWeapon->getEquipSlotId() & (1 << SLOT_AMMO)) != 0)
+            {
+                ammo.push_back({ containerId, i, PWeapon });
+            }
+        }
+    }
+
+    const auto aptitude = [&](xi::SkillType skill)
+    {
+        const auto rank = battleutils::GetSkillRank(skill, PChar->GetMJob());
+        return rank == 0 ? 0.0f : std::pow(kRankStepFactor, static_cast<float>(rank - 1) / 2.0f);
+    };
+
+    RangedPick best{};
+    for (const auto& r : ranged)
+    {
+        if (r.PWeapon->getSkillType() == xi::SkillType::Throwing)
+        {
+            // Boomerangs and the like need no ammo.
+            const float score = rangedDamagePerDelay(r.PWeapon, nullptr) * aptitude(r.PWeapon->getSkillType());
+            if (score > best.score)
+            {
+                best = { r.container, r.slot, 0, 0, score };
+            }
+            continue;
+        }
+
+        for (const auto& a : ammo)
+        {
+            if (ammoFits(r.PWeapon, a.PWeapon))
+            {
+                const float score = rangedDamagePerDelay(r.PWeapon, a.PWeapon) * aptitude(r.PWeapon->getSkillType());
+                if (score > best.score)
+                {
+                    best = { r.container, r.slot, a.container, a.slot, score };
+                }
+            }
+        }
+    }
+
+    for (const auto& a : ammo)
+    {
+        if (a.PWeapon->getSkillType() == xi::SkillType::Throwing)
+        {
+            const float score = rangedDamagePerDelay(nullptr, a.PWeapon) * aptitude(xi::SkillType::Throwing);
+            if (score > best.score)
+            {
+                best = { 0, 0, a.container, a.slot, score };
+            }
+        }
+    }
+
+    return best;
+}
+
+// Puts on its best ranged set-up (bestRanged). Leaves the ranged and ammo
+// slots alone when it has none - stat ammo on a melee job stays. Returns how
+// many slots changed.
+auto equipRanged(CCharEntity* PChar) -> uint8
+{
+    // A Bard's instrument stays: its songs pick it (worldbots_songs.lua
+    // instruments) - never swapped for darts or taken off.
+    if (auto* PHeld = dynamic_cast<CItemWeapon*>(PChar->getEquip(SLOT_RANGED)); PHeld != nullptr)
+    {
+        const auto skill = PHeld->getSkillType();
+        if ((skill == xi::SkillType::StringInstrument || skill == xi::SkillType::WindInstrument) &&
+            battleutils::GetMaxSkill(skill, PChar->GetMJob(), std::max<uint8>(PChar->GetMLevel(), 1)) > 0)
+        {
+            return 0;
+        }
+    }
+
+    // A Puppetmaster's Animator stays too: its automaton needs it
+    // (worldbots_pets.lua) - Animator, Turbo Animator, Animator +1.
+    if (auto* PHeld = PChar->getEquip(SLOT_RANGED); PHeld != nullptr && PChar->GetMJob() == xi::Job::PUP)
+    {
+        const auto id = PHeld->getID();
+        if (id == 17857 || id == 17858 || id == 17859)
+        {
+            return 0;
+        }
+    }
+
+    const auto pick = bestRanged(PChar);
+    if (pick.score <= 0.0f)
+    {
+        return 0;
+    }
+
+    uint8      changed = 0;
+    const auto put     = [&](SLOTTYPE slot, uint8 container, uint8 index)
+    {
+        auto* PItem = PChar->getStorage(container)->GetItem(index);
+        if (PItem == nullptr || PChar->getEquip(slot) == PItem)
+        {
+            return;
+        }
+        charutils::EquipItem(PChar, index, slot, container);
+        if (PChar->getEquip(slot) == PItem)
+        {
+            ++changed;
+            const auto name = HumanName(PItem->getName());
+            LogBotEvent(PChar->id, BotLogLevel::Notable, "gear", "equipped", std::format("{} equipped {}", PChar->getName(), name),
+                        std::format(R"({{"item_id":{},"item":"{}","slot":{}}})", PItem->getID(), JsonEscape(name), static_cast<uint8>(slot)));
+        }
+    };
+
+    if (pick.rangedSlot != 0)
+    {
+        put(SLOT_RANGED, pick.rangedContainer, pick.rangedSlot);
+    }
+    else if (PChar->getEquip(SLOT_RANGED) != nullptr)
+    {
+        charutils::UnequipItem(PChar, SLOT_RANGED); // thrown ammo on its own
+        ++changed;
+    }
+
+    if (pick.ammoSlot != 0)
+    {
+        put(SLOT_AMMO, pick.ammoContainer, pick.ammoSlot);
+    }
+
+    return changed;
+}
+
+// A copy of itemId it can wear, in a container it equips from, that the plan
+// doesn't already use in another slot (two of the same ring: one each).
+auto findWearable(CCharEntity* PChar, uint16 itemId, const GearSetPlan* plan, SLOTTYPE forSlot) -> PlannedItem
+{
+    for (const auto containerId : kEquipContainers)
+    {
+        auto* PContainer = PChar->getStorage(containerId);
+        if (PContainer == nullptr)
+        {
+            continue;
+        }
+
+        for (uint8 i = 1; i <= PContainer->GetSize(); ++i)
+        {
+            auto* PItem = dynamic_cast<CItemEquipment*>(PContainer->GetItem(i));
+            if (PItem == nullptr || PItem->getID() != itemId || (PItem->getEquipSlotId() & (1 << forSlot)) == 0 || !canWear(PChar, PItem))
+            {
+                continue;
+            }
+
+            bool taken = false;
+            for (size_t other = 0; plan != nullptr && other < plan->size(); ++other)
+            {
+                taken = taken || (other != static_cast<size_t>(forSlot) && (*plan)[other].container == containerId && (*plan)[other].slot == i);
+            }
+
+            if (!taken)
+            {
+                return { containerId, i, itemId };
+            }
+        }
+    }
+
+    return {};
+}
+
+// Its sponsor's picks for the main job's armour sets: each chosen slot
+// replaces the planner's pick (if it owns and can wear the item); the rest
+// stay the planner's. What a chosen piece hides (a Cloak's head) is emptied.
+void applySponsorSets(CCharEntity* PChar, std::unordered_map<std::string, GearSetPlan>& plans)
+{
+    const auto& prefs = sponsorPrefs(PChar->id);
+    const auto  jobIt = prefs.sets.find(static_cast<uint8>(PChar->GetMJob()));
+    if (jobIt == prefs.sets.end())
+    {
+        return;
+    }
+
+    for (auto& [name, plan] : plans)
+    {
+        const auto setIt = jobIt->second.find(name);
+        if (setIt == jobIt->second.end())
+        {
+            continue;
+        }
+
+        for (const auto& [rawSlot, itemId] : setIt->second)
+        {
+            const auto slot = static_cast<SLOTTYPE>(rawSlot);
+            if (std::find(kSetSlots.begin(), kSetSlots.end(), slot) == kSetSlots.end())
+            {
+                continue;
+            }
+
+            auto pick = findWearable(PChar, itemId, &plan, slot);
+            if (pick.slot == 0)
+            {
+                // Its only copy is planned for the paired slot: move it here.
+                const auto other = pairedSlot(slot);
+                if (other != slot && plan[other].itemId == itemId)
+                {
+                    pick        = plan[other];
+                    plan[other] = {};
+                }
+            }
+
+            if (pick.slot == 0)
+            {
+                continue; // doesn't have it (or can't wear it yet): the planner's pick stands
+            }
+
+            plan[slot]          = pick;
+            auto*        PItem  = dynamic_cast<CItemEquipment*>(PChar->getStorage(pick.container)->GetItem(pick.slot));
+            const uint16 hidden = PItem ? PItem->getRemoveSlotId() : 0;
+            for (const auto hiddenSlot : kSetSlots)
+            {
+                if (hiddenSlot != slot && (hidden & (1 << hiddenSlot)) != 0)
+                {
+                    plan[hiddenSlot] = {};
+                }
+            }
+        }
+    }
+}
+
+// Its sponsor's weapons for the main job (set "weapons": main, sub, ranged,
+// ammo) - worn as soon as it owns them, over the planner's picks.
+auto equipSponsorWeapons(CCharEntity* PChar) -> uint8
+{
+    const auto& prefs = sponsorPrefs(PChar->id);
+    const auto  jobIt = prefs.sets.find(static_cast<uint8>(PChar->GetMJob()));
+    if (jobIt == prefs.sets.end())
+    {
+        return 0;
+    }
+
+    const auto setIt = jobIt->second.find("weapons");
+    if (setIt == jobIt->second.end())
+    {
+        return 0;
+    }
+
+    uint8 changed = 0;
+    for (const auto slot : { SLOT_MAIN, SLOT_SUB, SLOT_RANGED, SLOT_AMMO })
+    {
+        const auto it = setIt->second.find(static_cast<uint8>(slot));
+        if (it == setIt->second.end())
+        {
+            continue;
+        }
+
+        if (auto* PWorn = PChar->getEquip(slot); PWorn != nullptr && PWorn->getID() == it->second)
+        {
+            continue;
+        }
+
+        const auto pick = findWearable(PChar, it->second, nullptr, slot);
+        if (pick.slot == 0)
+        {
+            continue;
+        }
+
+        charutils::EquipItem(PChar, pick.slot, slot, pick.container);
+        if (auto* PWorn = PChar->getEquip(slot); PWorn != nullptr && PWorn->getID() == it->second)
+        {
+            ++changed;
+        }
+    }
+
+    return changed;
 }
 
 } // namespace
@@ -960,22 +2311,51 @@ auto PlanBotGear(uint32 charId, const std::vector<std::pair<std::string, BotGear
 
     plans.clear();
 
-    for (const auto& [name, weights] : sets)
+    for (const auto& [name, baseWeights] : sets)
     {
         if (name == weaponSet)
         {
+            const auto weights = physicalWeights(PChar, baseWeights);
+
+            // A dual wielder weighs a two-handed main against a one-handed
+            // one plus the off-hand it frees up (equipDualWield).
+            const bool dualWield = g_dualWieldFocus.contains(PChar->id) && charutils::hasTrait(PChar, TRAIT_DUAL_WIELD);
             changed = equipBest(PChar, kWeaponSlots,
-                                [&weights, PChar](CItemEquipment* PItem)
+                                [&weights, PChar, dualWield](CItemEquipment* PItem)
                                 {
-                                    return weightedScore(PItem, weights, PChar);
+                                    float score = weightedScore(PItem, weights, PChar);
+                                    if (auto* PWeapon = dynamic_cast<CItemWeapon*>(PItem); dualWield && PWeapon && PWeapon->isTwoHanded())
+                                    {
+                                        score /= 1.0f + kOffHandWorth;
+                                    }
+                                    return score;
                                 });
         }
     }
 
+    // A second weapon in the off hand, for those who can dual wield.
     for (const auto& [name, weights] : sets)
     {
-        plans[name] = planSet(PChar, weights);
+        if (name == weaponSet)
+        {
+            changed += equipDualWield(PChar, physicalWeights(PChar, weights));
+        }
     }
+
+    // Ranged weapon and ammo, for any job with the skill (pulling, or RNG/COR's main attack).
+    changed += equipRanged(PChar);
+
+    // Weapons its sponsor picked for this job win over all of the above.
+    changed += equipSponsorWeapons(PChar);
+
+    // Armour by the weapon it now holds (STR is worth more with a weaker one).
+    for (const auto& [name, weights] : sets)
+    {
+        plans[name] = planSet(PChar, physicalWeights(PChar, weights));
+    }
+
+    // Then its sponsor's picks, slot by slot.
+    applySponsorSets(PChar, plans);
 
     if (hadPlans)
     {
@@ -1221,6 +2601,320 @@ auto BuyBotShopItem(uint32 charId, uint8 index, uint32 quantity) -> bool
     return true;
 }
 
+auto IsBotHandToHandFavoured(uint32 charId) -> bool
+{
+    auto* PChar = liveBot(charId);
+    if (PChar == nullptr)
+    {
+        return false;
+    }
+
+    // MNK and PUP have Martial Arts already; jobs without H2H skill can't use it.
+    const auto job = PChar->GetMJob();
+    if (job == xi::Job::MNK || job == xi::Job::PUP || battleutils::GetSkillRank(xi::SkillType::HandToHand, job) == 0)
+    {
+        return false;
+    }
+
+    // As it would fight: /MNK at half its level, H2H skill capped (bots fight
+    // with combat skills capped for their level).
+    const uint8  level       = std::max<uint8>(PChar->GetMLevel(), 1);
+    const int16  martialArts = subjobMartialArts(std::max<uint8>(level / 2, 1));
+    const uint16 h2hSkill    = battleutils::GetMaxSkill(xi::SkillType::HandToHand, job, level);
+
+    float bestH2H   = 0.0f;
+    float bestOther = 0.0f;
+    for (const auto containerId : kEquipContainers)
+    {
+        auto* PContainer = PChar->getStorage(containerId);
+        if (PContainer == nullptr)
+        {
+            continue;
+        }
+
+        for (uint8 i = 1; i <= PContainer->GetSize(); ++i)
+        {
+            auto* PWeapon = dynamic_cast<CItemWeapon*>(PContainer->GetItem(i));
+            if (PWeapon == nullptr || (PWeapon->getEquipSlotId() & (1 << SLOT_MAIN)) == 0 || !canWear(PChar, PWeapon))
+            {
+                continue;
+            }
+
+            const auto skill = static_cast<uint8>(PWeapon->getSkillType());
+            if (!isMeleeSkill(skill))
+            {
+                continue;
+            }
+
+            if (PWeapon->getSkillType() == xi::SkillType::HandToHand)
+            {
+                bestH2H = std::max(bestH2H, weaponDamagePerDelay(PWeapon, h2hSkill, martialArts) * jobWeaponAptitude(job, skill, true));
+            }
+            else
+            {
+                bestOther = std::max(bestOther, weaponDamagePerDelay(PWeapon, h2hSkill, 0) * jobWeaponAptitude(job, skill, false));
+            }
+        }
+    }
+
+    return bestH2H > 0.0f && bestH2H >= bestOther;
+}
+
+auto BotNeedsJobWeapon(uint32 charId) -> bool
+{
+    auto* PChar = liveBot(charId);
+    return PChar != nullptr && !carriesJobWeapon(PChar);
+}
+
+auto RetrieveBotJobWeapon(uint32 charId, bool insideMogHouse) -> bool
+{
+    auto* PChar = liveBot(charId);
+    if (PChar == nullptr || PChar->getStorage(LOC_INVENTORY)->GetFreeSlotsCount() == 0)
+    {
+        return false;
+    }
+
+    const auto job = PChar->GetMJob();
+    if (jobWeapons(job)[0] == xi::SkillType::None || job == xi::Job::MNK || job == xi::Job::PUP)
+    {
+        return false;
+    }
+
+    const uint16 h2hSkill    = PChar->GetSkill(xi::SkillType::HandToHand);
+    const int16  martialArts = PChar->getMod(xi::Mod::MARTIAL_ARTS);
+    const auto   score       = [&](CItemWeapon* PWeapon) -> float
+    {
+        return weaponDamagePerDelay(PWeapon, h2hSkill, martialArts) * jobWeaponAptitude(job, static_cast<uint8>(PWeapon->getSkillType()), martialArts > 0) +
+               0.01f * PWeapon->getReqLvl();
+    };
+    const auto usable = [&](CItem* PItem) -> CItemWeapon*
+    {
+        auto* PWeapon = dynamic_cast<CItemWeapon*>(PItem);
+        if (PWeapon == nullptr || PWeapon->isBusy() || (PWeapon->getEquipSlotId() & (1 << SLOT_MAIN)) == 0 ||
+            !isJobWeapon(job, static_cast<uint8>(PWeapon->getSkillType())) || !canWear(PChar, PWeapon))
+        {
+            return nullptr;
+        }
+        return PWeapon;
+    };
+
+    // The best job weapon it can already equip from.
+    float carried = 0.0f;
+    for (const auto containerId : kEquipContainers)
+    {
+        if (auto* PContainer = PChar->getStorage(containerId))
+        {
+            for (uint8 i = 1; i <= PContainer->GetSize(); ++i)
+            {
+                if (auto* PWeapon = usable(PContainer->GetItem(i)))
+                {
+                    carried = std::max(carried, score(PWeapon));
+                }
+            }
+        }
+    }
+    if (auto* PMain = usable(PChar->getEquip(SLOT_MAIN)))
+    {
+        carried = std::max(carried, score(PMain));
+    }
+
+    // The bags it carries everywhere; the Safe, Storage and Locker only at home.
+    std::vector<CONTAINER_ID> stores = { LOC_MOGCASE, LOC_MOGSATCHEL, LOC_MOGSACK };
+    if (insideMogHouse)
+    {
+        stores.insert(stores.end(), { LOC_MOGSAFE, LOC_MOGSAFE2, LOC_STORAGE, LOC_MOGLOCKER });
+    }
+
+    CONTAINER_ID bestFrom  = LOC_INVENTORY;
+    uint8        bestSlot  = 0;
+    float        bestScore = carried;
+    for (const auto from : stores)
+    {
+        auto* PStore = PChar->getStorage(from);
+        if (PStore == nullptr)
+        {
+            continue;
+        }
+
+        for (uint8 i = 1; i <= PStore->GetSize(); ++i)
+        {
+            if (auto* PWeapon = usable(PStore->GetItem(i)); PWeapon && score(PWeapon) > bestScore)
+            {
+                bestScore = score(PWeapon);
+                bestFrom  = from;
+                bestSlot  = i;
+            }
+        }
+    }
+
+    if (bestSlot == 0)
+    {
+        return false;
+    }
+
+    auto*      PItem = PChar->getStorage(bestFrom)->GetItem(bestSlot);
+    const auto name  = HumanName(PItem->getName());
+
+    // The real item-move handler, as StowBotKeepers uses it (the Mog House
+    // opened just for this when it's at home).
+    const auto previousMogHouse = PChar->m_moghouseID;
+    if (insideMogHouse)
+    {
+        PChar->m_moghouseID = PChar->id;
+    }
+
+    CBasicPacket packet;
+    packet.setType(static_cast<uint16>(GP_CLI_COMMAND_ITEM_MOVE::packetId));
+    packet.setSize(sizeof(GP_CLI_COMMAND_ITEM_MOVE));
+    auto* move       = packet.as<GP_CLI_COMMAND_ITEM_MOVE>();
+    move->ItemNum    = PItem->getQuantity();
+    move->Category1  = bestFrom;
+    move->Category2  = LOC_INVENTORY;
+    move->ItemIndex1 = bestSlot;
+    move->ItemIndex2 = 0xFF;
+    g_PMapEngine->networking().packetSystem().dispatch(packet.getType(), PChar->PSession, PChar, packet);
+
+    PChar->m_moghouseID = previousMogHouse;
+
+    const bool moved = PChar->getStorage(bestFrom)->GetItem(bestSlot) == nullptr;
+    if (moved)
+    {
+        LogBotEvent(PChar->id, BotLogLevel::Notable, "item", "retrieved", std::format("{} took {} out of storage to fight with", PChar->getName(), name),
+                    std::format(R"({{"item":"{}"}})", JsonEscape(name)));
+    }
+
+    return moved;
+}
+
+void SetBotDualWieldFocus(uint32 charId, bool on)
+{
+    if (on)
+    {
+        g_dualWieldFocus.insert(charId);
+    }
+    else
+    {
+        g_dualWieldFocus.erase(charId);
+    }
+}
+
+auto GetBotRanged(uint32 charId) -> BotRanged
+{
+    BotRanged result{};
+
+    auto* PChar = liveBot(charId);
+    if (PChar == nullptr)
+    {
+        return result;
+    }
+
+    auto* PRanged = dynamic_cast<CItemWeapon*>(PChar->getEquip(SLOT_RANGED));
+    auto* PAmmo   = dynamic_cast<CItemWeapon*>(PChar->getEquip(SLOT_AMMO));
+    if (PRanged != nullptr && !jobHasRangedSkill(PChar, PRanged->getSkillType()))
+    {
+        PRanged = nullptr;
+    }
+    if (PAmmo != nullptr && !jobHasRangedSkill(PChar, PAmmo->getSkillType()))
+    {
+        PAmmo = nullptr;
+    }
+
+    result.rangedId  = PRanged ? PRanged->getID() : 0;
+    result.ammoId    = PAmmo ? PAmmo->getID() : 0;
+    result.ammoCount = PAmmo ? PAmmo->getQuantity() : 0;
+    result.needsAmmo = PRanged != nullptr && PRanged->getSkillType() != xi::SkillType::Throwing;
+    result.canShoot  = PRanged != nullptr ? (!result.needsAmmo || ammoFits(PRanged, PAmmo))
+                                          : (PAmmo != nullptr && PAmmo->getSkillType() == xi::SkillType::Throwing);
+    if (result.needsAmmo || (PRanged == nullptr && PAmmo != nullptr))
+    {
+        // Spare ammo of the same kind in the bags it can equip from.
+        const auto ammoId = result.ammoId;
+        for (const auto containerId : kEquipContainers)
+        {
+            if (auto* PContainer = PChar->getStorage(containerId))
+            {
+                for (uint8 i = 1; i <= PContainer->GetSize(); ++i)
+                {
+                    auto* PItem = PContainer->GetItem(i);
+                    if (PItem != nullptr && ammoId != 0 && PItem->getID() == ammoId && PItem != PChar->getEquip(SLOT_AMMO))
+                    {
+                        result.ammoCount += PItem->getQuantity();
+                    }
+                }
+            }
+        }
+    }
+    return result;
+}
+
+auto IsBotAmmoFor(uint32 charId, uint16 itemId) -> bool
+{
+    auto* PChar = liveBot(charId);
+    if (PChar == nullptr)
+    {
+        return false;
+    }
+
+    auto* PRanged = dynamic_cast<CItemWeapon*>(PChar->getEquip(SLOT_RANGED));
+    auto* PAmmo   = const_cast<CItemWeapon*>(dynamic_cast<const CItemWeapon*>(xi::items::lookup(itemId)));
+    if (PAmmo == nullptr || (PAmmo->getEquipSlotId() & (1 << SLOT_AMMO)) == 0 || !canWear(PChar, PAmmo))
+    {
+        return false;
+    }
+
+    return PRanged != nullptr ? ammoFits(PRanged, PAmmo) && jobHasRangedSkill(PChar, PRanged->getSkillType())
+                              : PAmmo->getSkillType() == xi::SkillType::Throwing && jobHasRangedSkill(PChar, xi::SkillType::Throwing);
+}
+
+auto GetBotInventoryCounts(uint32 charId) -> std::unordered_map<uint16, uint32>
+{
+    std::unordered_map<uint16, uint32> counts;
+    if (auto* PChar = liveBot(charId))
+    {
+        auto* PInventory = PChar->getStorage(LOC_INVENTORY);
+        for (uint8 i = 1; i <= PInventory->GetSize(); ++i)
+        {
+            if (auto* PItem = PInventory->GetItem(i); PItem != nullptr && !PItem->isSent())
+            {
+                counts[PItem->getID()] += PItem->getQuantity();
+            }
+        }
+    }
+    return counts;
+}
+
+auto GetBotWeaponScore(uint32 charId, uint16 itemId) -> float
+{
+    auto* PChar = liveBot(charId);
+    if (PChar == nullptr || itemId == 0)
+    {
+        return 0.0f;
+    }
+
+    auto* PWeapon = const_cast<CItemWeapon*>(dynamic_cast<const CItemWeapon*>(xi::items::lookup(itemId)));
+    if (PWeapon == nullptr || (PWeapon->getEquipSlotId() & (1 << SLOT_MAIN)) == 0 || !canWear(PChar, PWeapon))
+    {
+        return 0.0f;
+    }
+
+    const auto weightsIt = g_gearWeights.find(charId);
+    if (weightsIt == g_gearWeights.end())
+    {
+        return 0.0f;
+    }
+
+    const auto& weaponSet = g_gearWeaponSet[charId];
+    for (const auto& [setName, weights] : weightsIt->second)
+    {
+        if (setName == weaponSet)
+        {
+            return std::max(0.0f, weightedScore(PWeapon, physicalWeights(PChar, weights), PChar));
+        }
+    }
+
+    return 0.0f;
+}
+
 auto EvaluateBotGearItem(uint32 charId, uint16 itemId) -> float
 {
     auto* PChar = liveBot(charId);
@@ -1245,8 +2939,9 @@ auto EvaluateBotGearItem(uint32 charId, uint16 itemId) -> float
     float best = 0.0f;
 
     // Armour and accessories: against what each set plans for the slot.
-    for (const auto& [setName, weights] : weightsIt->second)
+    for (const auto& [setName, baseWeights] : weightsIt->second)
     {
+        const auto weights = physicalWeights(PChar, baseWeights);
         const auto planIt = plansIt->second.find(setName);
         if (planIt == plansIt->second.end())
         {
@@ -1260,13 +2955,31 @@ auto EvaluateBotGearItem(uint32 charId, uint16 itemId) -> float
                 continue;
             }
 
-            float current = 0.0f;
-            const auto& planned = planIt->second[slot];
-            if (planned.slot != 0)
+            // What wearing it gives up: the set's piece in this slot, the
+            // pieces it would hide (a Cloak: the hat), and a planned piece
+            // that hides this slot (a hat: the Cloak).
+            const auto& plan     = planIt->second;
+            const auto  plannedAt = [&](SLOTTYPE at) -> CItemEquipment*
             {
-                if (auto* PCurrent = dynamic_cast<CItemEquipment*>(PChar->getStorage(planned.container)->GetItem(planned.slot)))
+                const auto& planned = plan[at];
+                return planned.slot != 0 ? dynamic_cast<CItemEquipment*>(PChar->getStorage(planned.container)->GetItem(planned.slot)) : nullptr;
+            };
+
+            float current = 0.0f;
+            for (const auto other : kSetSlots)
+            {
+                auto* POther = plannedAt(other);
+                if (POther == nullptr)
                 {
-                    current = weightedScore(PCurrent, weights);
+                    continue;
+                }
+
+                const bool replaced   = other == slot;
+                const bool hidesIt    = (PItem->getRemoveSlotId() & (1 << other)) != 0;
+                const bool hiddenByIt = (POther->getRemoveSlotId() & (1 << slot)) != 0;
+                if (replaced || hidesIt || hiddenByIt)
+                {
+                    current += weightedScore(POther, weights);
                 }
             }
 
@@ -1278,15 +2991,28 @@ auto EvaluateBotGearItem(uint32 charId, uint16 itemId) -> float
     if (dynamic_cast<CItemWeapon*>(PItem) != nullptr && (PItem->getEquipSlotId() & (1 << SLOT_MAIN)) != 0)
     {
         const auto& weaponSet = g_gearWeaponSet[charId];
-        for (const auto& [setName, weights] : weightsIt->second)
+        for (const auto& [setName, baseWeights] : weightsIt->second)
         {
             if (setName != weaponSet)
             {
                 continue;
             }
 
+            const auto weights = physicalWeights(PChar, baseWeights);
+
             auto* PCurrent = PChar->getEquip(SLOT_MAIN);
             best           = std::max(best, weightedScore(PItem, weights, PChar) - (PCurrent ? weightedScore(PCurrent, weights, PChar) : 0.0f));
+
+            // A dual wielder: also as an off-hand weapon, against what's in the off hand now.
+            auto* PWeapon = dynamic_cast<CItemWeapon*>(PItem);
+            if (g_dualWieldFocus.contains(charId) && charutils::hasTrait(PChar, TRAIT_DUAL_WIELD) && PWeapon && !PWeapon->isTwoHanded() &&
+                PWeapon->getSkillType() != xi::SkillType::HandToHand && (PItem->getEquipSlotId() & (1 << SLOT_SUB)) != 0)
+            {
+                auto*       PSub    = PChar->getEquip(SLOT_SUB);
+                const bool  subIsWeapon = PSub != nullptr && !PSub->IsShield() && dynamic_cast<CItemWeapon*>(PSub) != nullptr;
+                const float current = subIsWeapon ? weightedScore(PSub, weights, PChar) * kOffHandWorth : 0.0f;
+                best                = std::max(best, weightedScore(PItem, weights, PChar) * kOffHandWorth - current);
+            }
         }
     }
 
@@ -1316,17 +3042,32 @@ auto GetBotGearReadiness(uint32 charId) -> BotGearReadiness
             return 0.0f;
         }
 
-        const float lag = level - static_cast<float>(PItem->getReqLvl());
-        return std::clamp(1.0f - (lag - kGearLagOk) / (kGearLagBad - kGearLagOk), 0.0f, 1.0f);
+        const float lag      = level - static_cast<float>(PItem->getReqLvl());
+        const float byLevel  = std::clamp(1.0f - (lag - kGearLagOk) / (kGearLagBad - kGearLagOk), 0.0f, 1.0f);
+
+        // A low-level piece with good stats isn't out of date: Bounding Boots
+        // (DEX+3 AGI+3, level 7) are as good as feet get for a long while.
+        // Fully up to date while it carries a stat point per kStatLevels levels.
+        constexpr float kStatLevels = 4.0f;
+        const float     byStats     = std::clamp(statPoints(PItem) * kStatLevels / std::max(level, 1.0f), 0.0f, 1.0f);
+
+        return std::max(byLevel, byStats);
     };
 
-    // A fresh character's starting gear is all it needs.
+    // Fighting with something other than its job's own weapon types (or
+    // nothing at all) isn't being ready, however new the rest is.
+    const auto* PMain     = dynamic_cast<CItemWeapon*>(PChar->getEquip(SLOT_MAIN));
+    const auto  job       = PChar->GetMJob();
+    const bool  fists     = job == xi::Job::MNK || job == xi::Job::PUP || jobWeapons(job)[0] == xi::SkillType::None;
+    const bool  jobWeapon = fists || (PMain != nullptr && isJobWeapon(job, static_cast<uint8>(PMain->getSkillType())));
+
+    // A fresh character's starting gear is all it needs - armed.
     if (level <= kGearLagOk)
     {
-        return { 1.0f, 1.0f, 1.0f };
+        return jobWeapon ? BotGearReadiness{ 1.0f, 1.0f, 1.0f } : BotGearReadiness{ 0.0f, 1.0f, 0.6f };
     }
 
-    result.weapon = fresh(SLOT_MAIN);
+    result.weapon = jobWeapon ? fresh(SLOT_MAIN) : 0.0f;
 
     constexpr std::array<SLOTTYPE, 5> kArmour = { SLOT_HEAD, SLOT_BODY, SLOT_HANDS, SLOT_LEGS, SLOT_FEET };
     for (const auto slot : kArmour)
@@ -1356,6 +3097,18 @@ auto IsUsefulBotScroll(uint32 charId, uint16 itemId) -> bool
            (PChar->GetSJob() != xi::Job::NONE && spell::CanUseSpellWith(static_cast<SpellID>(spellId), PChar->GetSJob(), PChar->GetSLevel()));
 }
 
+// Where a bot keeps things, as a player would:
+//   wardrobes      - gear, all of it, anywhere: it dresses straight out of
+//                    them (kEquipContainers), its own job's gear in 1-2 first.
+//   Mog Safe       - currency and long-term keepsakes (Rare/Ex items that
+//                    aren't gear), only at its Mog House - where it also
+//                    empties them out of its travel bags.
+//   Case, Satchel, - what it carries while travelling, so the inventory
+//   Sack             doesn't fill up: loot it keeps for the Auction House
+//                    (which reads these bags, not the Safe), and currency
+//                    until it gets home.
+// wantFree (> 0): in the field, stop bagging loot once the inventory has
+// that many free slots (gear always goes to the wardrobes).
 auto StowBotKeepers(uint32 charId, uint8 wantFree, bool insideMogHouse) -> uint8
 {
     auto* PChar = liveBot(charId);
@@ -1375,77 +3128,318 @@ auto StowBotKeepers(uint32 charId, uint8 wantFree, bool insideMogHouse) -> uint8
         PChar->m_moghouseID = PChar->id;
     }
 
-    // Safe and Storage when it can reach them, then the bags it carries
-    // everywhere. Gear can also go in the wardrobes it doesn't dress from.
-    static const std::array<CONTAINER_ID, 6> kStores = { LOC_MOGSAFE, LOC_MOGSAFE2, LOC_STORAGE, LOC_MOGCASE, LOC_MOGSATCHEL, LOC_MOGSACK };
-    static const std::array<CONTAINER_ID, 6> kGearStores = { LOC_WARDROBE3, LOC_WARDROBE4, LOC_WARDROBE5, LOC_WARDROBE6, LOC_WARDROBE7, LOC_WARDROBE8 };
+    static const std::array<CONTAINER_ID, 3> kHome       = { LOC_MOGSAFE, LOC_MOGSAFE2, LOC_STORAGE };
+    static const std::array<CONTAINER_ID, 3> kTravel     = { LOC_MOGCASE, LOC_MOGSATCHEL, LOC_MOGSACK };
+    static const std::array<CONTAINER_ID, 8> kOwnGear    = { LOC_WARDROBE, LOC_WARDROBE2, LOC_WARDROBE3, LOC_WARDROBE4,
+                                                             LOC_WARDROBE5, LOC_WARDROBE6, LOC_WARDROBE7, LOC_WARDROBE8 };
+    static const std::array<CONTAINER_ID, 8> kOtherGear  = { LOC_WARDROBE3, LOC_WARDROBE4, LOC_WARDROBE5, LOC_WARDROBE6,
+                                                             LOC_WARDROBE7, LOC_WARDROBE8, LOC_WARDROBE, LOC_WARDROBE2 };
 
     auto& packets = g_PMapEngine->networking().packetSystem();
     auto* session = PChar->PSession;
 
-    uint8 stowed = 0;
-    for (uint8 slot = 1; slot <= PInventory->GetSize(); ++slot)
+    // The real item-move handler: it decides which containers the bot may
+    // use where it stands (the Safe only in a Mog House, and so on).
+    const auto move = [&](CONTAINER_ID from, uint8 slot, CONTAINER_ID to) -> bool
     {
-        if (wantFree != 0 && PInventory->GetFreeSlotsCount() >= wantFree)
+        auto* PFrom = PChar->getStorage(from);
+        auto* PTo   = PChar->getStorage(to);
+        auto* PItem = PFrom ? PFrom->GetItem(slot) : nullptr;
+        if (PItem == nullptr || PTo == nullptr || PTo->GetSize() == 0 || PTo->GetFreeSlotsCount() == 0)
         {
-            break;
+            return false;
         }
 
+        CBasicPacket packet;
+        packet.setType(static_cast<uint16>(GP_CLI_COMMAND_ITEM_MOVE::packetId));
+        packet.setSize(sizeof(GP_CLI_COMMAND_ITEM_MOVE));
+        auto* request       = packet.as<GP_CLI_COMMAND_ITEM_MOVE>();
+        request->ItemNum    = PItem->getQuantity();
+        request->Category1  = from;
+        request->Category2  = to;
+        request->ItemIndex1 = slot;
+        request->ItemIndex2 = 0xFF; // any free slot
+        packets.dispatch(packet.getType(), session, PChar, packet);
+
+        return PFrom->GetItem(slot) == nullptr;
+    };
+
+    const auto moveToAny = [&](CONTAINER_ID from, uint8 slot, const auto& targets) -> bool
+    {
+        return std::any_of(targets.begin(), targets.end(), [&](CONTAINER_ID to) { return move(from, slot, to); });
+    };
+
+    // Currency, and Rare/Ex keepsakes that aren't gear (gear lives in the wardrobes).
+    const auto isLongTerm = [&](CItem* PItem) -> bool
+    {
+        const bool gear = PItem->isType(ITEM_EQUIPMENT) || PItem->isType(ITEM_WEAPON);
+        return isCurrency(PItem->getID()) ||
+               (!gear && scrollSpell(PItem->getID()) == 0 && (PItem->hasFlag(ItemFlag::Rare) || PItem->hasFlag(ItemFlag::Exclusive)));
+    };
+
+    uint8 stowed  = 0;
+    uint8 gearMoved = 0;
+    const auto logStored = [&](uint16 itemId, const std::string& name, uint32 quantity, std::string_view where)
+    {
+        ++stowed;
+        LogBotEvent(PChar->id, BotLogLevel::Detail, "item", "stored", std::format("{} put {} into their {}", PChar->getName(), name, where),
+                    std::format(R"({{"item_id":{},"item":"{}","quantity":{}}})", itemId, JsonEscape(name), quantity));
+    };
+
+    // Gear it can wear, left in a bag (or the Safe, when at home) - often from
+    // before it dressed out of wardrobes: into its wardrobes, where the gear
+    // planner sees it (an augmented DEX+1 pair in the Mog Case counts for
+    // nothing there).
+    {
+        std::vector<CONTAINER_ID> sources(kTravel.begin(), kTravel.end());
+        if (insideMogHouse)
+        {
+            sources.insert(sources.end(), kHome.begin(), kHome.end());
+        }
+
+        for (const auto from : sources)
+        {
+            auto* PBag = PChar->getStorage(from);
+            for (uint8 slot = 1; PBag != nullptr && slot <= PBag->GetSize(); ++slot)
+            {
+                auto* PItem = PBag->GetItem(slot);
+                if (PItem == nullptr || PItem->isBusy() || !(PItem->isType(ITEM_EQUIPMENT) || PItem->isType(ITEM_WEAPON)))
+                {
+                    continue;
+                }
+
+                // Its own job's gear, that it can wear now or will.
+                if (!isKeeper(PChar, PItem, equipped))
+                {
+                    continue;
+                }
+
+                const auto quantity = PItem->getQuantity();
+                const auto itemId   = PItem->getID();
+                const auto name     = HumanName(PItem->getName());
+                if (moveToAny(from, slot, kOwnGear))
+                {
+                    ++gearMoved;
+                    logStored(itemId, name, quantity, "wardrobe");
+                }
+            }
+        }
+    }
+
+    // At home: bank the currency and keepsakes it carried about in its bags.
+    if (insideMogHouse)
+    {
+        for (const auto from : kTravel)
+        {
+            auto* PBag = PChar->getStorage(from);
+            for (uint8 slot = 1; PBag != nullptr && slot <= PBag->GetSize(); ++slot)
+            {
+                auto* PItem = PBag->GetItem(slot);
+                if (PItem != nullptr && !PItem->isBusy() && isLongTerm(PItem))
+                {
+                    const auto quantity = PItem->getQuantity();
+                    const auto itemId   = PItem->getID();
+                    const auto name     = HumanName(PItem->getName());
+                    if (moveToAny(from, slot, kHome))
+                    {
+                        logStored(itemId, name, quantity, "Mog Safe");
+                    }
+                }
+            }
+        }
+
+        // ...and take out what doesn't belong in the Safe or Storage: things to
+        // sell (often put there before these rules), where the Auction House
+        // or a vendor can get at them. Gear for the AH into the wardrobes,
+        // other AH goods into the travel bags, vendor loot into the
+        // inventory while it has room.
+        constexpr uint8 kVendorRoom = 5;
+        for (const auto from : kHome)
+        {
+            auto* PBag = PChar->getStorage(from);
+            for (uint8 slot = 1; PBag != nullptr && slot <= PBag->GetSize(); ++slot)
+            {
+                auto* PItem = PBag->GetItem(slot);
+                if (PItem == nullptr || PItem->isBusy() || isLongTerm(PItem) || isKeeper(PChar, PItem, equipped))
+                {
+                    continue;
+                }
+
+                const bool gear     = PItem->isType(ITEM_EQUIPMENT) || PItem->isType(ITEM_WEAPON);
+                const bool kept     = isKeptLoot(PChar, PItem);
+                const auto quantity = PItem->getQuantity();
+                const auto itemId   = PItem->getID();
+                const auto name     = HumanName(PItem->getName());
+
+                bool moved = false;
+                if (kept)
+                {
+                    moved = gear ? moveToAny(from, slot, kOtherGear) : moveToAny(from, slot, kTravel);
+                }
+                else if (PInventory->GetFreeSlotsCount() > kVendorRoom)
+                {
+                    moved = move(from, slot, LOC_INVENTORY);
+                }
+
+                if (moved)
+                {
+                    LogBotEvent(PChar->id, BotLogLevel::Detail, "item", "unstored",
+                                std::format("{} took {} out of their Mog House to sell", PChar->getName(), name),
+                                std::format(R"({{"item_id":{},"item":"{}","quantity":{}}})", itemId, JsonEscape(name), quantity));
+                }
+            }
+        }
+
+        // Stack the Safe and Storage, as the bags are (StackBotItems) - seals
+        // banked a few at a time otherwise take a slot each.
+        for (const auto containerId : kHome)
+        {
+            auto* PContainer = PChar->getStorage(containerId);
+            if (PContainer == nullptr || PContainer->GetSize() == 0 || timer::now() < PContainer->LastSortingTime + 2s)
+            {
+                continue;
+            }
+
+            CBasicPacket packet;
+            packet.setType(static_cast<uint16>(GP_CLI_COMMAND_ITEM_STACK::packetId));
+            packet.setSize(sizeof(GP_CLI_COMMAND_ITEM_STACK));
+            packet.setSequence(0);
+            packet.as<GP_CLI_COMMAND_ITEM_STACK>()->Category = static_cast<uint32>(containerId);
+            packets.dispatch(packet.getType(), session, PChar, packet);
+        }
+    }
+
+    for (uint8 slot = 1; slot <= PInventory->GetSize(); ++slot)
+    {
         auto* PItem = PInventory->GetItem(slot);
-        if (PItem == nullptr || PItem->isBusy() || equipped.contains(PItem) || isKeeper(PChar, PItem, equipped) || !isKeptLoot(PChar, PItem))
+        if (PItem == nullptr || PItem->isBusy() || equipped.contains(PItem))
         {
             continue;
         }
 
-        const auto itemId   = PItem->getID();
-        const auto quantity = PItem->getQuantity();
         const bool gear     = PItem->isType(ITEM_EQUIPMENT) || PItem->isType(ITEM_WEAPON);
-        const auto name     = HumanName(PItem->getName());
+        const bool keeper   = isKeeper(PChar, PItem, equipped);
+        const bool kept     = isKeptLoot(PChar, PItem);
+        const auto quantity = PItem->getQuantity();
+        const auto itemId   = PItem->getID();
+        const auto name     = HumanName(PItem->getName()); // for the log line, once it has moved
 
-        auto tryStore = [&](CONTAINER_ID to) -> bool
+        // Gear: always into the wardrobes - its own first in the ones it
+        // reaches first, other gear (other jobs, the Auction House) after.
+        if (gear && (keeper || kept))
         {
-            if (PChar->getStorage(to)->GetFreeSlotsCount() == 0)
+            if (moveToAny(LOC_INVENTORY, slot, keeper ? kOwnGear : kOtherGear))
             {
-                return false;
+                ++gearMoved;
+                logStored(itemId, name, quantity, "wardrobe");
             }
-
-            // The real item-move handler: it decides which containers the bot
-            // may use where it stands (Safe only in a Mog House, and so on).
-            CBasicPacket packet;
-            packet.setType(static_cast<uint16>(GP_CLI_COMMAND_ITEM_MOVE::packetId));
-            packet.setSize(sizeof(GP_CLI_COMMAND_ITEM_MOVE));
-            auto* move       = packet.as<GP_CLI_COMMAND_ITEM_MOVE>();
-            move->ItemNum    = quantity;
-            move->Category1  = LOC_INVENTORY;
-            move->Category2  = to;
-            move->ItemIndex1 = slot;
-            move->ItemIndex2 = 0xFF; // any free slot
-            packets.dispatch(packet.getType(), session, PChar, packet);
-
-            return PInventory->GetItem(slot) == nullptr;
-        };
-
-        bool stored = std::any_of(kStores.begin(), kStores.end(), tryStore);
-        if (!stored && gear)
-        {
-            stored = std::any_of(kGearStores.begin(), kGearStores.end(), tryStore);
+            continue;
         }
 
-        if (stored)
+        if (keeper || !kept)
         {
-            ++stowed;
-            LogBotEvent(PChar->id, BotLogLevel::Detail, "item", "stored", std::format("{} put {} into storage", PChar->getName(), name),
-                        std::format(R"({{"item_id":{},"item":"{}","quantity":{}}})", itemId, JsonEscape(name), quantity));
+            continue; // spell scrolls stay to hand; plain loot is for the vendor
+        }
+
+        // Currency and keepsakes: the Safe when at home.
+        if (insideMogHouse && isLongTerm(PItem) && moveToAny(LOC_INVENTORY, slot, kHome))
+        {
+            logStored(itemId, name, quantity, "Mog Safe");
+            continue;
+        }
+
+        // The rest, and currency on the road: the travel bags, as room is needed.
+        if (wantFree != 0 && PInventory->GetFreeSlotsCount() >= wantFree)
+        {
+            continue;
+        }
+
+        if (moveToAny(LOC_INVENTORY, slot, kTravel))
+        {
+            logStored(itemId, name, quantity, "bags");
         }
     }
 
     PChar->m_moghouseID = previousMogHouse;
+
+    // Gear moved: its sets point at the old places - plan them again.
+    if (gearMoved > 0)
+    {
+        const auto weightsIt = g_gearWeights.find(charId);
+        if (weightsIt != g_gearWeights.end())
+        {
+            const auto sets      = weightsIt->second;
+            const auto weaponSet = g_gearWeaponSet[charId];
+            PlanBotGear(charId, sets, weaponSet);
+        }
+    }
+
     return stowed;
 }
 
-// A scroll is kept for any job the bot has levelled this far (as well as its
-// main, support and career jobs) - see GetBotAuctionCandidates.
-constexpr uint8 kScrollKeepJobLevel = 10;
+auto GetBotMissingScrolls(uint32 charId) -> std::vector<BotMissingScroll>
+{
+    std::vector<BotMissingScroll> result;
+
+    auto* PChar = liveBot(charId);
+    if (PChar == nullptr)
+    {
+        return result;
+    }
+
+    // Every spell scroll in the game (static data: read once).
+    static std::vector<std::pair<uint16, uint16>> scrolls; // itemId, spellId
+    static bool                                   loaded = false;
+    if (!loaded)
+    {
+        loaded          = true;
+        const auto rset = db::preparedStmt("SELECT itemid, subid FROM item_basic "
+                                           "WHERE type = 5 AND subid > 0 AND name LIKE 'scroll%' AND subid IN (SELECT spellid FROM spell_list)");
+        FOR_DB_MULTIPLE_RESULTS(rset)
+        {
+            scrolls.emplace_back(rset->get<uint16>("itemid"), rset->get<uint16>("subid"));
+        }
+    }
+
+    const auto learnLevel = [](CSpell* PSpell, xi::Job job, uint8 level) -> uint8
+    {
+        if (job == xi::Job::NONE || PSpell == nullptr)
+        {
+            return 0;
+        }
+
+        const auto at = PSpell->getJob(job);
+        return at > 0 && at <= level ? at : 0;
+    };
+
+    std::unordered_set<uint16> seen;
+    for (const auto& [itemId, spellId] : scrolls)
+    {
+        if (seen.contains(spellId) || charutils::hasSpell(PChar, spellId))
+        {
+            continue;
+        }
+
+        auto*       PSpell = spell::GetSpell(static_cast<SpellID>(spellId));
+        const uint8 main   = learnLevel(PSpell, PChar->GetMJob(), PChar->GetMLevel());
+        const uint8 sub    = learnLevel(PSpell, PChar->GetSJob(), PChar->GetSLevel());
+        if (main == 0 && sub == 0)
+        {
+            continue;
+        }
+
+        seen.insert(spellId);
+        result.push_back({ itemId, spellId, std::max(main, sub) });
+    }
+
+    std::sort(result.begin(), result.end(),
+              [](const BotMissingScroll& a, const BotMissingScroll& b)
+              {
+                  return a.level > b.level;
+              });
+
+    return result;
+}
 
 auto FindBotAuctionScrolls(uint32 charId, uint32 maxPrice) -> std::vector<BotAuctionScroll>
 {
@@ -1490,24 +3484,17 @@ auto GetBotAuctionCandidates(uint32 charId) -> std::vector<BotAuctionCandidate>
         return result;
     }
 
-    // Where it keeps things it can reach at an Auction Counter (not the Safe).
-    static const std::array<CONTAINER_ID, 10> kContainers = {
+    // Where it keeps things it can reach at an Auction Counter (not the Safe -
+    // StowBotKeepers brings AH goods out of it on a Mog House visit). The
+    // wardrobes come first: of several copies, the one kept is the one it
+    // dresses from, and a copy in a bag is the one sold.
+    static const std::array<CONTAINER_ID, 12> kContainers = {
+        LOC_WARDROBE, LOC_WARDROBE2, LOC_WARDROBE3, LOC_WARDROBE4, LOC_WARDROBE5, LOC_WARDROBE6, LOC_WARDROBE7, LOC_WARDROBE8,
         LOC_INVENTORY, LOC_MOGCASE, LOC_MOGSATCHEL, LOC_MOGSACK,
-        LOC_WARDROBE3, LOC_WARDROBE4, LOC_WARDROBE5, LOC_WARDROBE6, LOC_WARDROBE7, LOC_WARDROBE8,
     };
 
     const auto equipped = equippedItems(PChar);
     const auto job      = static_cast<uint8>(PChar->GetMJob());
-
-    // The job it's working towards for life (world_bots.career_job).
-    uint8 careerJob = 0;
-    {
-        const auto rset = db::preparedStmt("SELECT career_job FROM world_bots WHERE charid = ?", charId);
-        FOR_DB_SINGLE_RESULT(rset)
-        {
-            careerJob = rset->get<uint8>("career_job");
-        }
-    }
 
     // How many of each item it owns (equipped included): gear for its job is
     // kept for levelling, one of each - only a duplicate is for sale.
@@ -1537,10 +3524,14 @@ auto GetBotAuctionCandidates(uint32 charId) -> std::vector<BotAuctionCandidate>
         for (uint8 slot = 1; slot <= PStore->GetSize(); ++slot)
         {
             auto* PItem = PStore->GetItem(slot);
-            if (PItem == nullptr || PItem->isBusy() || equipped.contains(PItem))
+            if (PItem == nullptr || PItem->isBusy() || equipped.contains(PItem) || sponsorKeeps(charId, PItem->getID()))
             {
                 continue;
             }
+
+            // Its sponsor called it junk: sold even if it's gear for its job
+            // or a scroll it could learn.
+            const bool junk = sponsorTag(charId, PItem->getID()) == kTagJunk;
 
             // What the AH takes at all, and what it never lets go of.
             if (PItem->hasFlag(ItemFlag::NoAuction) || PItem->hasFlag(ItemFlag::Rare) || PItem->hasFlag(ItemFlag::Exclusive))
@@ -1576,7 +3567,7 @@ auto GetBotAuctionCandidates(uint32 charId) -> std::vector<BotAuctionCandidate>
                 }
 
                 // Gear for the job it's levelling - now or later: kept, bar duplicates.
-                if ((PEquip->getJobs() & (1 << (job - 1))) != 0 && PEquip->isEquippableByRace(PChar->look.race))
+                if (!junk && !isFishingGear(PItem) && (PEquip->getJobs() & (1 << (job - 1))) != 0 && PEquip->isEquippableByRace(PChar->look.race))
                 {
                     const auto id      = PItem->getID();
                     const bool wearing = std::any_of(equipped.begin(), equipped.end(),
@@ -1593,27 +3584,15 @@ auto GetBotAuctionCandidates(uint32 charId) -> std::vector<BotAuctionCandidate>
                     duplicate = true;
                 }
             }
-            else if (const auto spellId = scrollSpell(PItem->getID()); spellId != 0)
+            else if (scrollSpell(PItem->getID()) != 0)
             {
-                // A scroll: kept only for a job it actually plays - main, support,
-                // career, or one it has levelled to 10+ - and only while it
-                // doesn't know the spell. The rest goes to the AH (every job
-                // could learn nearly every scroll some day; keeping them all
-                // meant none was ever sold).
-                bool keep = false;
-                if (!charutils::hasSpell(PChar, spellId))
+                // A scroll: one copy kept while it's a spell it hasn't learned
+                // for a job it will level (wantsScroll). Every other copy, and
+                // every other scroll - learned, or for jobs it won't play -
+                // goes to the AH.
+                if (!junk && wantsScroll(PChar, PItem->getID()) && keptOne[PItem->getID()] == 0)
                 {
-                    for (uint8 j = 1; j < MAX_JOBTYPE && !keep; ++j)
-                    {
-                        const auto jobId = static_cast<xi::Job>(j);
-                        const bool plays = jobId == PChar->GetMJob() || jobId == PChar->GetSJob() || j == careerJob ||
-                                           PChar->jobs.job[j] >= kScrollKeepJobLevel;
-                        keep = plays && spell::CanUseSpellWith(static_cast<SpellID>(spellId), jobId, 99);
-                    }
-                }
-
-                if (keep)
-                {
+                    keptOne[PItem->getID()] = 1;
                     continue;
                 }
 
@@ -1631,8 +3610,139 @@ auto GetBotAuctionCandidates(uint32 charId) -> std::vector<BotAuctionCandidate>
                 .scroll      = isScroll,
                 .vendorPrice = isSellable(PItem) ? PItem->getBasePrice() * PItem->getQuantity() : 0,
                 .name        = HumanName(PItem->getName()),
+                .junk        = junk,
             });
         }
+    }
+
+    return result;
+}
+
+// Clears out what it has no more use for (see disposables), from every bag
+// it can reach: the wardrobes, Case, Satchel and Sack anywhere, the Safe and
+// Storage only in its Mog House. Worth a vendor's while (kClearOutSellFrom
+// gil or more): into the inventory, while that keeps kClearOutRoom slots
+// free, to sell on its next vendor visit - otherwise left for the next
+// clear-out. Worth less (or unsellable): thrown away. At most kClearOutMax
+// stacks a call.
+auto ClearOutBotStorage(uint32 charId, bool insideMogHouse) -> BotClearOutResult
+{
+    constexpr uint32 kClearOutSellFrom = 300;
+    constexpr uint8  kClearOutRoom     = 6;
+    constexpr uint8  kClearOutMax      = 40;
+
+    BotClearOutResult result{};
+    auto*             PChar = liveBot(charId);
+    if (PChar == nullptr || PChar->loc.zone == nullptr || PChar->isDead())
+    {
+        return result;
+    }
+
+    g_disposables.erase(charId); // fresh
+    const auto& ids = disposables(PChar);
+    if (ids.empty())
+    {
+        return result;
+    }
+
+    const auto equipped   = equippedItems(PChar);
+    auto*      PInventory = PChar->getStorage(LOC_INVENTORY);
+
+    const auto previousMogHouse = PChar->m_moghouseID;
+    if (insideMogHouse)
+    {
+        PChar->m_moghouseID = PChar->id;
+    }
+
+    std::vector<std::string> names;
+    const auto note = [&](const std::string& name)
+    {
+        if (names.size() < 4 && std::find(names.begin(), names.end(), name) == names.end())
+        {
+            names.push_back(name);
+        }
+    };
+
+    for (const auto loc : kAllBags)
+    {
+        if (result.tossed + result.toSell >= kClearOutMax)
+        {
+            break;
+        }
+
+        const bool home = loc == LOC_MOGSAFE || loc == LOC_MOGSAFE2 || loc == LOC_STORAGE || loc == LOC_MOGLOCKER;
+        if (home && !insideMogHouse)
+        {
+            continue;
+        }
+
+        auto* PBag = PChar->getStorage(loc);
+        for (uint8 slot = 1; PBag != nullptr && slot <= PBag->GetSize() && result.tossed + result.toSell < kClearOutMax; ++slot)
+        {
+            auto* PItem = PBag->GetItem(slot);
+            if (PItem == nullptr || PItem->isBusy() || equipped.contains(PItem) || !ids.contains(PItem->getID()))
+            {
+                continue;
+            }
+
+            const auto name = HumanName(PItem->getName());
+            if (isSellable(PItem) && lootValue(PItem) >= kClearOutSellFrom)
+            {
+                if (loc == LOC_INVENTORY)
+                {
+                    continue; // already where the vendor will take it
+                }
+
+                if (PInventory->GetFreeSlotsCount() <= kClearOutRoom)
+                {
+                    continue; // next time
+                }
+
+                CBasicPacket packet;
+                packet.setType(static_cast<uint16>(GP_CLI_COMMAND_ITEM_MOVE::packetId));
+                packet.setSize(sizeof(GP_CLI_COMMAND_ITEM_MOVE));
+                auto* request       = packet.as<GP_CLI_COMMAND_ITEM_MOVE>();
+                request->ItemNum    = PItem->getQuantity();
+                request->Category1  = loc;
+                request->Category2  = LOC_INVENTORY;
+                request->ItemIndex1 = slot;
+                request->ItemIndex2 = 0xFF;
+                g_PMapEngine->networking().packetSystem().dispatch(packet.getType(), PChar->PSession, PChar, packet);
+                if (PBag->GetItem(slot) == nullptr)
+                {
+                    ++result.toSell;
+                    note(name);
+                }
+
+                continue;
+            }
+
+            auto       tx       = ItemClaimTransaction::start(PChar);
+            const auto quantity = PItem->getQuantity();
+            if (tx && tx->take(loc, slot, quantity) && tx->commit())
+            {
+                ++result.tossed;
+                note(name);
+            }
+        }
+    }
+
+    PChar->m_moghouseID = previousMogHouse;
+    g_disposables.erase(charId);
+
+    if (result.tossed + result.toSell > 0)
+    {
+        std::string what;
+        for (size_t i = 0; i < names.size(); ++i)
+        {
+            what += (i == 0 ? "" : (i + 1 == names.size() ? " and " : ", ")) + names[i];
+        }
+
+        const auto total = result.tossed + result.toSell;
+        LogBotEvent(PChar->id, BotLogLevel::Detail, "item", "cleared_out",
+                    std::format("{} cleared out their storage: {} thing{} they had no more use for{}{}", PChar->getName(), total, total == 1 ? "" : "s",
+                                what.empty() ? "" : ", among them ", what),
+                    std::format(R"({{"tossed":{},"to_sell":{}}})", result.tossed, result.toSell));
     }
 
     return result;
@@ -1641,6 +3751,11 @@ auto GetBotAuctionCandidates(uint32 charId) -> std::vector<BotAuctionCandidate>
 void ReleaseBotKeptItem(uint32 charId, uint16 itemId)
 {
     g_releasedLoot[charId].insert(itemId);
+}
+
+void ForgetBotSponsorPrefs(uint32 charId)
+{
+    g_sponsorPrefs.erase(charId);
 }
 
 void ForgetBotAuctionItems(uint32 charId)

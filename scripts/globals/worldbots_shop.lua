@@ -37,17 +37,31 @@ local RESERVE_MIN         = 100     -- ...and at least this much
 local MIN_GEAR_GAIN       = 3       -- weighted stat gain for gear to count as an upgrade
 local MAX_SHOPS_PER_TRIP  = 8
 local SCROLL_VALUE        = 20      -- how much a usable new spell scroll counts, against gear gains
+local SCROLL_TRIP_MIN_GIL = 500     -- a spell-shopping trip needs at least this
+local SCROLL_TRIP_RETRY   = 90 * 60 -- a scroll trip that left spells unbought: try again after this (or at the next level)
 local CONSUMABLE_VALUE    = 1       -- ...and consumables it's short of (worth a stop if passing)
 
 -- What each vendor sold on its last visit, by NPC id: { { itemId, price }... }.
 local stock = {}
 
+-- A vendor's remembered stock (nil = nobody has looked in yet). For crafting
+-- (worldbots_craft.lua), which buys its materials from the same vendors.
+function shop.knownStock(npcId)
+    return stock[npcId]
+end
+
 -- Consumables kept in stock: item name, how many to keep, when.
 local CONSUMABLES =
 {
-    { item = 'SILENT_OIL',   keep = 4,  minLevel = 10 },
-    { item = 'PRISM_POWDER', keep = 4,  minLevel = 10 },
+    { item = 'POT_OF_SILENT_OIL', keep = 4,  minLevel = 10 },
+    { item = 'PINCH_OF_PRISM_POWDER', keep = 4,  minLevel = 10 },
     { item = 'SHIHEI',       keep = 20, needsSpell = 'UTSUSEMI_ICHI' },
+    { item = 'FIRE_CARD', keep = 10, minLevel = 40, job = 'COR' }, -- Quick Draw (worldbots_abilities.lua)
+    { item = 'ICE_CARD', keep = 10, minLevel = 40, job = 'COR' }, -- Quick Draw (worldbots_abilities.lua)
+    { item = 'WIND_CARD', keep = 10, minLevel = 40, job = 'COR' }, -- Quick Draw (worldbots_abilities.lua)
+    { item = 'EARTH_CARD', keep = 10, minLevel = 40, job = 'COR' }, -- Quick Draw (worldbots_abilities.lua)
+    { item = 'THUNDER_CARD', keep = 10, minLevel = 40, job = 'COR' }, -- Quick Draw (worldbots_abilities.lua)
+    { item = 'WATER_CARD', keep = 10, minLevel = 40, job = 'COR' }, -- Quick Draw (worldbots_abilities.lua)
 }
 
 -- Item ids of the consumables it keeps in stock (never resold on the AH:
@@ -107,13 +121,114 @@ function shop.installHook()
     end
 end
 
--- Should the bot plan a shopping trip now?
-function shop.wantsTrip(bot, state, now)
-    if bot:getGil() < SHOP_MIN_GIL or now < (state.nextShopTripAt or 0) then
+-----------------------------------
+-- Spell shopping. Spells are a caster's biggest upgrade - a Black Mage's next
+-- nuke, a White Mage's next Cure - so a caster missing spells it can cast
+-- goes shopping for them as soon as it can (not every few levels like gear),
+-- and to the city zone where the magic shops are: they're not in the zones
+-- bots shop in for gear (Windurst Woods, Southern San d'Oria). Highest-level
+-- spells are bought first.
+-----------------------------------
+local MAGIC_SHOP_ZONES =
+{
+    [0] = { 'PORT_SAN_DORIA' },                  -- Regine
+    [1] = { 'BASTOK_MARKETS' },                  -- Sororo, Zaira
+    [2] = { 'WINDURST_WATERS', 'PORT_WINDURST' }, -- Hilkomu-Makimu, Shohrun-Tuhrun; Aroro, Kususu
+}
+
+-- Where this bot buys spells: its nation's magic-shop zone (nil = none known).
+function shop.magicZone(bot)
+    for _, name in ipairs(MAGIC_SHOP_ZONES[bot:getNation()] or {}) do
+        if xi.zone[name] then
+            return xi.zone[name]
+        end
+    end
+
+    return nil
+end
+
+-- Spells it could cast but doesn't know, that come as scrolls (best first).
+function shop.missingScrolls(charId)
+    return GetBotMissingScrolls(charId) or {}
+end
+
+-- Should a caster go spell shopping now? Returns the zone to go to, or nil.
+-- Once per level - or again after SCROLL_TRIP_RETRY if a trip left spells it
+-- couldn't find or afford.
+function shop.wantsScrollTrip(bot, charId, state, now)
+    if bot:getGil() < SCROLL_TRIP_MIN_GIL or now < (state.nextScrollTripAt or 0) then
+        return nil
+    end
+
+    if state.scrollTripLevel == bot:getMainLvl() and now < (state.lastScrollTripAt or 0) + SCROLL_TRIP_RETRY then
+        return nil
+    end
+
+    local missing = #shop.missingScrolls(charId)
+    if missing == 0 then
+        state.nextScrollTripAt = now + 10 * 60 -- nothing to buy: look again in a while
+        return nil
+    end
+
+    -- Its magic shop didn't have (or it couldn't afford) these last time - a
+    -- Ninja's ninjutsu, sold far from Bastok. Not again until it levels or
+    -- finds it's missing more.
+    local futile = state.scrollTripFutile
+    if futile and futile.level == bot:getMainLvl() and missing <= futile.missing then
+        return nil
+    end
+
+    return shop.magicZone(bot)
+end
+
+-- A scroll trip is under way (set on leaving): noted so it isn't planned twice.
+function shop.startScrollTrip(bot, state, now)
+    state.scrollTripLevel  = bot:getMainLvl()
+    state.lastScrollTripAt = now
+    state.nextScrollTripAt = now + 30 * 60
+end
+
+-- Should the bot plan a shopping trip now? Levels are counted in the job it
+-- plays now (a fresh level 1 job after a level 30 one shops at once), and a
+-- bot without a weapon of its job's type goes straight away.
+-- A Corsair (40+) with no elemental cards left for Quick Draw.
+function shop.outOfCards(bot)
+    if bot:getMainJob() ~= xi.job.COR or bot:getMainLvl() < 40 then
         return false
     end
 
-    return state.lastShopLevel == nil or bot:getMainLvl() >= state.lastShopLevel + SHOP_LEVELS_BETWEEN
+    for _, want in ipairs(CONSUMABLES) do
+        if want.job == 'COR' and xi.item[want.item] and bot:getItemCount(xi.item[want.item]) > 0 then
+            return false
+        end
+    end
+
+    return true
+end
+
+function shop.wantsTrip(bot, state, now)
+    if bot:getGil() < SHOP_MIN_GIL then
+        return false
+    end
+
+    local unarmed = xi.worldbots.gear.needsWeapon(bot:getID(), bot) or
+        (xi.worldbots.gear.needsRanged and xi.worldbots.gear.needsRanged(bot, bot:getID()) and
+         select(2, xi.worldbots.gear.needsRanged(bot, bot:getID())) ~= nil) or -- a shooter with nothing to shoot (and a bow it can afford)
+        (xi.worldbots.ranged ~= nil and xi.worldbots.ranged.lowOnAmmo(bot, bot:getID(), state, now)) or
+        (xi.worldbots.songs ~= nil and xi.worldbots.songs.needsInstrument and xi.worldbots.songs.needsInstrument(bot)) or -- a Bard with no instrument
+        shop.outOfCards(bot) or -- a Corsair with no Quick Draw cards
+        (xi.worldbots.pets ~= nil and xi.worldbots.pets.needsJug ~= nil and xi.worldbots.pets.needsJug(bot)) -- a Beastmaster with no jug
+    if now < (state.nextShopTripAt or 0) and not (unarmed and now >= (state.nextWeaponTripAt or 0)) then
+        return false
+    end
+
+    if unarmed then
+        state.nextWeaponTripAt = now + SHOP_RETRY_SEC
+        return true
+    end
+
+    return state.lastShopLevel == nil or state.lastShopJob ~= bot:getMainJob() or
+        bot:getMainLvl() >= state.lastShopLevel + SHOP_LEVELS_BETWEEN
 end
 
 local function knowsSpellId(state, id)
@@ -127,6 +242,7 @@ local function wantsConsumable(bot, state, itemId)
         if
             xi.item[want.item] == itemId and
             (want.minLevel == nil or bot:getMainLvl() >= want.minLevel) and
+            (want.job == nil or bot:getMainJob() == xi.job[want.job]) and
             (want.needsSpell == nil or knowsSpellId(state, xi.magic.spell[want.needsSpell])) and
             bot:getItemCount(itemId) < want.keep
         then
@@ -149,6 +265,14 @@ local function shopValue(bot, charId, state, npcId, money)
     local best = 0
     for _, item in ipairs(items) do
         if item.price <= money then
+            -- Ammo it's short of is worth a stop (worldbots_ranged.lua).
+            if IsBotAmmoFor and xi.worldbots.ranged and IsBotAmmoFor(charId, item.itemId) then
+                local want, have = xi.worldbots.ranged.ammoWanted(bot, charId, state, GetSystemTime())
+                if have < want then
+                    best = math.max(best, have < want / 4 and SCROLL_VALUE or CONSUMABLE_VALUE)
+                end
+            end
+
             local gain = EvaluateBotGearItem(charId, item.itemId)
             if gain > MIN_GEAR_GAIN then
                 best = math.max(best, gain)
@@ -255,6 +379,17 @@ function shop.buyHere(bot, charId, state, now)
         return
     end
 
+    -- First shop of the trip: sell its loot before buying - its sponsor's junk
+    -- and whatever the Auction Counter (the trip's first stop) passed to a
+    -- vendor included. Any shopkeeper buys.
+    if not trip.sold then
+        trip.sold = true
+        local sale = SellBotItems(charId)
+        if sale.sold > 0 then
+            xi.worldbots.ah.creditVendorSale(bot, charId, sale.gil)
+        end
+    end
+
     local items = BrowseBotShop(charId, target.npcId)
     if #items == 0 then
         return
@@ -269,8 +404,25 @@ function shop.buyHere(bot, charId, state, now)
 
     stock[target.npcId] = seen
 
-    -- 1. Spell scrolls it can use now.
+    -- 1. Spell scrolls it can use now - the highest-level (best) spells
+    -- first, so a tight budget goes on Cure III before Barsleep.
+    local spellLevel = {}
+    for _, s in ipairs(shop.missingScrolls(charId)) do
+        spellLevel[s.itemId] = s.level
+    end
+
+    local scrolls = {}
     for _, item in ipairs(items) do
+        if spellLevel[item.itemId] then
+            table.insert(scrolls, item)
+        end
+    end
+
+    table.sort(scrolls, function(a, b)
+        return spellLevel[a.itemId] > spellLevel[b.itemId]
+    end)
+
+    for _, item in ipairs(scrolls) do
         if item.price <= budget(bot) and IsUsefulBotScroll(charId, item.itemId) then
             if BuyBotShopItem(charId, item.index, 1) then
                 trip.bought = trip.bought + 1
@@ -299,12 +451,18 @@ function shop.buyHere(bot, charId, state, now)
         xi.worldbots.gear.plan(bot, charId, state)
     end
 
-    -- 3. Consumables, topped up to their stock level.
+    -- 3. Ammo for its ranged weapon (worldbots_ranged.lua).
+    if xi.worldbots.ranged then
+        trip.bought = trip.bought + xi.worldbots.ranged.buyAmmo(bot, charId, state, now, items, math.max(0, budget(bot)))
+    end
+
+    -- 4. Consumables, topped up to their stock level.
     for _, want in ipairs(CONSUMABLES) do
         local itemId = xi.item[want.item]
         local needed =
             itemId ~= nil and
             (want.minLevel == nil or bot:getMainLvl() >= want.minLevel) and
+            (want.job == nil or bot:getMainJob() == xi.job[want.job]) and
             (want.needsSpell == nil or knowsSpell(state, want.needsSpell))
 
         if needed then
@@ -328,13 +486,39 @@ function shop.finish(bot, charId, state, now)
     state.shopping = nil
 
     state.lastShopLevel  = bot:getMainLvl()
+    state.lastShopJob    = bot:getMainJob()
     state.nextShopTripAt = now + SHOP_RETRY_SEC
+
+    -- Still short of a weapon worth fighting with (none of its job's types, or
+    -- a far weaker one than it could buy): none of these shops had one - order
+    -- one from a weaponsmith (worldbots_gear.lua).
+    if xi.worldbots.gear.orderWeapon(bot, bot:getID(), state) and trip then
+        trip.bought = trip.bought + 1
+    end
+
+    -- A shooter with no bow, crossbow or gun (or a far older one): buy one,
+    -- and ammo for it (worldbots_gear.lua).
+    if xi.worldbots.gear.orderRanged and xi.worldbots.gear.orderRanged(bot, bot:getID(), state) and trip then
+        trip.bought = trip.bought + 1
+    end
+
+    -- A Bard: the vendor instrument it wants most (worldbots_songs.lua).
+    if xi.worldbots.songs and xi.worldbots.songs.orderInstrument and xi.worldbots.songs.orderInstrument(bot, state) and trip then
+        trip.bought = trip.bought + 1
+    end
 
     if trip and trip.bought > 0 then
         ManageBotInventory(charId) -- learn the scrolls
         xi.worldbots.magic.refresh(bot, charId, state, now, true)
         xi.worldbots.gear.plan(bot, charId, state)
         xi.worldbots.gear.base(bot, charId, state)
+    end
+
+    -- Shopped in its magic-shop zone and still missing spells: they aren't
+    -- sold there (or cost too much). Don't come back for them this level.
+    if bot:getZoneID() == shop.magicZone(bot) then
+        local missing = #shop.missingScrolls(charId)
+        state.scrollTripFutile = missing > 0 and { level = bot:getMainLvl(), missing = missing } or nil
     end
 end
 

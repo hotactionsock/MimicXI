@@ -160,10 +160,16 @@ def character_progress(cur, charid):
 
     cur.execute('SELECT skillid, value, `rank` FROM char_skills WHERE charid = ? AND skillid BETWEEN 49 AND 56', (charid,))
     skills = {r[0]: (int(r[1] or 0), int(r[2] or 0)) for r in cur.fetchall()}
+    # A world bot's main craft (worldbots_craft.lua: char var '[WB]CraftMain').
+    cur.execute("SELECT value FROM char_vars WHERE charid = ? AND varname = '[WB]CraftMain'", (charid,))
+    main_row = cur.fetchone()
+    main = int(main_row[0]) if main_row else 0
+
     crafts = []
     for skill_id, label in CRAFTS:
         value, rank = skills.get(skill_id, (0, 0))
-        crafts.append({'craft': label, 'level': value // 10, 'rank': CRAFT_RANKS[rank] if rank < len(CRAFT_RANKS) else str(rank)})
+        crafts.append({'craft': label, 'level': value // 10, 'rank': CRAFT_RANKS[rank] if rank < len(CRAFT_RANKS) else str(rank),
+                       'main': skill_id == main})
 
     quests = _quests(row[1])
     return {

@@ -22,16 +22,16 @@ CREATE TABLE IF NOT EXISTS `item_puppet` (
 -- Contenu de la table `item_puppet`
 --
 
-INSERT INTO `item_puppet` VALUES (8193,'harlequin_head',1,2236962);
-INSERT INTO `item_puppet` VALUES (8194,'valoredge_x-900_head',1,33698307);
-INSERT INTO `item_puppet` VALUES (8195,'sharpshot_z-500_head',1,35783427);
-INSERT INTO `item_puppet` VALUES (8196,'stormwaker_y-700_head',1,540025392);
-INSERT INTO `item_puppet` VALUES (8197,'soulsoother_c-1000_head',1,53486128);
-INSERT INTO `item_puppet` VALUES (8198,'spiritreaver_m-400_head',1,808460848);
+INSERT INTO `item_puppet` VALUES (8193,'harlequin_head',1,35783202);
+INSERT INTO `item_puppet` VALUES (8194,'valoredge_x-900_head',1,3154467);
+INSERT INTO `item_puppet` VALUES (8195,'sharpshot_z-500_head',1,33563187);
+INSERT INTO `item_puppet` VALUES (8196,'stormwaker_y-700_head',1,589496352);
+INSERT INTO `item_puppet` VALUES (8197,'soulsoother_c-1000_head',1,52637728);
+INSERT INTO `item_puppet` VALUES (8198,'spiritreaver_m-400_head',1,857931808);
 INSERT INTO `item_puppet` VALUES (8224,'harlequin_frame',2,858993459);
-INSERT INTO `item_puppet` VALUES (8225,'valoredge_x-900_frame',2,590562084);
-INSERT INTO `item_puppet` VALUES (8226,'sharpshot_z-500_frame',2,590623779);
-INSERT INTO `item_puppet` VALUES (8227,'stormwaker_y-700_frame',2,1127428674);
+INSERT INTO `item_puppet` VALUES (8225,'valoredge_x-900_frame',2,591541044);
+INSERT INTO `item_puppet` VALUES (8226,'sharpshot_z-500_frame',2,590492739);
+INSERT INTO `item_puppet` VALUES (8227,'stormwaker_y-700_frame',2,1127494434);
 INSERT INTO `item_puppet` VALUES (8449,'strobe',3,1);
 INSERT INTO `item_puppet` VALUES (8450,'tension_spring',3,1);
 INSERT INTO `item_puppet` VALUES (8451,'inhibitor',3,1);

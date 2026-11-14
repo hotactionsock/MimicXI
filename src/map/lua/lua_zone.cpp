@@ -230,6 +230,7 @@ void CLuaZone::rebuildNavmesh(const sol::table& table)
     config.generateOffMeshLinks         = table.get_or("generateOffMeshLinks", config.generateOffMeshLinks);
     config.offMeshMaxDrop               = table.get_or("offMeshMaxDrop", config.offMeshMaxDrop);
     config.offMeshHorizReach            = table.get_or("offMeshHorizReach", config.offMeshHorizReach);
+    config.offMeshBidirMaxDrop          = table.get_or("offMeshBidirMaxDrop", config.offMeshBidirMaxDrop);
 
     if (const auto ySkipPlanes = table.get<sol::optional<sol::table>>("ySkipPlanes"))
     {

@@ -88,6 +88,9 @@ local FAMILY_DEFS =
 
     minuet    = { kind = 'song', effect = 'MINUET',   spells = { 'VALOR_MINUET', 'VALOR_MINUET_II', 'VALOR_MINUET_III', 'VALOR_MINUET_IV', 'VALOR_MINUET_V' } },
     madrigal  = { kind = 'song', effect = 'MADRIGAL', spells = { 'SWORD_MADRIGAL', 'BLADE_MADRIGAL' } },
+    march     = { kind = 'song', effect = 'MARCH',    spells = { 'ADVANCING_MARCH', 'VICTORY_MARCH' } },
+    ballad    = { kind = 'song', effect = 'BALLAD',   spells = { 'MAGES_BALLAD', 'MAGES_BALLAD_II', 'MAGES_BALLAD_III' } },
+    prelude   = { kind = 'song', effect = 'PRELUDE',  spells = { 'HUNTERS_PRELUDE', 'ARCHERS_PRELUDE' } },
 
     dia       = { kind = 'enfeeble', effect = 'DIA',       spells = { 'DIA', 'DIA_II', 'DIA_III' } },
     bio       = { kind = 'enfeeble', effect = 'BIO',       spells = { 'BIO', 'BIO_II', 'BIO_III' } },
@@ -107,6 +110,20 @@ local FAMILY_DEFS =
     invisible = { kind = 'travel', effect = 'INVISIBLE', spells = { 'INVISIBLE' } },
 
     flash     = { kind = 'enmity', spells = { 'FLASH' } },
+
+    -- Crowd control on adds (magic.crowdControl) - never the fight's own mob.
+    sleep     = { kind = 'enfeeble', spells = { 'SLEEP', 'SLEEP_II' } },
+    bind      = { kind = 'enfeeble', spells = { 'BIND' } },
+
+    -- Status removal on party members (worldbots_roles.lua healers/support).
+    stona     = { kind = 'removal', spells = { 'STONA' } },
+    cursna    = { kind = 'removal', spells = { 'CURSNA' } },
+    paralyna  = { kind = 'removal', spells = { 'PARALYNA' } },
+    silena    = { kind = 'removal', spells = { 'SILENA' } },
+    viruna    = { kind = 'removal', spells = { 'VIRUNA' } },
+    blindna   = { kind = 'removal', spells = { 'BLINDNA' } },
+    poisona   = { kind = 'removal', spells = { 'POISONA' } },
+    erase     = { kind = 'removal', spells = { 'ERASE' } },
 
     drain     = { kind = 'drain', spells = { 'DRAIN', 'DRAIN_II', 'DRAIN_III' } },
     aspir     = { kind = 'aspir', spells = { 'ASPIR', 'ASPIR_II', 'ASPIR_III' } },
@@ -144,6 +161,8 @@ local function profiles()
         [xi.job.DRK] = { nuke = false, enfeebles = { 'bio' }, drain = true, reserve = 0.2, standoff = 0 },
         [xi.job.BRD] = { nuke = false, enfeebles = {}, songs = { 'minuet', 'madrigal' }, reserve = 0, standoff = 0 },
         [xi.job.RUN] = { nuke = false, enfeebles = {}, reserve = 0.2, standoff = 0 },
+        -- SMN: its avatar fights; it stands back and keeps MP for pacts and perpetuation.
+        [xi.job.SMN] = { nuke = false, enfeebles = {}, reserve = 0.3, standoff = 12, pureCaster = true },
     }
 
     return PROFILES
@@ -234,6 +253,12 @@ local function updateRange(bot, charId, m, profile, canCast)
         range = math.max(profile.standoff, PARTY_STANDOFF_YALMS)
     end
 
+    -- Rangers and Corsairs with something to shoot fight from range (worldbots_ranged.lua).
+    local shooter = xi.worldbots.ranged and xi.worldbots.ranged.standoff(bot, charId, m, GetSystemTime())
+    if shooter then
+        range = math.max(range, shooter)
+    end
+
     if range ~= m.range then
         SetBotCombatRange(charId, range)
         m.range = range
@@ -285,11 +310,15 @@ end
 -- Casts spellId, backing off from it if the engine says no. True if cast.
 -- targetId (optional): a party member to cast on, instead of self/enemy.
 local function cast(bot, charId, m, spellId, now, targetId)
-    -- The right set for the spell (worldbots_gear.lua); swapped back once the
-    -- cast is over (xi.worldbots.gear.base, from the AI loop).
-    xi.worldbots.gear.forSpell(charId, m.owner, KIND_BY_ID[spellId])
+    -- Precast then midcast, as a player swaps (worldbots_gear.lua): Fast Cast
+    -- gear as the spell starts (the cast time is fixed then), the spell's own
+    -- set straight after (its power is worked out when it goes off). Swapped
+    -- back once the cast is over (xi.worldbots.gear.base, from the AI loop).
+    local gear = xi.worldbots.gear
+    gear.wear(charId, m.owner, 'precast')
 
     local result = CastBotSpell(charId, spellId, targetId or 0)
+    gear.forSpell(charId, m.owner, KIND_BY_ID[spellId])
     if result == CAST_OK then
         m.fails[spellId] = nil
         return true
@@ -557,6 +586,11 @@ local function trySongs(bot, charId, m, profile, now)
         return false
     end
 
+    -- A Bard plans its songs per party member (worldbots_songs.lua).
+    if xi.worldbots.songs then
+        return xi.worldbots.songs.act(bot, charId, m, now, families(), cast)
+    end
+
     return tryBuffs(bot, charId, m, now, profile.songs, false)
 end
 
@@ -620,6 +654,11 @@ function magic.combat(bot, charId, state, now)
         return true
     end
 
+    -- A Blue Mage's set spells: cures, buffs, drains, damage (worldbots_blue.lua).
+    if xi.worldbots.blue and xi.worldbots.blue.act(bot, charId, state, m, now, cast) then
+        return true
+    end
+
     if target and not target:isDead() then
         if tryEnfeebles(bot, charId, m, profile, target, now) then
             return true
@@ -676,6 +715,14 @@ end
 
 -- A pure caster in a party, low on MP, steps out of the fight and rests
 -- instead of meleeing. True if it disengaged (the caller starts /heal).
+-- A pure caster in a party that's low on MP: it stays out of melee and rests
+-- (partyRest). Party assist leaves it be - engaging it only for partyRest to
+-- disengage it again looped forever.
+function magic.staysOutOfMelee(bot)
+    local profile = profileOf(bot)
+    return profile ~= nil and profile.pureCaster and inParty(bot) and bot:getMPP() < REST_BELOW_MPP and bot:getHPP() >= COMBAT_CURE_HPP
+end
+
 function magic.partyRest(bot, charId, state, now)
     local profile = profileOf(bot)
     if
@@ -695,6 +742,16 @@ end
 
 -- Cures a party member (or itself), the tier sized to their missing HP.
 -- True if it started casting.
+-- A spell started on a party member: the member warms to the caster
+-- (worldbots_relations.lua). Passes the cast result through.
+local function helped(started, charId, member, kind, now)
+    if started and member and member:getID() ~= charId and xi.worldbots.relations and xi.worldbots.relations.onHelped then
+        xi.worldbots.relations.onHelped(charId, member:getID(), kind, now)
+    end
+
+    return started
+end
+
 function magic.cureMember(bot, charId, state, now, member)
     local m       = magicState(state)
     local missing = member:getMaxHP() - member:getHP()
@@ -706,7 +763,7 @@ function magic.cureMember(bot, charId, state, now, member)
     end
 
     local id = bestOf(bot, m, families().cure, now, tier)
-    return id ~= nil and cast(bot, charId, m, id, now, member:getID())
+    return helped(id ~= nil and cast(bot, charId, m, id, now, member:getID()), charId, member, 'cure', now)
 end
 
 -- Raises a fallen party member with the best Raise it knows and can afford.
@@ -714,7 +771,7 @@ end
 function magic.raiseMember(bot, charId, state, now, member)
     local m  = magicState(state)
     local id = bestOf(bot, m, families().raise, now)
-    return id ~= nil and cast(bot, charId, m, id, now, member:getID())
+    return helped(id ~= nil and cast(bot, charId, m, id, now, member:getID()), charId, member, 'raise', now)
 end
 
 -- Puts a buff family (Protect, Haste, Refresh...) on a party member who lacks
@@ -731,7 +788,91 @@ function magic.buffMember(bot, charId, state, now, member, name)
     end
 
     local id = bestOf(bot, m, family, now)
-    return id ~= nil and cast(bot, charId, m, id, now, member:getID())
+    return helped(id ~= nil and cast(bot, charId, m, id, now, member:getID()), charId, member, 'buff', now)
+end
+
+-- What to remove first, and with what: { effect, family }. Silence only
+-- matters on someone who casts; Erase takes the rest of the nuisances.
+local REMOVALS =
+{
+    { 'PETRIFICATION', 'stona' },
+    { 'DOOM',          'cursna' },
+    { 'CURSE_I',       'cursna' },
+    { 'PARALYSIS',     'paralyna' },
+    { 'SILENCE',       'silena', caster = true },
+    { 'PLAGUE',        'viruna' },
+    { 'DISEASE',       'viruna' },
+    { 'SLOW',          'erase' },
+    { 'BLINDNESS',     'blindna' },
+    { 'WEIGHT',        'erase' },
+    { 'ADDLE',         'erase', caster = true },
+    { 'ELEGY',         'erase' },
+    { 'POISON',        'poisona' },
+}
+
+-- Adds: a second mob on the bot or its party that nobody is fighting gets
+-- put to sleep (or bound, failing that), so the fight stays one at a time.
+-- Skips mobs already asleep/bound and ones it tried on recently.
+local CC_RADIUS    = 20
+local CC_RETRY_SEC = 12
+
+function magic.crowdControl(bot, charId, state, now)
+    local m = magicState(state)
+    if not (knowsAny(m, families().sleep) or knowsAny(m, families().bind)) then
+        return false
+    end
+
+    m.ccTried = m.ccTried or {}
+    for _, mobId in ipairs(GetBotPartyAdds(charId, CC_RADIUS) or {}) do
+        local mob = GetMobByID(mobId)
+        if
+            mob and
+            now >= (m.ccTried[mobId] or 0) and
+            not mob:hasStatusEffect(xi.effect.SLEEP_I) and
+            not mob:hasStatusEffect(xi.effect.SLEEP_II) and
+            not mob:hasStatusEffect(xi.effect.BIND)
+        then
+            for _, name in ipairs({ 'sleep', 'bind' }) do
+                local id = bestOf(bot, m, families()[name], now)
+                if id and cast(bot, charId, m, id, now, mobId) then
+                    m.ccTried[mobId] = now + CC_RETRY_SEC
+                    if xi.worldbots.abilities and xi.worldbots.abilities.note then
+                        xi.worldbots.abilities.note(bot, 'CC_' .. name:upper(), now)
+                    end
+                    return true
+                end
+            end
+
+            m.ccTried[mobId] = now + CC_RETRY_SEC
+        end
+    end
+
+    return false
+end
+
+-- Remove the worst ailment a party member has that the bot can cure.
+function magic.removeMember(bot, charId, state, now, member)
+    local m = magicState(state)
+    for _, r in ipairs(REMOVALS) do
+        local effect = xi.effect[r[1]]
+        if
+            effect and
+            member:hasStatusEffect(effect) and
+            (not r.caster or member:getMaxMP() > 0)
+        then
+            local family = families()[r[2]]
+            local id     = family and bestOf(bot, m, family, now)
+            if id and cast(bot, charId, m, id, now, member:getID()) then
+                if xi.worldbots.abilities and xi.worldbots.abilities.note then
+                    xi.worldbots.abilities.note(bot, 'REMOVE_' .. r[2]:upper(), now)
+                end
+
+                return true
+            end
+        end
+    end
+
+    return false
 end
 
 -- Elements of the nukes the bot knows (for skillchains it can burst on).

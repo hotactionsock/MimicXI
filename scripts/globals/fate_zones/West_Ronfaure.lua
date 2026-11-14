@@ -11,7 +11,7 @@ xi.fate.zones = xi.fate.zones or {}
 xi.fate.zones[xi.zone.WEST_RONFAURE] =
 {
     zoneName    = "West_Ronfaure",
-    spawnChance = 0.35,
+    spawnChance = 0.15,
     minCooldown = 600,
     region      = "STARTER_ZULKHEIM",
 

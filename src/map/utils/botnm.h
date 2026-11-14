@@ -21,6 +21,8 @@
 
 #pragma once
 
+#include <optional>
+
 #include "common/cbasetypes.h"
 #include "common/types/position.h"
 
@@ -54,12 +56,36 @@ struct BotNM
     float       bestGain;  // the best upgrade among its drops, for this bot
     uint16      bestItemId;
     std::string bestItemName;
+    std::vector<uint32> ids; // GetBotNMTarget: every mob of this NM's name in its zone
 };
 
 // NMs within maxHops whose drops include an upgrade for the bot (gear by its
 // set weights, or a scroll it can use) - best upgrade first, at most 10.
 // Event and battlefield NMs are left out.
 auto GetBotNMTargets(uint32 charId, uint8 maxHops) -> std::vector<BotNM>;
+
+// One chosen NM by mob id, at any route distance (a sponsor's NM campaign).
+// Any mob of the same name in its zone counts; the one that's up is returned,
+// with every such mob's id in ids. Nothing if it isn't an NM or can't be reached.
+auto GetBotNMTarget(uint32 charId, uint32 mobId) -> std::optional<BotNM>;
+
+// An NM up right now near the bot: unclaimed, with its prize - gear or a
+// Rare item among its drops the bot doesn't own yet (in any bag), 0 if none.
+// See GetBotNearbyNMs.
+struct BotNearbyNM
+{
+    uint32      mobId;
+    std::string name;
+    uint8       con;      // EMobDifficulty of its level for the bot
+    float       distance; // yalms
+    position_t  pos;
+    uint16      prizeItemId;
+    std::string prizeName;
+};
+
+// Field NMs in the bot's zone within radius yalms that are up and unclaimed,
+// nearest first (event and battlefield NMs left out).
+auto GetBotNearbyNMs(uint32 charId, float radius) -> std::vector<BotNearbyNM>;
 
 struct BotMobStatus
 {

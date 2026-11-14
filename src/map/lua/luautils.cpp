@@ -66,6 +66,7 @@
 #include "persist_batch.h"
 #include "utils/battleutils.h"
 #include "utils/botcombat.h"
+#include "utils/botcrafting.h"
 #include "utils/botauction.h"
 #include "utils/botinventory.h"
 #include "utils/botjobs.h"
@@ -74,6 +75,7 @@
 #include "utils/botnm.h"
 #include "utils/botparty.h"
 #include "utils/botutils.h"
+#include "utils/botwatch.h"
 
 #include "utils/charutils.h"
 #include "utils/instanceutils.h"
@@ -336,6 +338,10 @@ void init(IPP mapIPP, bool isRunningInCI)
     lua.set_function("EditBotCharacter", &luautils::EditBotCharacter);
     lua.set_function("SpawnBotCharacter", &luautils::SpawnBotCharacter);
     lua.set_function("SetBotTravelLine", &luautils::SetBotTravelLine);
+    lua.set_function("IsBotStranded", &luautils::IsBotStranded);
+    lua.set_function("IsBotWatched", &luautils::IsBotWatched);
+    lua.set_function("SetBotWatchNote", &luautils::SetBotWatchNote);
+    lua.set_function("SetBotWatchCamp", &luautils::SetBotWatchCamp);
     lua.set_function("DespawnBotCharacter", &luautils::DespawnBotCharacter);
     lua.set_function("DeleteBotCharacter", &luautils::DeleteBotCharacter);
     lua.set_function("IsBotCharacter", &luautils::IsBotCharacter);
@@ -344,7 +350,11 @@ void init(IPP mapIPP, bool isRunningInCI)
     lua.set_function("GetBotZoneLines", &luautils::GetBotZoneLines);
     lua.set_function("ZoneBotThroughLine", &luautils::ZoneBotThroughLine);
     lua.set_function("SetBotAnchor", &luautils::SetBotAnchor);
+    lua.set_function("QueueBotLogin", &luautils::QueueBotLogin);
+    lua.set_function("GetBotFriendIds", &luautils::GetBotFriendIds);
     lua.set_function("GetBotRouteNextLine", &luautils::GetBotRouteNextLine);
+    lua.set_function("GetBotRouteNextLineFrom", &luautils::GetBotRouteNextLineFrom);
+    lua.set_function("GetBotNavRoute", &luautils::GetBotNavRoute);
     lua.set_function("GetBotLevelingZones", &luautils::GetBotLevelingZones);
     lua.set_function("GetBotHuntSpot", &luautils::GetBotHuntSpot);
     lua.set_function("GetBotHomeZone", &luautils::GetBotHomeZone);
@@ -355,6 +365,7 @@ void init(IPP mapIPP, bool isRunningInCI)
     lua.set_function("FindBotTarget", &luautils::FindBotTarget);
     lua.set_function("FindBotAttacker", &luautils::FindBotAttacker);
     lua.set_function("FindBotPartyThreat", &luautils::FindBotPartyThreat);
+    lua.set_function("GetBotPartyAdds", &luautils::GetBotPartyAdds);
     lua.set_function("EngageBotTarget", &luautils::EngageBotTarget);
     lua.set_function("SetBotHealing", &luautils::SetBotHealing);
     lua.set_function("LotBotTreasure", &luautils::LotBotTreasure);
@@ -364,8 +375,10 @@ void init(IPP mapIPP, bool isRunningInCI)
     lua.set_function("StackBotItems", &luautils::StackBotItems);
     lua.set_function("TossBotJunk", &luautils::TossBotJunk);
     lua.set_function("StowBotKeepers", &luautils::StowBotKeepers);
+    lua.set_function("ClearOutBotStorage", &luautils::ClearOutBotStorage);
     lua.set_function("GetBotAuctionCandidates", &luautils::GetBotAuctionCandidates);
     lua.set_function("FindBotAuctionScrolls", &luautils::FindBotAuctionScrolls);
+    lua.set_function("GetBotMissingScrolls", &luautils::GetBotMissingScrolls);
     lua.set_function("GetBotAuctionMarket", &luautils::GetBotAuctionMarket);
     lua.set_function("GetBotAuctionListings", &luautils::GetBotAuctionListings);
     lua.set_function("ListBotAuctionItem", &luautils::ListBotAuctionItem);
@@ -379,6 +392,7 @@ void init(IPP mapIPP, bool isRunningInCI)
     lua.set_function("NoteBotAuctionFail", &luautils::NoteBotAuctionFail);
     lua.set_function("ClearBotAuctionFail", &luautils::ClearBotAuctionFail);
     lua.set_function("ReleaseBotKeptItem", &luautils::ReleaseBotKeptItem);
+    lua.set_function("ForgetBotSponsorPrefs", &luautils::ForgetBotSponsorPrefs);
     lua.set_function("GetBotAuctionStartPrice", &luautils::GetBotAuctionStartPrice);
     lua.set_function("SetBotAuctionPrice", &luautils::SetBotAuctionPrice);
     lua.set_function("ClearBotAuctionPrice", &luautils::ClearBotAuctionPrice);
@@ -394,7 +408,10 @@ void init(IPP mapIPP, bool isRunningInCI)
     lua.set_function("UseBotAbility", &luautils::UseBotAbility);
     lua.set_function("GetBotSpells", &luautils::GetBotSpells);
     lua.set_function("CastBotSpell", &luautils::CastBotSpell);
+    lua.set_function("SetBotSongTargets", &luautils::SetBotSongTargets);
+    lua.set_function("SetBotAbilityTargets", &luautils::SetBotAbilityTargets);
     lua.set_function("SetBotCombatRange", &luautils::SetBotCombatRange);
+    lua.set_function("SetBotFlank", &luautils::SetBotFlank);
     lua.set_function("IsBotCasting", &luautils::IsBotCasting);
     lua.set_function("ScanBotThreats", &luautils::ScanBotThreats);
     lua.set_function("UseBotItem", &luautils::UseBotItem);
@@ -411,6 +428,10 @@ void init(IPP mapIPP, bool isRunningInCI)
     lua.set_function("EquipBotGearSet", &luautils::EquipBotGearSet);
     lua.set_function("GetBotJobInfo", &luautils::GetBotJobInfo);
     lua.set_function("UnlockBotJob", &luautils::UnlockBotJob);
+    lua.set_function("GetBotMerits", &luautils::GetBotMerits);
+    lua.set_function("RaiseBotMerit", &luautils::RaiseBotMerit);
+    lua.set_function("GetBotBlueSpells", &luautils::GetBotBlueSpells);
+    lua.set_function("SetBotBlueSpells", &luautils::SetBotBlueSpells);
     lua.set_function("ChangeBotJobs", &luautils::ChangeBotJobs);
     lua.set_function("GetBotCareerJob", &luautils::GetBotCareerJob);
     lua.set_function("SetBotCareerJob", &luautils::SetBotCareerJob);
@@ -422,6 +443,8 @@ void init(IPP mapIPP, bool isRunningInCI)
     lua.set_function("RecordBotDeath", &luautils::RecordBotDeath);
     lua.set_function("RecordBotSuccess", &luautils::RecordBotSuccess);
     lua.set_function("GetBotNMTargets", &luautils::GetBotNMTargets);
+    lua.set_function("GetBotNMTarget", &luautils::GetBotNMTarget);
+    lua.set_function("GetBotNearbyNMs", &luautils::GetBotNearbyNMs);
     lua.set_function("IsRealPlayerNearMob", &luautils::IsRealPlayerNearMob);
     lua.set_function("GetBotMobStatus", &luautils::GetBotMobStatus);
     lua.set_function("GetBotForcedPops", &luautils::GetBotForcedPops);
@@ -429,15 +452,37 @@ void init(IPP mapIPP, bool isRunningInCI)
     lua.set_function("BrowseBotShop", &luautils::BrowseBotShop);
     lua.set_function("BuyBotShopItem", &luautils::BuyBotShopItem);
     lua.set_function("EvaluateBotGearItem", &luautils::EvaluateBotGearItem);
+    lua.set_function("IsBotHandToHandFavoured", &luautils::IsBotHandToHandFavoured);
+    lua.set_function("GetBotCraftSkills", &luautils::GetBotCraftSkills);
+    lua.set_function("FindBotRecipes", &luautils::FindBotRecipes);
+    lua.set_function("StartBotSynth", &luautils::StartBotSynth);
+    lua.set_function("IsBotSynthing", &luautils::IsBotSynthing);
+    lua.set_function("GetBotCraftCounts", &luautils::GetBotCraftCounts);
+    lua.set_function("GetItemStackSize", &luautils::GetItemStackSize);
+    lua.set_function("GetBotStoredCounts", &luautils::GetBotStoredCounts);
+    lua.set_function("RetrieveBotItems", &luautils::RetrieveBotItems);
+    lua.set_function("GetBotRanged", &luautils::GetBotRanged);
+    lua.set_function("SetBotDualWieldFocus", &luautils::SetBotDualWieldFocus);
+    lua.set_function("IsBotAmmoFor", &luautils::IsBotAmmoFor);
+    lua.set_function("GetBotInventoryCounts", &luautils::GetBotInventoryCounts);
+    lua.set_function("UseBotRangedAttack", &luautils::UseBotRangedAttack);
+    lua.set_function("BotNeedsJobWeapon", &luautils::BotNeedsJobWeapon);
+    lua.set_function("GetBotWeaponScore", &luautils::GetBotWeaponScore);
+    lua.set_function("RetrieveBotJobWeapon", &luautils::RetrieveBotJobWeapon);
     lua.set_function("GetBotGearReadiness", &luautils::GetBotGearReadiness);
     lua.set_function("IsUsefulBotScroll", &luautils::IsUsefulBotScroll);
     lua.set_function("GetBotPendingInvite", &luautils::GetBotPendingInvite);
     lua.set_function("AnswerBotInvite", &luautils::AnswerBotInvite);
     lua.set_function("SetBotLevelSync", &luautils::SetBotLevelSync);
+    lua.set_function("CreateBotLinkshell", &luautils::CreateBotLinkshell);
+    lua.set_function("EnsureBotLinkpearl", &luautils::EnsureBotLinkpearl);
+    lua.set_function("RemoveBotLinkshellItems", &luautils::RemoveBotLinkshellItems);
+    lua.set_function("BreakBotLinkshell", &luautils::BreakBotLinkshell);
     lua.set_function("GetBotTrueLevel", &luautils::GetBotTrueLevel);
     lua.set_function("SetBotSeekingParty", &luautils::SetBotSeekingParty);
     lua.set_function("LogBotEvent", &luautils::LogBotEvent);
     lua.set_function("TakeBotHuntProgress", &luautils::TakeBotHuntProgress);
+    lua.set_function("GetBotHuntTotal", &luautils::GetBotHuntTotal);
     lua.set_function("GetBotZoneName", &luautils::GetBotZoneName);
     lua.set_function("GetBotLog", &luautils::GetBotLog);
     lua.set_function("WalkBotTo", &luautils::WalkBotTo);
@@ -2434,6 +2479,40 @@ bool EditBotCharacter(uint32 charId, uint8 race, uint8 face, const std::string& 
     return botutils::EditBotCharacter(charId, static_cast<CharRace>(race), static_cast<CharFace>(face), name);
 }
 
+bool IsBotWatched(uint32 charId)
+{
+    return botutils::IsBotWatched(charId);
+}
+
+// SetBotWatchCamp(charId, zoneId [, x, y, z]): its party's camp for the live
+// view's map pin - zone only until a spot is picked; zoneId 0 clears it.
+void SetBotWatchCamp(uint32 charId, uint16 zoneId, sol::optional<float> x, sol::optional<float> y, sol::optional<float> z)
+{
+    std::optional<position_t> spot;
+    if (x && y && z)
+    {
+        position_t p{};
+        p.x  = *x;
+        p.y  = *y;
+        p.z  = *z;
+        spot = p;
+    }
+
+    botutils::SetBotWatchCamp(charId, zoneId, spot);
+}
+
+void SetBotWatchNote(uint32 charId, std::string const& note)
+{
+    botutils::SetBotWatchNote(charId, note);
+}
+
+bool IsBotStranded(uint32 charId)
+{
+    TracyZoneScoped;
+
+    return botutils::IsBotStranded(charId);
+}
+
 void SetBotTravelLine(uint32 charId, uint32 zoneLineId)
 {
     TracyZoneScoped;
@@ -2543,11 +2622,95 @@ void SetBotAnchor(uint32 charId, float x, float y, float z)
     botutils::SetBotAnchor(charId, x, y, z);
 }
 
-sol::object GetBotRouteNextLine(uint16 fromZone, uint16 toZone)
+// The bots this bot likes at least minAffinity (its own feelings - char var
+// WB_R_<other>, affinity x10, worldbots_relations.lua), best first, that are
+// still active (never a retired bot). One query, for logging on with friends.
+sol::table GetBotFriendIds(uint32 charId, int32 minAffinity, sol::optional<uint8> limit)
 {
     TracyZoneScoped;
 
-    const auto hop = botutils::GetBotRouteNextLine(static_cast<xi::ZoneId>(fromZone), static_cast<xi::ZoneId>(toZone));
+    auto table = lua.create_table();
+    const auto rset = db::preparedStmt(
+        "SELECT CAST(SUBSTRING(v.varname, 6) AS UNSIGNED) AS other FROM char_vars v "
+        "JOIN world_bots w ON w.charid = CAST(SUBSTRING(v.varname, 6) AS UNSIGNED) AND w.active = 1 "
+        "WHERE v.charid = ? AND v.varname REGEXP '^WB_R_[0-9]+$' AND v.value >= ? ORDER BY v.value DESC LIMIT ?",
+        charId, minAffinity * 10, static_cast<uint32>(limit.value_or(10)));
+    while (rset && rset->next())
+    {
+        table.add(rset->get<uint32>("other"));
+    }
+
+    return table;
+}
+
+void QueueBotLogin(uint32 charId)
+{
+    TracyZoneScoped;
+
+    botutils::QueueBotLogin(charId);
+}
+
+// Debug (!worldbot navroute): the whole-zone route bots plan between two
+// points, and where the normal (chunked) pathing gets to.
+sol::table GetBotNavRoute(uint16 zoneId, float x1, float y1, float z1, float x2, float y2, float z2)
+{
+    TracyZoneScoped;
+
+    auto  out   = lua.create_table();
+    auto* PZone = zoneutils::GetZone(static_cast<xi::ZoneId>(zoneId));
+    if (PZone == nullptr || PZone->navMesh() == nullptr)
+    {
+        return out;
+    }
+
+    position_t from{};
+    from.x = x1;
+    from.y = y1;
+    from.z = z1;
+    position_t to{};
+    to.x = x2;
+    to.y = y2;
+    to.z = z2;
+    out["fromIsland"] = PZone->navMesh()->islandOf(from);
+    out["toIsland"]   = PZone->navMesh()->islandOf(to);
+    if (const auto route = PZone->navMesh()->findRoute(from, to))
+    {
+        auto points = lua.create_table();
+        for (const auto& p : *route)
+        {
+            points.add(lua.create_table_with("x", p.x, "y", p.y, "z", p.z));
+        }
+        out["route"] = points;
+    }
+
+    if (const auto path = PZone->navMesh()->findPath(from, to); path && !path->points.empty())
+    {
+        const auto& end = path->points.back().position;
+        out["pathEnd"]   = lua.create_table_with("x", end.x, "y", end.y, "z", end.z);
+        out["partial"]   = path->isPartial;
+    }
+
+    return out;
+}
+
+// Where charId stands, if it's in zoneId: routes start from its navmesh
+// island (a cliff can split a zone - see botutils reachableZones).
+static auto botStart(const sol::optional<uint32>& charId, uint16 zoneId) -> const position_t*
+{
+    if (!charId)
+    {
+        return nullptr;
+    }
+
+    auto* PChar = zoneutils::GetChar(*charId);
+    return PChar && static_cast<uint16>(PChar->getZone()) == zoneId ? &PChar->loc.p : nullptr;
+}
+
+sol::object GetBotRouteNextLine(uint16 fromZone, uint16 toZone, sol::optional<uint32> charId)
+{
+    TracyZoneScoped;
+
+    const auto hop = botutils::GetBotRouteNextLine(static_cast<xi::ZoneId>(fromZone), static_cast<xi::ZoneId>(toZone), botStart(charId, fromZone));
     if (!hop)
     {
         return sol::lua_nil;
@@ -2565,12 +2728,34 @@ sol::object GetBotRouteNextLine(uint16 fromZone, uint16 toZone)
     return row;
 }
 
-sol::table GetBotLevelingZones(uint8 level, uint16 fromZone, uint8 maxHops, sol::optional<uint8> partySize)
+// GetBotRouteNextLine from a given spot in fromZone instead of where a bot
+// stands - where a warp would land it (worldbots_warp.lua): a zone whose exits
+// can't be walked to from there (Pso'Xja's home point, behind its gates) has
+// no route out. Only the hop count is returned; nil = no route.
+sol::object GetBotRouteNextLineFrom(uint16 fromZone, uint16 toZone, float x, float y, float z)
+{
+    TracyZoneScoped;
+
+    position_t start{};
+    start.x = x;
+    start.y = y;
+    start.z = z;
+
+    const auto hop = botutils::GetBotRouteNextLine(static_cast<xi::ZoneId>(fromZone), static_cast<xi::ZoneId>(toZone), &start);
+    if (!hop)
+    {
+        return sol::lua_nil;
+    }
+
+    return sol::make_object(lua.lua_state(), hop->hops);
+}
+
+sol::table GetBotLevelingZones(uint8 level, uint16 fromZone, uint8 maxHops, sol::optional<uint8> partySize, sol::optional<uint32> charId)
 {
     TracyZoneScoped;
 
     auto table = lua.create_table();
-    for (const auto& zone : botutils::GetBotLevelingZones(level, static_cast<xi::ZoneId>(fromZone), maxHops, partySize.value_or(1)))
+    for (const auto& zone : botutils::GetBotLevelingZones(level, static_cast<xi::ZoneId>(fromZone), maxHops, partySize.value_or(1), botStart(charId, fromZone)))
     {
         auto row        = lua.create_table();
         row["zoneId"]   = zone.zoneId;
@@ -2721,6 +2906,19 @@ sol::object FindBotPartyThreat(uint32 charId, float radius)
     return botTargetToLua(botutils::FindBotPartyThreat(charId, radius));
 }
 
+auto GetBotPartyAdds(uint32 charId, float radius) -> sol::table
+{
+    TracyZoneScoped;
+
+    auto table = lua.create_table();
+    for (const auto mobId : botutils::GetBotPartyAdds(charId, radius))
+    {
+        table.add(mobId);
+    }
+
+    return table;
+}
+
 bool EngageBotTarget(uint32 charId, uint32 mobId)
 {
     TracyZoneScoped;
@@ -2786,9 +2984,39 @@ uint8 StowBotKeepers(uint32 charId, uint8 wantFree, sol::object insideMogHouse)
     return botutils::StowBotKeepers(charId, wantFree, insideMogHouse.is<bool>() && insideMogHouse.as<bool>());
 }
 
+// Clears out what a bot has no more use for - see botutils::ClearOutBotStorage.
+// { tossed, toSell }
+sol::table ClearOutBotStorage(uint32 charId, sol::object insideMogHouse)
+{
+    TracyZoneScoped;
+
+    const auto result = botutils::ClearOutBotStorage(charId, insideMogHouse.is<bool>() && insideMogHouse.as<bool>());
+    auto       table  = lua.create_table();
+    table["tossed"]   = result.tossed;
+    table["toSell"]   = result.toSell;
+    return table;
+}
+
 // ---- World bots: the Auction House (see utils/botauction.h) ----------------
 
 // { { itemId, location, slot, quantity, stack, gear, duplicate, vendorPrice, name }, ... }
+sol::table GetBotMissingScrolls(uint32 charId)
+{
+    TracyZoneScoped;
+
+    auto table = lua.create_table();
+    for (const auto& s : botutils::GetBotMissingScrolls(charId))
+    {
+        auto row       = lua.create_table();
+        row["itemId"]  = s.itemId;
+        row["spellId"] = s.spellId;
+        row["level"]   = s.level;
+        table.add(row);
+    }
+
+    return table;
+}
+
 sol::table FindBotAuctionScrolls(uint32 charId, uint32 maxPrice)
 {
     TracyZoneScoped;
@@ -2823,6 +3051,7 @@ sol::table GetBotAuctionCandidates(uint32 charId)
         row["duplicate"]   = c.duplicate;
         row["scroll"]      = c.scroll;
         row["vendorPrice"] = c.vendorPrice;
+        row["junk"]        = c.junk;
         row["name"]        = c.name;
         table.add(row);
     }
@@ -2990,6 +3219,14 @@ void ReleaseBotKeptItem(uint32 charId, uint16 itemId)
     botutils::ReleaseBotKeptItem(charId, itemId);
 }
 
+// Its sponsor changed its item tags or gear sets - see botutils::ForgetBotSponsorPrefs.
+void ForgetBotSponsorPrefs(uint32 charId)
+{
+    TracyZoneScoped;
+
+    botutils::ForgetBotSponsorPrefs(charId);
+}
+
 // { single, stacks, manualSingle, manualStacks, allow, commonDrop, source }
 sol::table GetBotAuctionStartPrice(uint16 itemId)
 {
@@ -3066,11 +3303,11 @@ sol::table GetBotAbilities(uint32 charId)
     return table;
 }
 
-bool UseBotAbility(uint32 charId, uint16 abilityId)
+bool UseBotAbility(uint32 charId, uint16 abilityId, sol::optional<uint32> targetId)
 {
     TracyZoneScoped;
 
-    return botutils::UseBotAbility(charId, abilityId);
+    return botutils::UseBotAbility(charId, abilityId, targetId.value_or(0));
 }
 
 // { { id, skillLevel, properties = { p1, p2, p3 } }, ... } - see botutils::GetBotWeaponSkills.
@@ -3165,6 +3402,40 @@ sol::table GetBotSpells(uint32 charId)
 
 // 0 cast, 1 not ready, 2 no MP, 3 no/out-of-range target, 4 invalid - see botutils::BotCastResult.
 // targetId (optional): a party member to cast on.
+// targetIds = { charId, ... } - see botutils::SetBotSongTargets. {} clears.
+void SetBotSongTargets(uint32 charId, uint16 spellId, sol::table targetIds)
+{
+    TracyZoneScoped;
+
+    std::vector<uint32> ids;
+    for (const auto& [_, value] : targetIds)
+    {
+        if (value.is<uint32>())
+        {
+            ids.push_back(value.as<uint32>());
+        }
+    }
+
+    botutils::SetBotSongTargets(charId, spellId, ids);
+}
+
+// targetIds = { charId, ... } - see botutils::SetBotAbilityTargets. {} clears.
+void SetBotAbilityTargets(uint32 charId, uint16 abilityId, sol::table targetIds)
+{
+    TracyZoneScoped;
+
+    std::vector<uint32> ids;
+    for (const auto& [_, value] : targetIds)
+    {
+        if (value.is<uint32>())
+        {
+            ids.push_back(value.as<uint32>());
+        }
+    }
+
+    botutils::SetBotAbilityTargets(charId, abilityId, ids);
+}
+
 uint8 CastBotSpell(uint32 charId, uint16 spellId, sol::optional<uint32> targetId)
 {
     TracyZoneScoped;
@@ -3177,6 +3448,13 @@ void SetBotCombatRange(uint32 charId, float yalms)
     TracyZoneScoped;
 
     botutils::SetBotCombatRange(charId, yalms);
+}
+
+void SetBotFlank(uint32 charId, uint32 seconds)
+{
+    TracyZoneScoped;
+
+    botutils::SetBotFlank(charId, seconds);
 }
 
 bool IsBotCasting(uint32 charId)
@@ -3325,6 +3603,9 @@ uint8 PlanBotGear(uint32 charId, sol::table sets, std::string const& weaponSet)
         botutils::BotGearWeights weights;
         sol::table               def = value.as<sol::table>();
         weights.weaponDps            = def.get_or("weaponDps", 0.0f);
+        weights.dpsPerPercent        = def.get_or("dpsPerPercent", 0.0f);
+        weights.sparse               = def.get_or("sparse", false);
+        weights.hpAtHitCap           = def.get_or("hpAtHitCap", 0.0f);
 
         if (sol::optional<sol::table> mods = def["mods"])
         {
@@ -3385,6 +3666,97 @@ bool UnlockBotJob(uint32 charId, uint8 job)
     TracyZoneScoped;
 
     return botutils::UnlockBotJob(charId, job);
+}
+
+// { points, limit, merits = { { id, category, count, upgrade, next, jobs, value,
+// categoryUsed, categoryMax }, ... } }, or nil. See botutils::GetBotMerits.
+sol::object GetBotMerits(uint32 charId)
+{
+    TracyZoneScoped;
+
+    const auto info = botutils::GetBotMerits(charId);
+    if (!info)
+    {
+        return sol::lua_nil;
+    }
+
+    auto table      = lua.create_table();
+    table["points"] = info->points;
+    table["limit"]  = info->limit;
+
+    auto merits = lua.create_table();
+    for (const auto& m : info->merits)
+    {
+        auto row            = lua.create_table();
+        row["id"]           = m.id;
+        row["category"]     = m.category;
+        row["count"]        = m.count;
+        row["upgrade"]      = m.upgrade;
+        row["next"]         = m.next;
+        row["jobs"]         = m.jobs;
+        row["value"]        = m.value;
+        row["categoryUsed"] = m.categoryUsed;
+        row["categoryMax"]  = m.categoryMax;
+        merits.add(row);
+    }
+
+    table["merits"] = merits;
+    return table;
+}
+
+bool RaiseBotMerit(uint32 charId, uint16 meritId)
+{
+    TracyZoneScoped;
+
+    return botutils::RaiseBotMerit(charId, meritId);
+}
+
+// { slots, points, learned = { { id, level, points, set }, ... } }, or nil.
+// See botutils::GetBotBlueSpells.
+sol::object GetBotBlueSpells(uint32 charId)
+{
+    TracyZoneScoped;
+
+    const auto info = botutils::GetBotBlueSpells(charId);
+    if (!info)
+    {
+        return sol::lua_nil;
+    }
+
+    auto table      = lua.create_table();
+    table["slots"]  = info->slots;
+    table["points"] = info->points;
+
+    auto learned = lua.create_table();
+    for (const auto& s : info->learned)
+    {
+        auto row      = lua.create_table();
+        row["id"]     = s.id;
+        row["level"]  = s.level;
+        row["points"] = s.points;
+        row["set"]    = s.set;
+        learned.add(row);
+    }
+
+    table["learned"] = learned;
+    return table;
+}
+
+// spellIds = { id, ... } best first. See botutils::SetBotBlueSpells.
+uint8 SetBotBlueSpells(uint32 charId, sol::table spellIds)
+{
+    TracyZoneScoped;
+
+    std::vector<uint16> ids;
+    for (const auto& [_, value] : spellIds)
+    {
+        if (value.is<uint16>())
+        {
+            ids.push_back(value.as<uint16>());
+        }
+    }
+
+    return botutils::SetBotBlueSpells(charId, ids);
 }
 
 bool ChangeBotJobs(uint32 charId, uint8 mainJob, uint8 subJob)
@@ -3491,6 +3863,70 @@ sol::table GetBotNMTargets(uint32 charId, uint8 maxHops)
         row["bestGain"]     = nm.bestGain;
         row["bestItemId"]   = nm.bestItemId;
         row["bestItemName"] = nm.bestItemName;
+        table.add(row);
+    }
+
+    return table;
+}
+
+// One chosen NM (a sponsor's campaign) - see botutils::GetBotNMTarget. nil if
+// it isn't an NM or the bot can't get there.
+sol::object GetBotNMTarget(uint32 charId, uint32 mobId)
+{
+    TracyZoneScoped;
+
+    const auto nm = botutils::GetBotNMTarget(charId, mobId);
+    if (!nm)
+    {
+        return sol::lua_nil;
+    }
+
+    auto row          = lua.create_table();
+    row["mobId"]      = nm->mobId;
+    row["name"]       = nm->name;
+    row["zoneId"]     = nm->zoneId;
+    row["hops"]       = nm->hops;
+    row["minLevel"]   = nm->minLevel;
+    row["maxLevel"]   = nm->maxLevel;
+    row["con"]        = nm->con;
+    row["lottery"]    = nm->lottery;
+    row["windowed"]   = nm->windowed;
+    row["scripted"]   = nm->scripted;
+    row["spawned"]    = nm->spawned;
+    row["claimed"]    = nm->claimed;
+    row["respawnSec"] = nm->respawnSec;
+    row["x"]          = nm->pos.x;
+    row["y"]          = nm->pos.y;
+    row["z"]          = nm->pos.z;
+
+    auto ids = lua.create_table();
+    for (const auto id : nm->ids)
+    {
+        ids.add(id);
+    }
+
+    row["ids"] = ids;
+    return row;
+}
+
+// NMs up near the bot with a drop it doesn't own - see botutils::GetBotNearbyNMs.
+sol::table GetBotNearbyNMs(uint32 charId, float radius)
+{
+    TracyZoneScoped;
+
+    auto table = lua.create_table();
+    for (const auto& nm : botutils::GetBotNearbyNMs(charId, radius))
+    {
+        auto row         = lua.create_table();
+        row["mobId"]     = nm.mobId;
+        row["name"]      = nm.name;
+        row["con"]       = nm.con;
+        row["distance"]  = nm.distance;
+        row["x"]         = nm.pos.x;
+        row["y"]         = nm.pos.y;
+        row["z"]         = nm.pos.z;
+        row["prizeId"]   = nm.prizeItemId;
+        row["prizeName"] = nm.prizeName;
         table.add(row);
     }
 
@@ -3649,6 +4085,178 @@ sol::table GetBotGearReadiness(uint32 charId)
     return result;
 }
 
+bool IsBotHandToHandFavoured(uint32 charId)
+{
+    return botutils::IsBotHandToHandFavoured(charId);
+}
+
+// [1..8] = { skillId, level, rank, cap } - Woodworking .. Cooking (botutils::GetBotCraftSkills).
+sol::table GetBotCraftSkills(uint32 charId)
+{
+    auto       table  = lua.create_table();
+    const auto skills = botutils::GetBotCraftSkills(charId);
+    for (uint8 i = 0; i < botutils::kCraftCount; ++i)
+    {
+        auto row       = lua.create_table();
+        row["skillId"] = 49 + i;
+        row["level"]   = skills[i].level;
+        row["rank"]    = skills[i].rank;
+        row["cap"]     = skills[i].cap;
+        table[i + 1]   = row;
+    }
+    return table;
+}
+
+namespace
+{
+auto recipeTable(const botutils::BotRecipe& recipe) -> sol::table
+{
+    auto row         = lua.create_table();
+    row["id"]        = recipe.id;
+    row["crystal"]   = recipe.crystal;
+    row["result"]    = recipe.result;
+    row["resultQty"] = recipe.resultQty;
+    auto levels      = lua.create_table();
+    for (uint8 i = 0; i < botutils::kCraftCount; ++i)
+    {
+        levels[i + 1] = recipe.levels[i];
+    }
+    row["levels"]     = levels;
+    auto ingredients  = lua.create_table();
+    for (const auto& [itemId, qty] : recipe.ingredients)
+    {
+        ingredients[itemId] = qty;
+    }
+    row["ingredients"] = ingredients;
+    return row;
+}
+} // namespace
+
+// Recipes of craft (1 = Woodworking .. 8 = Cooking) between two levels:
+// { id, crystal, result, resultQty, levels = {[1..8]}, ingredients = {[itemId] = qty} }.
+sol::table FindBotRecipes(uint8 craft, uint8 minLevel, uint8 maxLevel)
+{
+    auto table = lua.create_table();
+    if (craft >= 1)
+    {
+        for (const auto* recipe : botutils::FindBotRecipes(craft - 1, minLevel, maxLevel))
+        {
+            table.add(recipeTable(*recipe));
+        }
+    }
+    return table;
+}
+
+bool StartBotSynth(uint32 charId, uint32 recipeId)
+{
+    return botutils::StartBotSynth(charId, recipeId);
+}
+
+bool IsBotSynthing(uint32 charId)
+{
+    return botutils::IsBotSynthing(charId);
+}
+
+// { [itemId] = quantity } outside its inventory - carried bags, plus home
+// storage when home is true (botutils::GetBotStoredCounts).
+sol::table GetBotStoredCounts(uint32 charId, sol::object home)
+{
+    auto table = lua.create_table();
+    for (const auto& [itemId, quantity] : botutils::GetBotStoredCounts(charId, home.is<bool>() && home.as<bool>()))
+    {
+        table[itemId] = quantity;
+    }
+    return table;
+}
+
+// want = { [itemId] = quantity }; home: at its Mog House (botutils::RetrieveBotItems).
+uint32 RetrieveBotItems(uint32 charId, sol::table want, sol::object home)
+{
+    std::unordered_map<uint16, uint32> parsed;
+    for (const auto& [key, value] : want)
+    {
+        if (key.is<uint16>() && value.is<uint32>())
+        {
+            parsed[key.as<uint16>()] = value.as<uint32>();
+        }
+    }
+    return botutils::RetrieveBotItems(charId, parsed, home.is<bool>() && home.as<bool>());
+}
+
+// How many of the item make a stack (1 = it doesn't stack).
+uint32 GetItemStackSize(uint16 itemId)
+{
+    const auto* PItem = xi::items::lookup(itemId);
+    return PItem != nullptr ? std::max<uint32>(1, PItem->getStackSize()) : 1;
+}
+
+// { [mainCraftSkillId] = bots, [99] = not crafters, [0] = all bots }.
+sol::table GetBotCraftCounts()
+{
+    auto table = lua.create_table();
+    for (const auto& [key, count] : botutils::GetBotCraftCounts())
+    {
+        table[key] = count;
+    }
+    return table;
+}
+
+// { rangedId, ammoId, ammoCount, needsAmmo, canShoot } - see botutils::GetBotRanged.
+sol::table GetBotRanged(uint32 charId)
+{
+    const auto r     = botutils::GetBotRanged(charId);
+    auto       table = lua.create_table();
+    table["rangedId"]  = r.rangedId;
+    table["ammoId"]    = r.ammoId;
+    table["ammoCount"] = r.ammoCount;
+    table["needsAmmo"] = r.needsAmmo;
+    table["canShoot"]  = r.canShoot;
+    return table;
+}
+
+void SetBotDualWieldFocus(uint32 charId, bool on)
+{
+    botutils::SetBotDualWieldFocus(charId, on);
+}
+
+bool IsBotAmmoFor(uint32 charId, uint16 itemId)
+{
+    return botutils::IsBotAmmoFor(charId, itemId);
+}
+
+// { [itemId] = quantity } in its inventory.
+sol::table GetBotInventoryCounts(uint32 charId)
+{
+    auto table = lua.create_table();
+    for (const auto& [itemId, quantity] : botutils::GetBotInventoryCounts(charId))
+    {
+        table[itemId] = quantity;
+    }
+    return table;
+}
+
+// mobId optional: 0 / nil = its battle target.
+bool UseBotRangedAttack(uint32 charId, sol::object mobId)
+{
+    return botutils::UseBotRangedAttack(charId, mobId.is<uint32>() ? mobId.as<uint32>() : 0);
+}
+
+bool BotNeedsJobWeapon(uint32 charId)
+{
+    return botutils::BotNeedsJobWeapon(charId);
+}
+
+float GetBotWeaponScore(uint32 charId, uint16 itemId)
+{
+    return botutils::GetBotWeaponScore(charId, itemId);
+}
+
+// botutils::RetrieveBotJobWeapon. insideMogHouse: it's at its Mog House.
+bool RetrieveBotJobWeapon(uint32 charId, sol::object insideMogHouse)
+{
+    return botutils::RetrieveBotJobWeapon(charId, insideMogHouse.is<bool>() && insideMogHouse.as<bool>());
+}
+
 float EvaluateBotGearItem(uint32 charId, uint16 itemId)
 {
     TracyZoneScoped;
@@ -3682,6 +4290,31 @@ bool AnswerBotInvite(uint32 charId, bool accept)
     TracyZoneScoped;
 
     return botutils::AnswerBotInvite(charId, accept);
+}
+
+// Bot linkshells as real ones, worn in the Linkshell 1 slot (worldbots_linkshell.lua).
+uint32 CreateBotLinkshell(uint32 leaderId, std::string const& name, uint16 color)
+{
+    TracyZoneScoped;
+    return botutils::CreateBotLinkshell(leaderId, name, color);
+}
+
+bool EnsureBotLinkpearl(uint32 charId, uint32 lsid)
+{
+    TracyZoneScoped;
+    return botutils::EnsureBotLinkpearl(charId, lsid);
+}
+
+void RemoveBotLinkshellItems(uint32 charId, uint32 lsid)
+{
+    TracyZoneScoped;
+    botutils::RemoveBotLinkshellItems(charId, lsid);
+}
+
+void BreakBotLinkshell(uint32 lsid)
+{
+    TracyZoneScoped;
+    botutils::BreakBotLinkshell(lsid);
 }
 
 void SetBotLevelSync(uint32 charId, uint8 level)
@@ -3758,6 +4391,15 @@ void LogBotEvent(uint32 charId, uint8 level, std::string const& category, std::s
 }
 
 // { kills, exp } since the last call - see botutils::TakeBotHuntProgress.
+sol::table GetBotHuntTotal(uint32 charId)
+{
+    const auto total = botutils::GetBotHuntTotal(charId);
+    auto       table = lua.create_table();
+    table["kills"]   = total.kills;
+    table["exp"]     = total.exp;
+    return table;
+}
+
 sol::table TakeBotHuntProgress(uint32 charId)
 {
     TracyZoneScoped;

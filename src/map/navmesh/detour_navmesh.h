@@ -27,6 +27,7 @@
 #include "common/logging.h"
 #include "navmesh.h"
 
+#include <unordered_map>
 #include <vector>
 
 class DetourNavMesh final : public NavMesh
@@ -54,6 +55,7 @@ public:
     auto moveAlongSurface(const position_t& start, const position_t& end, position_t& result) const -> bool override;
     auto pathPeak(const position_t& start, const position_t& end, float nearEnd) -> Maybe<float> override;
     auto findRoute(const position_t& start, const position_t& end) const -> Maybe<std::vector<position_t>> override;
+    auto islandOf(const position_t& pos) const -> uint32 override;
 
     [[nodiscard]] static auto detourStatusString(const uint32 status) -> std::string;
 
@@ -83,4 +85,8 @@ private:
     std::vector<float>         navMeshQueryStraightPathFloatData_;
     std::vector<unsigned char> navMeshQueryStraightPathFlagData_;
     std::vector<dtPolyRef>     navMeshQueryStraightPathPolyData_;
+
+    // islandOf: polygon -> island (1-based), labelled on first use.
+    mutable std::unordered_map<dtPolyRef, uint32> islands_;
+    mutable bool                                  islandsBuilt_{ false };
 };

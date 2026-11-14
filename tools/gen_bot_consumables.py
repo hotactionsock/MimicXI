@@ -1,0 +1,148 @@
+"""
+Generates scripts/globals/worldbots_consumables.lua: what each usable item does,
+read from its item script (scripts/items/*.lua), for the world bots' item use
+(scripts/globals/worldbots_items.lua):
+
+    hp / mp   - addHP(N) / addMP(N)          (potions, ethers, elixirs)
+    cures     - effects it removes            (antidote, echo drops, remedy...)
+    reraise   - grants Reraise                 (reraiser, hi-reraiser...)
+    food      - a FOOD effect: duration and its stat mods (onEffectGain addMod)
+
+Item ids come from item_basic by script name. Run from the repo root:
+
+    python tools/gen_bot_consumables.py
+
+Re-run when item scripts change.
+"""
+
+import glob
+import os
+import re
+import subprocess
+import sys
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+ITEMS = os.path.join(ROOT, 'scripts', 'items')
+OUT = os.path.join(ROOT, 'scripts', 'globals', 'worldbots_consumables.lua')
+MARIADB = r'C:\Program Files\MariaDB 12.2\bin\mariadb.exe'
+
+ADD_HP = re.compile(r'addHP\(\s*(\d+)')
+ADD_MP = re.compile(r'addMP\(\s*(\d+)')
+# Percent of the maximum: addHP((target:getMaxHP() / 100) * 25) or getMaxHP() * 0.25
+PCT_HP = re.compile(r'addHP\(\s*\(?\s*target:getMaxHP\(\)\s*(?:/\s*100\s*\)\s*\*\s*(\d+)|\*\s*(0?\.\d+))')
+PCT_MP = re.compile(r'addMP\(\s*\(?\s*target:getMaxMP\(\)\s*(?:/\s*100\s*\)\s*\*\s*(\d+)|\*\s*(0?\.\d+))')
+DEL_EFFECT = re.compile(r'delStatusEffect\(\s*xi\.effect\.([A-Z_0-9]+)')
+LIST_BLOCK = re.compile(r'local\s+\w*[Ss]tatus\w*\s*=\s*\{(.*?)\}', re.S)
+EFFECT_NAME = re.compile(r'xi\.effect\.([A-Z_0-9]+)')
+ADD_EFFECT = re.compile(r'addStatusEffect\(\s*xi\.effect\.([A-Z_0-9]+)')
+FOOD = re.compile(r'addStatusEffect\(\s*xi\.effect\.FOOD\s*,\s*\{[^}]*duration\s*=\s*(\d+)', re.S)
+ADD_MOD = re.compile(r'addMod\(\s*xi\.mod\.([A-Z_0-9]+)\s*,\s*(-?\d+)')
+ID_COMMENT = re.compile(r'^--\s*ID:\s*(\d+)', re.M)
+
+
+def item_ids():
+    out = subprocess.run([MARIADB, '-h127.0.0.1', '-P3308', '-uroot', '-pserious1', 'xidb', '-N', '-e',
+                          'SELECT itemid, name FROM item_basic'], capture_output=True, text=True, check=True).stdout
+    ids = {}
+    for line in out.splitlines():
+        item_id, name = line.split('\t', 1)
+        ids.setdefault(name.strip().lower(), int(item_id))
+    return ids
+
+
+def classify(text):
+    use = text.split('onItemUse', 1)[1] if 'onItemUse' in text else ''
+    entry = {}
+
+    hp = [int(n) for n in ADD_HP.findall(use)]
+    mp = [int(n) for n in ADD_MP.findall(use)]
+    if hp:
+        entry['hp'] = max(hp)
+    if mp:
+        entry['mp'] = max(mp)
+    for key, pattern in (('hpPct', PCT_HP), ('mpPct', PCT_MP)):
+        found = [int(a) if a else round(float(b) * 100) for a, b in pattern.findall(use)]
+        if found:
+            entry[key] = max(found)
+
+    added = set(ADD_EFFECT.findall(use))
+    cures = set(DEL_EFFECT.findall(use))
+    for block in LIST_BLOCK.findall(text):
+        cures.update(EFFECT_NAME.findall(block))
+    cures -= added  # removed only to be re-applied (reraiser drops the old Reraise)
+    cures.discard('FOOD')
+    if cures:
+        entry['cures'] = sorted(cures)
+
+    if 'RERAISE' in added:
+        entry['reraise'] = True
+
+    food = FOOD.search(text)
+    if food:
+        mods = {}
+        for name, value in ADD_MOD.findall(text.split('onEffectGain', 1)[1] if 'onEffectGain' in text else text):
+            mods[name] = mods.get(name, 0) + int(value)
+        entry['food'] = {'duration': int(food.group(1)), 'mods': mods}
+
+    return entry
+
+
+def lua_value(value, indent):
+    if isinstance(value, bool):
+        return 'true' if value else 'false'
+    if isinstance(value, (int, float)):
+        return str(value)
+    if isinstance(value, str):
+        return "'{}'".format(value)
+    if isinstance(value, list):
+        return '{ ' + ', '.join(lua_value(v, indent) for v in value) + ' }'
+    inner = ', '.join('{} = {}'.format(k, lua_value(v, indent)) for k, v in value.items())
+    return '{ ' + inner + ' }'
+
+
+def main():
+    ids = item_ids()
+    rows = []
+    skipped = 0
+    for path in sorted(glob.glob(os.path.join(ITEMS, '*.lua'))):
+        name = os.path.splitext(os.path.basename(path))[0]
+        with open(path, encoding='utf-8', errors='ignore') as f:
+            text = f.read()
+        entry = classify(text)
+        if not entry:
+            continue
+        m = ID_COMMENT.search(text)
+        item_id = int(m.group(1)) if m else ids.get(name.lower())
+        if item_id is None:
+            skipped += 1
+            continue
+        rows.append((item_id, name, entry))
+
+    lines = [
+        '-----------------------------------',
+        '-- What usable items do, for the world bots (worldbots_items.lua):',
+        '--   hp / mp - HP / MP restored, hpPct / mpPct - percent of max restored,',
+        '--   cures - effects removed, reraise,',
+        '--   food = { duration, mods = { MOD = value } }.',
+        '-- GENERATED by tools/gen_bot_consumables.py from scripts/items/*.lua - do not edit;',
+        '-- re-run it when item scripts change.',
+        '-----------------------------------',
+        'xi = xi or {}',
+        'xi.worldbots = xi.worldbots or {}',
+        '',
+        'xi.worldbots.consumables =',
+        '{',
+    ]
+    for item_id, name, entry in sorted(rows):
+        lines.append('    [{}] = {}, -- {}'.format(item_id, lua_value(entry, 1), name))
+    lines += ['}', '', 'return xi.worldbots.consumables', '']
+    with open(OUT, 'w', encoding='utf-8', newline='\n') as f:
+        f.write('\n'.join(lines))
+
+    kinds = {k: sum(1 for _, _, e in rows if k in e) for k in ('hp', 'mp', 'hpPct', 'mpPct', 'cures', 'reraise', 'food')}
+    print('{} items -> {} ({} without an id)'.format(len(rows), os.path.relpath(OUT, ROOT), skipped), kinds)
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

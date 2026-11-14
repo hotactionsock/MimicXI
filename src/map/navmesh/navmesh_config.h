@@ -68,4 +68,5 @@ struct NavMeshConfig
     bool  generateOffMeshLinks{ true };
     float offMeshMaxDrop{ 5.0f };    // largest vertical drop (wu) a link may bridge
     float offMeshHorizReach{ 3.0f }; // largest horizontal ledge->landing offset (wu)
+    float offMeshBidirMaxDrop{ 5.0f }; // links dropping further than this are one-way (down only)
 };

@@ -215,9 +215,13 @@ auto isCharPointsColumn(const char* type) -> bool
 namespace charutils
 {
 
+// World bot boosts (botutils::IsBotEntity): EXP gained, and base HP/MP/attributes.
+constexpr uint32 kBotExpMultiplier  = 3;
+constexpr float  kBotStatMultiplier = 1.5f; // base HP, MP and the seven stats of world bots
+
 /************************************************************************
  *                                                                       *
- *  Calculation of stats of characters                                   *
+ *  Calculation of stats of characters                                *
  *                                                                       *
  ************************************************************************/
 
@@ -277,8 +281,11 @@ void CalculateStats(CCharEntity* PChar)
     const auto hpMerits = PChar->PMeritPoints->GetMeritValue(xi::Merit::MaxHp, PChar);
     const auto mpMerits = PChar->PMeritPoints->GetMeritValue(xi::Merit::MaxMp, PChar);
 
-    PChar->health.maxhp = static_cast<int16>(grade::GetBaseHP(race, grade::GetJobGrade(mjob, 0), mlvl, grade::GetJobGrade(sjob, 0), slvl) + hpMerits);
-    PChar->health.maxmp = static_cast<int16>(grade::GetBaseMP(race, grade::GetJobGrade(mjob, 1), mlvl, grade::GetJobGrade(sjob, 1), slvl) + mpMerits);
+    // World bots get double base HP, MP and attributes (gear and buffs add on top as normal).
+    const float statScale = botutils::IsBotEntity(PChar) ? kBotStatMultiplier : 1.0f;
+
+    PChar->health.maxhp = static_cast<int16>((grade::GetBaseHP(race, grade::GetJobGrade(mjob, 0), mlvl, grade::GetJobGrade(sjob, 0), slvl) + hpMerits) * statScale);
+    PChar->health.maxmp = static_cast<int16>((grade::GetBaseMP(race, grade::GetJobGrade(mjob, 1), mlvl, grade::GetJobGrade(sjob, 1), slvl) + mpMerits) * statScale);
 
     // Start calculating Stats
 
@@ -292,7 +299,7 @@ void CalculateStats(CCharEntity* PChar)
         const auto meritBonus = PChar->PMeritPoints->GetMeritValue(statMerit[StatIndex - 2], PChar);
 
         // Value output
-        ref<uint16>(&PChar->stats, counter) = static_cast<uint16>(baseStat + meritBonus);
+        ref<uint16>(&PChar->stats, counter) = static_cast<uint16>((baseStat + meritBonus) * statScale);
         counter += 2;
     }
 }
@@ -3448,7 +3455,8 @@ int16 ArtsBonusSkill(CCharEntity* PChar, xi::SkillType SkillID)
 // TODO: This whole thing should eventually get a refactored to be less dependent on arbitrary ordering of modifier IDs and conditionals on skill ranges.
 void BuildingCharSkillsTable(CCharEntity* PChar)
 {
-    bool automatonSkillUpdated = false;
+    bool       automatonSkillUpdated = false;
+    const bool isBot                 = botutils::IsBotEntity(PChar);
 
     // Iterate over skill IDs (offsetting by 79 to get modifier ID)
     for (int32 i = 1; i < 48; ++i)
@@ -3497,6 +3505,15 @@ void BuildingCharSkillsTable(CCharEntity* PChar)
         }
 
         uint16 currentSkill = PChar->RealSkills.skill[i] / 10;
+
+        // World bots fight with every combat and magic skill capped for their
+        // level: weapons (1-12), ranged (25-27), guard/evasion/shield/parry
+        // (28-31) and magic, songs, instruments, ninjutsu, blue magic and
+        // geomancy (32-45).
+        if (isBot && ((i >= 1 && i <= 12) || (i >= 25 && i <= 45)))
+        {
+            currentSkill = std::max(maxMainSkill, maxSubSkill);
+        }
 
         // Main Job Skills.
         if (maxMainSkill != 0)
@@ -4942,6 +4959,12 @@ void AddExperiencePoints(bool expFromRaise, bool awardRegionPoints, bool fromScr
     if (!expFromRaise && !fromScripts)
     {
         exp = (uint32)(exp * settings::get<float>("map.EXP_RATE"));
+    }
+
+    // World bots level at triple rate, from every source but Raise.
+    if (!expFromRaise && botutils::IsBotEntity(PChar))
+    {
+        exp *= kBotExpMultiplier;
     }
 
     // World bots: tally hunt progress for their activity log's hunt summaries.

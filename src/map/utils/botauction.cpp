@@ -26,6 +26,7 @@
 #include "common/database.h"
 #include "common/earth_time.h"
 #include "common/logging.h"
+#include "common/settings.h"
 
 #include "entities/char_entity.h"
 #include "item_container.h"
@@ -484,7 +485,8 @@ auto ListBotAuctionItem(uint32 charId, uint8 location, uint8 slot, uint32 price,
     }
 
     const auto before = activeListingCount(charId);
-    if (before >= 7)
+    const auto limit  = settings::get<uint8>("map.WORLDBOTS_AH_LIST_LIMIT");
+    if (limit != 0 && before >= limit)
     {
         return false;
     }

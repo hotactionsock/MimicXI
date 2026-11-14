@@ -1,0 +1,164 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Spotlight - MimicXI</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:ital,wght@0,400;0,500;0,600;1,400&family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="styles.css">
+  <link rel="stylesheet" href="bots.css">
+  <script>window.MIMIC_API_BASE = "";</script>
+  <style>
+    .sp-bar { display: flex; flex-wrap: wrap; gap: 14px; align-items: center; border: 1px solid var(--crystal-amber-deep); border-radius: var(--radius-lg); background: var(--paper); padding: 12px 14px; }
+    .sp-av img, .sp-av .avatar-initial { width: 56px; height: 56px; border-radius: 8px; display: block; }
+    .sp-who { flex: 1 1 260px; min-width: 0; }
+    .sp-eyebrow { font-size: 0.7rem; letter-spacing: 0.14em; text-transform: uppercase; color: var(--crystal-amber); }
+    .sp-name { font-family: var(--serif); font-size: 1.6rem; line-height: 1.1; margin: 2px 0; }
+    .sp-name a { color: var(--ink); text-decoration: none; }
+    .sp-sub { color: var(--ink-faint); font-size: 0.8rem; font-family: var(--mono); }
+    .sp-why { color: var(--ink-soft); font-size: 0.92rem; margin-top: 4px; }
+    .sp-actions { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+    .sp-actions .btn, .sp-actions .filter-chip { min-height: 38px; display: inline-flex; align-items: center; }
+    .sp-actions .btn { margin: 0; padding: 7px 14px; font-size: 0.85rem; }
+    .sp-timer { height: 3px; background: var(--line); border-radius: 2px; overflow: hidden; margin: 10px 0 14px; }
+    .sp-timer i { display: block; height: 100%; width: 0; background: var(--crystal-amber); transition: width 1s linear; }
+    .sp-frame { width: 100%; height: 82vh; min-height: 520px; border: 1px solid var(--line); border-radius: var(--radius-lg); background: var(--bg-2); display: block; }
+    .sp-next h2 { margin-top: 22px; }
+    .sp-queue { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 8px; }
+    .sp-q { display: flex; gap: 10px; align-items: flex-start; text-align: left; border: 1px solid var(--line); border-radius: var(--radius-lg); background: var(--bg-2); color: var(--ink); padding: 9px 11px; font: inherit; cursor: pointer; }
+    .sp-q:hover { border-color: var(--ink-faint); }
+    .sp-q .follow-av img, .sp-q .follow-av .avatar-initial { width: 36px; height: 36px; }
+    .sp-q-name { font-weight: 600; font-size: 0.88rem; }
+    .sp-q-why { color: var(--ink-faint); font-size: 0.76rem; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+    @media (max-width: 700px) {
+      .sp-frame { height: 75vh; min-height: 420px; }
+      .sp-name { font-size: 1.3rem; }
+      .sp-actions { width: 100%; }
+    }
+  </style>
+</head>
+<body data-screen-label="Spotlight">
+
+  <section class="page-hero">
+    <div class="container">
+      <a class="back-link" href="chronicle.html">&larr; Chronicle</a>
+      <span class="eyebrow">The living world</span>
+      <h1>Spotlight</h1>
+      <p class="lede">Sit back and watch. The spotlight follows whoever has the most going on right now - a notorious monster fight, a gathering, a rivalry flaring up - and moves on every couple of minutes.</p>
+    </div>
+  </section>
+
+  <section class="bots-shell">
+    <div class="container">
+      <div id="sp-bar" class="sp-bar"><div class="bots-loading">Finding the action...</div></div>
+      <div class="sp-timer"><i id="sp-timer"></i></div>
+      <iframe id="sp-frame" class="sp-frame" title="Live view" hidden></iframe>
+      <div class="sp-next">
+        <h2 class="section-label">Up next</h2>
+        <div class="sp-queue" id="sp-queue"></div>
+      </div>
+    </div>
+  </section>
+
+  <script src="shell.js"></script>
+  <script src="tweaks.js"></script>
+  <script src="bots-common.js"></script>
+  <script>
+    (function () {
+      const B = window.MimicBots;
+      const SHOW_SEC = 120, RECENT_MAX = 6, REFRESH_SEC = 30;
+      const bar = document.getElementById("sp-bar"), frame = document.getElementById("sp-frame");
+      let list = [], current = null, shownAt = 0, paused = false;
+      const recent = [];
+
+      async function fetchList() {
+        try { list = (await B.getJson("/api/chronicle/spotlight")).bots || []; } catch (_) { list = []; }
+      }
+
+      function pickNext() {
+        return list.find(b => !recent.includes(b.charid) && (!current || b.charid !== current.charid))
+          || list.find(b => !current || b.charid !== current.charid) || list[0];
+      }
+
+      function show(bot) {
+        if (!bot) {
+          bar.innerHTML = `<div class="bots-loading">It's quiet out there right now. Checking again shortly...</div>`;
+          return;
+        }
+        current = bot; shownAt = Date.now();
+        recent.unshift(bot.charid); recent.length = Math.min(recent.length, RECENT_MAX);
+        frame.hidden = false;
+        if (!frame.src.includes(`id=${bot.charid}&`)) frame.src = `watch.html?id=${bot.charid}&embed=1`;
+        drawBar();
+        drawQueue();
+      }
+
+      function drawBar() {
+        const b = current;
+        bar.innerHTML = `
+          ${B.avatar(b, "sp-av")}
+          <div class="sp-who">
+            <div class="sp-eyebrow">${paused ? "Paused on" : "Now watching"}</div>
+            <div class="sp-name"><a href="bot.html?id=${b.charid}">${B.esc(b.name)}</a></div>
+            <div class="sp-sub">Lv ${b.level} ${B.esc(b.job)} · ${B.esc(b.zone)}</div>
+            <div class="sp-why">${B.esc(b.reason)} · <time data-ts="${b.ts}">${B.ago(b.ts)}</time></div>
+          </div>
+          <div class="sp-actions">
+            <button type="button" class="filter-chip" id="sp-pause">${paused ? "&#9654; Resume" : "&#10074;&#10074; Stay here"}</button>
+            <button type="button" class="filter-chip" id="sp-skip">Next &rarr;</button>
+            ${B.followButton(b.charid)}
+            <a class="btn btn-ghost" href="watch.html?id=${b.charid}">Full view</a>
+          </div>`;
+      }
+
+      function drawQueue() {
+        const next = list.filter(b => !current || b.charid !== current.charid).slice(0, 6);
+        document.getElementById("sp-queue").innerHTML = next.map(b => `
+          <button type="button" class="sp-q" data-show="${b.charid}">
+            ${B.avatar(b, "follow-av")}
+            <span><span class="sp-q-name">${B.esc(b.name)}</span> <span class="sp-sub">Lv ${b.level} ${B.esc(b.job)}</span>
+            <span class="sp-q-why">${B.esc(b.reason)}</span></span>
+          </button>`).join("") || `<p class="feed-empty">Nobody else is up to much.</p>`;
+      }
+
+      document.addEventListener("click", ev => {
+        if (ev.target.closest("#sp-pause")) { paused = !paused; if (!paused) shownAt = Date.now(); drawBar(); return; }
+        if (ev.target.closest("#sp-skip")) { show(pickNext()); return; }
+        const q = ev.target.closest("[data-show]");
+        if (q) {
+          const bot = list.find(b => b.charid === Number(q.dataset.show));
+          if (bot) { show(bot); window.scrollTo({ top: bar.offsetTop - 90, behavior: "smooth" }); }
+        }
+      });
+
+      // The clock: move on after SHOW_SEC (unless paused); refresh the list every REFRESH_SEC.
+      let lastFetch = 0;
+      async function tick() {
+        const nowMs = Date.now();
+        if (nowMs - lastFetch >= REFRESH_SEC * 1000) {
+          lastFetch = nowMs;
+          await fetchList();
+          if (current) {
+            const fresh = list.find(b => b.charid === current.charid);
+            if (fresh) { current = fresh; drawBar(); }
+          }
+          drawQueue();
+        }
+        if (!current) { show(pickNext()); }
+        else if (!paused && nowMs - shownAt >= SHOW_SEC * 1000) { show(pickNext()); }
+        const left = paused || !current ? 0 : Math.min(1, (nowMs - shownAt) / (SHOW_SEC * 1000));
+        document.getElementById("sp-timer").style.width = (paused ? 100 : left * 100) + "%";
+      }
+
+      const start = Number(new URLSearchParams(location.search).get("id"));
+      fetchList().then(() => {
+        lastFetch = Date.now();
+        show(list.find(b => b.charid === start) || pickNext());
+        setInterval(tick, 1000);
+      });
+    })();
+  </script>
+</body>
+</html>

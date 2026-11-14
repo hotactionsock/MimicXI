@@ -108,6 +108,22 @@ function session.logOff(bot, charId, where)
     LogOffBot(charId, offlineLength(now), where)
 end
 
+-- Its sponsor sent it to rest: leave any party and log off right where it is.
+function session.restNow(bot, charId)
+    local now = GetSystemTime()
+    if bot:getPartySize() > 1 then
+        local record = xi.worldbots.party.get(bot, charId, now)
+        if record and record.leaderId == charId then
+            xi.worldbots.party.disband(record, now)
+        else
+            LeaveBotParty(charId)
+        end
+    end
+
+    xi.worldbots.party.stopSeeking(charId)
+    session.logOff(bot, charId, 'in ' .. GetBotZoneName(bot:getZoneID()))
+end
+
 -- Is now a natural break to stop playing?
 local function canStop(bot, state)
     if
@@ -154,6 +170,10 @@ function session.tick(bot, charId, state, now, zoneId, hasMogHouse)
         local length = sessionLength()
         if now - loadedAt < STARTUP_SPREAD_SEC then
             length = math.random(FIRST_SESSION_MIN * 60, length)
+        elseif xi.worldbots.relations and xi.worldbots.relations.callFriends then
+            -- Logged on (not in the flood after a restart): maybe call some
+            -- friends online too (worldbots_relations.lua).
+            xi.worldbots.relations.callFriends(bot, charId, now)
         end
 
         state.sessionEndsAt = now + length
@@ -189,7 +209,20 @@ function session.tick(bot, charId, state, now, zoneId, hasMogHouse)
         return false
     end
 
+    -- Its sponsor wants it kept online (within the share of the population
+    -- that may be held - worldbots_campaign.lua).
+    if xi.worldbots.campaign and xi.worldbots.campaign.holdsOnline(bot, charId, now) then
+        state.sessionEndsAt = now + math.random(HOLD_MIN_MIN * 60, HOLD_MAX_MIN * 60)
+        return false
+    end
+
     if not canStop(bot, state) then
+        state.sessionEndsAt = now + RETRY_SEC
+        return false
+    end
+
+    -- In a party that's going well: stay for it (worldbots_party.lua).
+    if bot:getPartySize() > 1 and xi.worldbots.party.holdsTogether(bot, charId, now) then
         state.sessionEndsAt = now + RETRY_SEC
         return false
     end
@@ -208,8 +241,8 @@ function session.tick(bot, charId, state, now, zoneId, hasMogHouse)
     if hasMogHouse then
         target = zoneId
     elseif math.randomFloat(0, 1) < FIELD_GO_HOME then
-        local home = GetBotHomeZone(bot:getNation(), zoneId)
-        if home ~= 0 and GetBotRouteNextLine(zoneId, home) ~= nil then
+        local home = xi.worldbots.nearestTown and xi.worldbots.nearestTown(bot, charId, zoneId, 'mog') or GetBotHomeZone(bot:getNation(), zoneId)
+        if home ~= 0 and GetBotRouteNextLine(zoneId, home, charId) ~= nil then
             target = home
         end
     end

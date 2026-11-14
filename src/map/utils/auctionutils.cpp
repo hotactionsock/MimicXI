@@ -33,6 +33,7 @@
 #include "packets/s2c/0x04c_auc.h"
 
 #include "items/transactions/item_claim.h"
+#include "utils/botutils.h"
 #include "utils/charutils.h"
 #include "utils/itemutils.h"
 
@@ -192,7 +193,9 @@ void auctionutils::ProofOfPurchase(CCharEntity* PChar, GP_AUC_PARAM_LOT param)
             return 0;
         }();
 
-        const auto ahListLimit = settings::get<uint8>("map.AH_LIST_LIMIT");
+        // World bots are the market: they get their own limit (players keep theirs).
+        const auto ahListLimit = botutils::IsBotEntity(PChar) ? settings::get<uint8>("map.WORLDBOTS_AH_LIST_LIMIT")
+                                                               : settings::get<uint8>("map.AH_LIST_LIMIT");
         if (ahListLimit && ahListings >= ahListLimit)
         {
             DebugAuctionsFmt("AH: Player {} has reached the AH listing limit of {}", PChar->getName(), ahListLimit);

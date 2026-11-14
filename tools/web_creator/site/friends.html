@@ -1,0 +1,367 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Friendships - MimicXI</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:ital,wght@0,400;0,500;0,600;1,400&family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="styles.css">
+  <link rel="stylesheet" href="bots.css">
+  <script>window.MIMIC_API_BASE = "";</script>
+  <style>
+    .fr-bar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 14px; }
+    .fr-bar input, .fr-bar select { background: var(--bg-2); border: 1px solid var(--line); color: var(--ink); border-radius: var(--radius); padding: 8px 10px; font: inherit; font-size: 0.9rem; min-height: 40px; }
+    .fr-bar input { flex: 1 1 200px; min-width: 0; }
+    .fr-bar select { flex: 0 1 200px; min-width: 0; }
+    .fr-views { display: flex; gap: 4px; }
+    .fr-views .filter-chip, .fr-bar > .filter-chip { min-height: 40px; }
+    .fr-count { color: var(--ink-faint); font-size: 0.8rem; margin: -4px 0 14px; }
+
+    .fr-card { border: 1px solid var(--crystal-amber-deep); border-radius: var(--radius-lg); background: var(--paper); padding: 14px; margin-bottom: 16px; scroll-margin-top: calc(var(--header-h) + 12px); }
+    .fr-card-head { display: flex; gap: 12px; align-items: center; }
+    .fr-card-head .fr-av img, .fr-card-head .fr-av .avatar-initial { width: 52px; height: 52px; border-radius: 8px; display: block; }
+    .fr-card-head .fr-who { flex: 1; min-width: 0; }
+    .fr-card-head h2 { font-family: var(--serif); font-size: 1.5rem; margin: 0; line-height: 1.1; }
+    .fr-card-head .fr-sub { color: var(--ink-soft); font-size: 0.82rem; margin-top: 2px; }
+    .fr-card-actions { display: flex; gap: 6px; flex-shrink: 0; }
+    .fr-card-actions a, .fr-card-actions button { min-height: 36px; display: inline-flex; align-items: center; }
+    .fr-cols { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; margin-top: 12px; }
+    .fr-cols h3 { font-size: 0.72rem; letter-spacing: 0.12em; text-transform: uppercase; color: var(--ink-faint); margin: 0 0 6px; font-weight: 600; }
+    .fr-empty { color: var(--ink-faint); font-size: 0.85rem; }
+
+    .fr-person { display: flex; align-items: center; gap: 8px; width: 100%; background: none; border: 0; border-top: 1px solid var(--line-soft); padding: 7px 2px; color: var(--ink); font: inherit; font-size: 0.88rem; text-align: left; cursor: pointer; }
+    .fr-person:hover { background: rgba(255,255,255,0.03); }
+    .fr-person .dot, .fr-chip .dot { width: 9px; height: 9px; border-radius: 50%; flex-shrink: 0; }
+    .fr-person .nm { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .fr-person .lv { color: var(--ink-faint); font-size: 0.75rem; font-family: var(--mono); }
+    .fr-bond { width: 46px; height: 5px; border-radius: 3px; background: var(--line); overflow: hidden; flex-shrink: 0; }
+    .fr-bond i { display: block; height: 100%; }
+    .fr-on { width: 6px; height: 6px; border-radius: 50%; background: #6fcf8a; flex-shrink: 0; }
+
+    .fr-circles { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 12px; }
+    .fr-circle { border: 1px solid var(--line); border-radius: var(--radius-lg); background: var(--bg-2); padding: 12px 14px; }
+    .fr-circle h3 { font-family: var(--serif); font-size: 1.15rem; margin: 0; }
+    .fr-circle .fr-sub { color: var(--ink-faint); font-size: 0.76rem; margin: 2px 0 8px; }
+    .fr-chips { display: flex; flex-wrap: wrap; gap: 5px; }
+    .fr-chip { display: inline-flex; align-items: center; gap: 6px; border: 1px solid var(--line); border-radius: 999px; background: none; color: var(--ink-soft); padding: 5px 10px; font: inherit; font-size: 0.8rem; cursor: pointer; min-height: 32px; }
+    .fr-chip:hover, .fr-chip.is-sel { border-color: var(--crystal-amber-deep); color: var(--ink); }
+    .fr-chip.is-hub { color: var(--ink); font-weight: 600; }
+    .fr-more { margin-top: 14px; text-align: center; }
+
+    .fr-wrap { position: relative; border: 1px solid var(--line); border-radius: var(--radius); background: var(--bg-2); height: 70vh; min-height: 420px; overflow: hidden; }
+    .fr-wrap svg { width: 100%; height: 100%; display: block; touch-action: none; cursor: grab; }
+    .fr-zoom { position: absolute; right: 8px; top: 8px; display: flex; flex-direction: column; gap: 4px; }
+    .fr-zoom button { width: 38px; height: 38px; border-radius: var(--radius); border: 1px solid var(--line); background: var(--paper); color: var(--ink); font-size: 1.1rem; cursor: pointer; }
+    .fr-hint { position: absolute; left: 10px; bottom: 8px; color: var(--ink-faint); font-size: 0.74rem; pointer-events: none; }
+    .fr-label { font-family: var(--mono); font-size: 9px; fill: var(--ink-soft); pointer-events: none; paint-order: stroke; stroke: var(--bg-2); stroke-width: 3px; }
+
+    @media (max-width: 700px) {
+      .page-hero .lede { font-size: 1rem; }
+      .fr-cols { grid-template-columns: 1fr; }
+      .fr-card-head h2 { font-size: 1.25rem; }
+      .fr-wrap { height: 62vh; min-height: 360px; }
+      .fr-circles { grid-template-columns: 1fr; }
+    }
+  </style>
+</head>
+<body data-screen-label="Friendships">
+
+  <section class="page-hero">
+    <div class="container">
+      <a class="back-link" href="chronicle.html">&larr; Chronicle</a>
+      <span class="eyebrow">The living world</span>
+      <h1>Friendships</h1>
+      <p class="lede">Who gets on with whom. Find an adventurer to see their friends and rivals, browse the circles that run together, or explore the whole web on the map.</p>
+    </div>
+  </section>
+
+  <section class="bots-shell">
+    <div class="container">
+      <div class="fr-bar">
+        <input type="search" id="fr-search" list="fr-names" placeholder="Find an adventurer..." autocomplete="off">
+        <datalist id="fr-names"></datalist>
+        <div class="fr-views">
+          <button type="button" class="filter-chip" data-view="circles">Circles</button>
+          <button type="button" class="filter-chip" data-view="map">Map</button>
+        </div>
+        <select id="fr-ls" aria-label="Linkshell"><option value="">All linkshells</option></select>
+        <button type="button" class="filter-chip" id="fr-rivals">Rivalries</button>
+      </div>
+      <div class="fr-count" id="fr-count"></div>
+      <div id="fr-card"></div>
+      <div id="fr-view"><div class="bots-loading">Mapping friendships...</div></div>
+    </div>
+  </section>
+
+  <script src="shell.js"></script>
+  <script src="tweaks.js"></script>
+  <script src="bots-common.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/d3/7.8.5/d3.min.js"></script>
+  <script>
+    (function () {
+      const B = window.MimicBots;
+      const JOB = ["", "WAR", "MNK", "WHM", "BLM", "RDM", "THF", "PLD", "DRK", "BST", "BRD", "RNG", "SAM", "NIN", "DRG", "SMN", "BLU", "COR", "PUP", "DNC", "SCH", "GEO", "RUN"];
+      const GREY = "#8b93a6", FRIEND = "#6fcf8a", RIVAL = "#e07a7a";
+      const CIRCLES_SHOWN = 24, CHIPS_SHOWN = 14;
+      const view = document.getElementById("fr-view");
+      const card = document.getElementById("fr-card");
+
+      const state = {
+        view: window.innerWidth < 700 ? "circles" : "map",
+        rivals: false, ls: null, sel: null, circlesAll: false,
+      };
+      let data, byId, adj, circles, map = null;
+
+      const color = n => n.color || GREY;
+      const strength = v => Math.min(1, Math.abs(v) / 80);
+      const sub = n => [`Lv ${n.level}`, JOB[n.job] || "", n.ls_name || "No linkshell"].filter(Boolean).join(" · ");
+      const inLs = n => !state.ls || n.ls === state.ls;
+
+      // --- data -----------------------------------------------------------
+      function prepare(d) {
+        data = d;
+        byId = new Map(d.nodes.map(n => [n.id, n]));
+        adj = new Map(d.nodes.map(n => [n.id, []]));
+        for (const e of d.edges) {
+          adj.get(e.a).push({ id: e.b, kind: e.kind, mutual: e.mutual });
+          adj.get(e.b).push({ id: e.a, kind: e.kind, mutual: e.mutual });
+        }
+        // Circles: tight-knit groups, not everyone joined by some chain of friends (that is
+        // one blob of a hundred). Weighted label propagation: each adventurer repeatedly
+        // takes the group their strongest friendships belong to, until it settles.
+        const label = new Map(d.nodes.map(n => [n.id, n.id]));
+        const order = d.nodes.map(n => n.id).sort((a, b) => ((a * 2654435761) % 997) - ((b * 2654435761) % 997));
+        for (let pass = 0; pass < 25; pass++) {
+          let moved = 0;
+          for (const id of order) {
+            const pull = new Map();
+            for (const x of adj.get(id)) if (x.kind === "friend") pull.set(label.get(x.id), (pull.get(label.get(x.id)) || 0) + x.mutual);
+            if (!pull.size) continue;
+            let best = label.get(id), bestW = pull.get(best) || 0;
+            for (const [l, w] of pull) if (w > bestW || (w === bestW && l < best)) { best = l; bestW = w; }
+            if (best !== label.get(id)) { label.set(id, best); moved++; }
+          }
+          if (!moved) break;
+        }
+        const groups = new Map();
+        for (const n of d.nodes) {
+          const r = label.get(n.id);
+          if (!groups.has(r)) groups.set(r, []);
+          groups.get(r).push(n);
+        }
+        circles = [...groups.values()].filter(g => g.length >= 2).map(members => {
+          const ids = new Set(members.map(m => m.id));
+          const inner = m => adj.get(m.id).filter(x => x.kind === "friend" && ids.has(x.id)).reduce((s, x) => s + x.mutual, 0);
+          members.sort((a, b) => inner(b) - inner(a) || b.level - a.level);
+          const shells = new Map();
+          for (const m of members) if (m.ls) shells.set(m.ls_name, (shells.get(m.ls_name) || 0) + 1);
+          return { hub: members[0], members, shells: [...shells.entries()].sort((a, b) => b[1] - a[1]),
+                   online: members.filter(m => m.online).length };
+        }).sort((a, b) => b.members.length - a.members.length);
+
+        document.getElementById("fr-names").innerHTML =
+          d.nodes.slice().sort((a, b) => a.name.localeCompare(b.name)).map(n => `<option value="${B.esc(n.name)}">`).join("");
+        document.getElementById("fr-ls").insertAdjacentHTML("beforeend",
+          (d.linkshells || []).map(l => `<option value="${l.id}">${B.esc(l.name)} (${l.members})</option>`).join(""));
+        const friends = d.edges.filter(e => e.kind === "friend").length;
+        document.getElementById("fr-count").textContent =
+          `${d.nodes.length} adventurers · ${friends} friendships · ${d.edges.length - friends} rivalries · ${circles.length} circles`;
+      }
+
+      // --- selected adventurer card -----------------------------------------
+      function personRow(x) {
+        const n = byId.get(x.id);
+        return `<button type="button" class="fr-person" data-pick="${n.id}">
+          <span class="dot" style="background:${B.esc(color(n))}"></span>
+          <span class="nm">${B.esc(n.name)}</span>${n.online ? '<span class="fr-on" title="Online"></span>' : ""}
+          <span class="lv">Lv ${n.level}</span>
+          <span class="fr-bond" title="${x.kind === "friend" ? "Friendship" : "Rivalry"} ${Math.abs(x.mutual)}"><i style="width:${Math.round(strength(x.mutual) * 100)}%;background:${x.kind === "friend" ? FRIEND : RIVAL}"></i></span>
+        </button>`;
+      }
+
+      function renderCard() {
+        const n = state.sel && byId.get(state.sel);
+        if (!n) { card.innerHTML = ""; return; }
+        const links = adj.get(n.id).slice().sort((a, b) => Math.abs(b.mutual) - Math.abs(a.mutual));
+        const friends = links.filter(x => x.kind === "friend"), rivals = links.filter(x => x.kind === "rival");
+        card.innerHTML = `<div class="fr-card">
+          <div class="fr-card-head">
+            ${B.avatar(n, "fr-av")}
+            <div class="fr-who"><h2>${B.esc(n.name)}</h2><div class="fr-sub">${B.esc(sub(n))}${n.online ? " · online" : ""}</div></div>
+            <div class="fr-card-actions">
+              <a class="filter-chip" href="bot.html?id=${n.id}">Profile</a>
+              <button type="button" class="filter-chip" data-clear aria-label="Close">&times;</button>
+            </div>
+          </div>
+          <div class="fr-cols">
+            <div><h3>Friends (${friends.length})</h3>${friends.map(personRow).join("") || '<div class="fr-empty">No close friends yet.</div>'}</div>
+            <div><h3>Rivals (${rivals.length})</h3>${rivals.map(personRow).join("") || '<div class="fr-empty">No rivals. Lucky them.</div>'}</div>
+          </div>
+        </div>`;
+      }
+
+      function select(id, scroll) {
+        state.sel = id;
+        renderCard();
+        if (state.view === "circles") renderCircles();
+        else if (map) map.focus(id);
+        if (id && scroll) card.scrollIntoView({ behavior: "smooth", block: "start" });
+      }
+
+      // --- circles view ----------------------------------------------------
+      function renderCircles() {
+        const list = circles.filter(c => !state.ls || c.members.some(inLs));
+        const shown = state.circlesAll ? list : list.slice(0, CIRCLES_SHOWN);
+        const chip = (m, hub) => `<button type="button" class="fr-chip${hub ? " is-hub" : ""}${m.id === state.sel ? " is-sel" : ""}" data-pick="${m.id}"
+            style="${inLs(m) ? "" : "opacity:.45"}"><span class="dot" style="background:${B.esc(color(m))}"></span>${B.esc(m.name)}${m.online ? ' <span class="fr-on"></span>' : ""}</button>`;
+        view.innerHTML = list.length ? `<div class="fr-circles">${shown.map(c => `<div class="fr-circle">
+            <h3>${B.esc(c.hub.name)}'s circle</h3>
+            <div class="fr-sub">${c.members.length} friends${c.online ? ` · ${c.online} online` : ""}${c.shells.length ? " · mostly " + B.esc(c.shells[0][0]) : ""}</div>
+            <div class="fr-chips">${c.members.slice(0, CHIPS_SHOWN).map((m, i) => chip(m, i === 0)).join("")}${c.members.length > CHIPS_SHOWN ? `<span class="fr-sub" style="align-self:center">+${c.members.length - CHIPS_SHOWN} more</span>` : ""}</div>
+          </div>`).join("")}</div>` +
+          (list.length > shown.length ? `<div class="fr-more"><button type="button" class="filter-chip" data-more>Show all ${list.length} circles</button></div>` : "")
+          : `<div class="bots-loading">No circles in this linkshell yet.</div>`;
+      }
+
+      // --- map view --------------------------------------------------------
+      function renderMap() {
+        view.innerHTML = `<div class="fr-wrap" id="fr-wrap"><div class="fr-zoom">
+            <button type="button" data-z="in" aria-label="Zoom in">+</button>
+            <button type="button" data-z="out" aria-label="Zoom out">&minus;</button>
+            <button type="button" data-z="fit" aria-label="Fit everyone">&#9634;</button></div>
+          <div class="fr-hint">Tap someone to see their circle · pinch or scroll to zoom</div></div>`;
+        const wrap = document.getElementById("fr-wrap");
+        const w = wrap.clientWidth, h = wrap.clientHeight;
+        const edges = data.edges.filter(e => state.rivals || e.kind === "friend");
+        const linked = new Set(edges.flatMap(e => [e.a, e.b]));
+        const nodes = data.nodes.filter(n => linked.has(n.id)).map(n => ({ ...n }));
+        const links = edges.map(e => ({ ...e, source: e.a, target: e.b }));
+        const near = new Map(nodes.map(n => [n.id, new Set([n.id])]));
+        for (const l of links) { near.get(l.a).add(l.b); near.get(l.b).add(l.a); }
+
+        const svg = d3.select(wrap).insert("svg", ":first-child").attr("viewBox", [0, 0, w, h]);
+        const g = svg.append("g");
+        let k = 1;
+        const zoom = d3.zoom().scaleExtent([0.2, 6]).on("zoom", ev => { g.attr("transform", ev.transform); k = ev.transform.k; paint(); });
+        svg.call(zoom).on("dblclick.zoom", null);
+        svg.on("click", ev => { if (ev.target === svg.node()) select(null); });
+
+        const link = g.append("g").selectAll("line").data(links).join("line")
+          .attr("stroke", l => l.kind === "friend" ? FRIEND : RIVAL)
+          .attr("stroke-width", l => 1 + 2.5 * strength(l.mutual))
+          .attr("stroke-dasharray", l => l.kind === "rival" ? "4 3" : null);
+        const node = g.append("g").selectAll("g").data(nodes).join("g").style("cursor", "pointer");
+        node.append("circle").attr("r", 14).attr("fill", "transparent");  // a finger-sized target
+        node.append("circle").attr("class", "dot")
+          .attr("r", n => 4 + Math.min(6, n.level / 12)).attr("fill", color)
+          .attr("stroke", n => n.online ? "#fff" : "#1a2236").attr("stroke-width", n => n.online ? 1.5 : 1);
+        const label = g.append("g").selectAll("text").data(nodes).join("text")
+          .attr("class", "fr-label").attr("dx", 11).attr("dy", 3).text(n => n.name);
+
+        node.on("click", (ev, n) => { ev.stopPropagation(); select(state.sel === n.id ? null : n.id); })
+          .on("dblclick", (_, n) => { location.href = `bot.html?id=${n.id}`; })
+          .call(d3.drag()
+            .on("start", (ev, n) => { if (!ev.active) sim.alphaTarget(0.3).restart(); n.fx = n.x; n.fy = n.y; })
+            .on("drag", (ev, n) => { n.fx = ev.x; n.fy = ev.y; })
+            .on("end", (ev, n) => { if (!ev.active) sim.alphaTarget(0); n.fx = null; n.fy = null; }));
+
+        // Highlight: the selection's circle, or the linkshell filter. Names show for the
+        // highlighted few, or for everyone once zoomed in far enough to read them.
+        function paint() {
+          const focus = state.sel && near.get(state.sel);
+          const lit = n => focus ? focus.has(n.id) : inLs(n);
+          node.attr("opacity", n => lit(n) ? 1 : 0.12);
+          link.attr("stroke-opacity", l => {
+            if (focus) return (l.a === state.sel || l.b === state.sel) ? 0.95 : 0.04;
+            return (inLs(byId.get(l.a)) || inLs(byId.get(l.b))) ? 0.25 + 0.6 * strength(l.mutual) : 0.04;
+          });
+          label.style("display", n => (focus ? focus.has(n.id) : (k >= 1.8 && lit(n))) ? null : "none")
+            .attr("font-weight", n => n.id === state.sel ? 700 : null);
+        }
+
+        function fitTo(list, pad) {
+          if (!list.length) return;
+          const xs = list.map(n => n.x), ys = list.map(n => n.y);
+          const x0 = Math.min(...xs), x1 = Math.max(...xs), y0 = Math.min(...ys), y1 = Math.max(...ys);
+          const s = Math.max(0.2, Math.min(2, 0.85 / Math.max((x1 - x0 + pad) / w, (y1 - y0 + pad) / h)));
+          svg.transition().duration(500).call(zoom.transform,
+            d3.zoomIdentity.translate(w / 2, h / 2).scale(s).translate(-(x0 + x1) / 2, -(y0 + y1) / 2));
+        }
+
+        wrap.querySelector(".fr-zoom").addEventListener("click", ev => {
+          const z = ev.target.closest("[data-z]")?.dataset.z;
+          if (z === "in") svg.transition().duration(250).call(zoom.scaleBy, 1.5);
+          if (z === "out") svg.transition().duration(250).call(zoom.scaleBy, 1 / 1.5);
+          if (z === "fit") fitTo(nodes, 40);
+        });
+
+        const sim = d3.forceSimulation(nodes)
+          .force("link", d3.forceLink(links).id(n => n.id).distance(l => l.kind === "friend" ? 40 : 110).strength(l => l.kind === "friend" ? 0.5 : 0.08))
+          .force("charge", d3.forceManyBody().strength(-60))
+          .force("x", d3.forceX(w / 2).strength(0.05))
+          .force("y", d3.forceY(h / 2).strength(0.05))
+          .force("collide", d3.forceCollide(9))
+          .on("tick", () => {
+            link.attr("x1", l => l.source.x).attr("y1", l => l.source.y).attr("x2", l => l.target.x).attr("y2", l => l.target.y);
+            node.attr("transform", n => `translate(${n.x},${n.y})`);
+            label.attr("x", n => n.x).attr("y", n => n.y);
+          });
+        sim.tick(200);  // settle before the first frame, so it opens fitted rather than exploding
+
+        const byNode = new Map(nodes.map(n => [n.id, n]));
+        map = {
+          focus(id) {
+            paint();
+            if (id && byNode.has(id)) fitTo([...near.get(id)].map(x => byNode.get(x)), 80);
+          },
+        };
+        paint();
+        if (state.sel && byNode.has(state.sel)) map.focus(state.sel); else fitTo(nodes, 40);
+      }
+
+      // --- wiring ----------------------------------------------------------
+      function render() {
+        document.querySelectorAll("[data-view]").forEach(b => b.classList.toggle("is-active", b.dataset.view === state.view));
+        document.getElementById("fr-rivals").style.display = state.view === "map" ? "" : "none";
+        map = null;
+        if (state.view === "circles") renderCircles(); else renderMap();
+      }
+
+      document.addEventListener("click", ev => {
+        const pick = ev.target.closest("[data-pick]");
+        if (pick) { select(Number(pick.dataset.pick), true); return; }
+        if (ev.target.closest("[data-clear]")) { select(null); return; }
+        if (ev.target.closest("[data-more]")) { state.circlesAll = true; renderCircles(); return; }
+        const v = ev.target.closest("[data-view]");
+        if (v && v.dataset.view !== state.view) { state.view = v.dataset.view; render(); }
+      });
+      document.getElementById("fr-rivals").addEventListener("click", ev => {
+        state.rivals = !state.rivals; ev.currentTarget.classList.toggle("is-active", state.rivals); render();
+      });
+      document.getElementById("fr-ls").addEventListener("change", ev => {
+        state.ls = ev.target.value ? Number(ev.target.value) : null;
+        if (state.view === "circles") renderCircles(); else render();
+      });
+      const search = document.getElementById("fr-search");
+      function trySearch() {
+        const q = search.value.trim().toLowerCase();
+        if (!q) return;
+        const hit = data.nodes.find(n => n.name.toLowerCase() === q) || data.nodes.find(n => n.name.toLowerCase().startsWith(q));
+        if (hit) { select(hit.id, true); search.blur(); }
+      }
+      search.addEventListener("change", trySearch);
+      search.addEventListener("keydown", ev => { if (ev.key === "Enter") trySearch(); });
+
+      B.getJson("/api/chronicle/friendships").then(d => {
+        prepare(d);
+        const want = Number(new URLSearchParams(location.search).get("id"));
+        if (want && byId.has(want)) state.sel = want;
+        render();
+        renderCard();
+      }).catch(() => { view.innerHTML = `<div class="bots-loading">The friendship map is unavailable right now.</div>`; });
+    })();
+  </script>
+</body>
+</html>

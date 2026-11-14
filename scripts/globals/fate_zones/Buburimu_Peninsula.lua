@@ -13,7 +13,7 @@ xi.fate.zones = xi.fate.zones or {}
 xi.fate.zones[xi.zone.BUBURIMU_PENINSULA] =
 {
     zoneName    = "Buburimu_Peninsula",
-    spawnChance = 0.35,
+    spawnChance = 0.15,
     minCooldown = 600,
     region      = "DERFLAND_ARAGONEU",
 
@@ -567,6 +567,7 @@ xi.fate.zones[xi.zone.BUBURIMU_PENINSULA] =
             duration    = 900,
             chainOnly   = false,
             isBoss      = true,
+            bossStars   = 2,
             minCooldown = 5400,
             progressVal = 2,
 
@@ -686,6 +687,7 @@ xi.fate.zones[xi.zone.BUBURIMU_PENINSULA] =
             duration    = 1200,
             chainOnly   = false,
             isBoss      = true,
+            bossStars   = 3,
             minCooldown = 14400,
             progressVal = 3,
 

@@ -1,0 +1,432 @@
+"""Bot linkshells - the social circles bots form with their friends
+(scripts/globals/worldbots_linkshell.lua).
+
+The game keeps them as server variables:
+    WB_LS_NEXT         the next linkshell number
+    WB_LS_<id>_LEAD    its leader's charid (0 = broken up)
+    WB_LS_<id>_AT      when it was founded
+    WB_LSM_<charid>    the linkshell a bot belongs to (0 = none)
+    WB_LSJ_<charid>    when it joined
+    WB_LSO_<charid>    the linkshell it's an officer of (0 = none)
+and names each one from its number - the word lists below must match the Lua.
+
+    /linkshells.html, /linkshell.html?id=N    the pages (site/)
+    GET /api/linkshells                       every linkshell, biggest first
+    GET /api/linkshells/<id>                  members, leader, potential members and recent goings-on
+"""
+from flask import Blueprint, jsonify
+
+import bots as bots_module
+from db import get_connection
+
+linkshells = Blueprint('linkshells', __name__)
+
+# Must match worldbots_linkshell.lua.
+ADJECTIVES = [
+    'Silver', 'Crimson', 'Azure', 'Golden', 'Hidden', 'Wandering', 'Lucky', 'Quiet',
+    'Starlit', 'Iron', 'Amber', 'Velvet', 'Frost', 'Ember', 'Twilight', 'Merry',
+    'Brave', 'Gentle', 'Wild', 'Misty', 'Copper', 'Jade', 'Hollow', 'Swift',
+    'Ivory', 'Rusty', 'Moonlit', 'Lost', 'Sunny', 'Stormy', 'Tiny', 'Grand',
+    'Noble', 'Sleepy', 'Thorny', 'Cobalt', 'Scarlet', 'Mossy', 'Distant', 'Humble',
+]
+NOUNS = [
+    'Lantern', 'Chocobo', 'Crystal', 'Compass', 'Tarutaru', 'Moogle', 'Galka', 'Hearth',
+    'Banner', 'Tonberry', 'Voyage', 'Kettle', 'Harbor', 'Feather', 'Anvil', 'Meadow',
+    'Wanderers', 'Company', 'Circle', 'Guild', 'Lodge', 'Order', 'Fellows', 'Rangers',
+    'Pilgrims', 'Raptors', 'Goblins', 'Cactuar', 'Sprites', 'Wyverns', 'Tavern', 'Caravan',
+    'Beacon', 'Garden', 'Pathway', 'Rapids', 'Summit', 'Tidings', 'Embers', 'Crest',
+]
+
+ACTIVITY_SHOWN = 40
+# What a linkshell's page shows from its members' stories: their linkshell
+# and friendship news, and the big moments (levels, campaigns, NM kills).
+ACTIVITY_CATEGORIES = ('linkshell', 'social', 'level', 'campaign')
+ACTIVITY_EVENTS = ('nm_defeated',)  # from other categories
+
+
+# Its colour in game: the real linkshell's (the linkshells table, via
+# WB_LS_<id>_ENG), else the one it will get - the same palette as
+# worldbots_linkshell.lua colorOf (bright 4-bit RGB, by its number).
+PALETTE = [
+    (15, 6, 6), (6, 12, 15), (6, 15, 8), (15, 12, 4), (12, 7, 15), (4, 15, 14),
+    (15, 8, 12), (10, 15, 4), (15, 10, 6), (8, 9, 15), (15, 15, 8), (14, 6, 15),
+]
+
+
+def _css(r, g, b):
+    return '#%02x%02x%02x' % (r * 17, g * 17, b * 17)
+
+
+def linkshell_color(cur, ls_id):
+    """The linkshell's colour as CSS (#rrggbb), as it shows in game."""
+    cur.execute('SELECT value FROM server_variables WHERE name = ?', ('WB_LS_%d_ENG' % ls_id,))
+    row = cur.fetchone()
+    if row and row[0]:
+        cur.execute('SELECT color FROM linkshells WHERE linkshellid = ?', (row[0],))
+        c = cur.fetchone()
+        if c and c[0] is not None:
+            v = int(c[0])
+            return _css(v & 0xF, (v >> 4) & 0xF, (v >> 8) & 0xF)  # a<<12 | b<<8 | g<<4 | r
+    r, g, b = PALETTE[(max(1, ls_id) - 1) % len(PALETTE)]
+    return _css(r, g, b)
+
+
+def linkshell_name(ls_id):
+    k = max(0, (ls_id or 1) - 1)
+    n = len(ADJECTIVES)
+    adj = k % n
+    noun = (k // n + 13 * adj) % len(NOUNS)
+    return ADJECTIVES[adj] + NOUNS[noun]
+
+
+def _registry(cur):
+    """{id: {'id', 'name', 'leader', 'founded', 'members': {charid: joined}}} for linkshells still going."""
+    cur.execute("SELECT name, value FROM server_variables WHERE name LIKE 'WB_LS%'")
+    shells, member_of, joined, officer_of = {}, {}, {}, {}
+    for name, value in cur.fetchall():
+        parts = name.split('_')
+        # WB_LS_<id>_LEAD / WB_LS_<id>_AT
+        if len(parts) == 4 and parts[1] == 'LS' and parts[2].isdigit():
+            shell = shells.setdefault(int(parts[2]), {'leader': 0, 'founded': 0})
+            if parts[3] == 'LEAD':
+                shell['leader'] = value
+            elif parts[3] == 'AT':
+                shell['founded'] = value
+        # WB_LSM_<charid> / WB_LSJ_<charid>
+        elif len(parts) == 3 and parts[2].isdigit() and parts[1] in ('LSM', 'LSJ', 'LSO'):
+            {'LSM': member_of, 'LSJ': joined, 'LSO': officer_of}[parts[1]][int(parts[2])] = value
+
+    out = {}
+    for ls_id, shell in shells.items():
+        if shell['leader'] > 0:
+            out[ls_id] = {'id': ls_id, 'name': linkshell_name(ls_id), 'leader': shell['leader'],
+                          'founded': shell['founded'], 'members': {}, 'officers': set()}
+    for charid, ls_id in member_of.items():
+        if ls_id in out:
+            out[ls_id]['members'][charid] = joined.get(charid, 0)
+            if officer_of.get(charid) == ls_id:
+                out[ls_id]['officers'].add(charid)
+    return out
+
+
+def linkshell_of(cur, charid):
+    """The bot's linkshell as {'id', 'name', 'leader', 'rank' (Leader / Officer / Member), 'color'} (or None) - for its page."""
+    cur.execute('SELECT value FROM server_variables WHERE name = ?', ('WB_LSM_%d' % charid,))
+    row = cur.fetchone()
+    if not row or not row[0]:
+        return None
+    ls_id = row[0]
+    cur.execute('SELECT value FROM server_variables WHERE name = ?', ('WB_LS_%d_LEAD' % ls_id,))
+    lead = cur.fetchone()
+    if not lead or not lead[0]:
+        return None
+    cur.execute('SELECT value FROM server_variables WHERE name = ?', ('WB_LSO_%d' % charid,))
+    officer = cur.fetchone()
+    leader  = lead[0] == charid
+    rank    = 'Leader' if leader else 'Officer' if officer and officer[0] == ls_id else 'Member'
+    return {'id': ls_id, 'name': linkshell_name(ls_id), 'leader': leader, 'rank': rank, 'color': linkshell_color(cur, ls_id)}
+
+
+# ── Potential members ──
+# The same rules worldbots_linkshell.lua uses (keep them in step), read from the
+# stored feelings (char vars WB_R_<other>, x10) rather than only online bots'.
+JOIN_FRIEND     = 35   # joining by itself: a good friend inside...
+JOIN_LIKED      = 10   # ...and on good terms with enough members...
+JOIN_LIKED_BY   = 5
+JOIN_LEADER     = 20   # ...or with the leader
+JOIN_SOCIABLE   = 20   # loners don't go looking
+INVITE_LIKE     = 20   # invited: the leader or an officer likes them this much...
+INVITE_LIKE_EG  = 8    # ...or this much, an endgame linkshell recruiting a 50+
+INVITE_RIVAL    = -30  # never someone a member feels this badly about
+INVITE_SOCIABLE = 10   # loners mostly turn invitations down
+ENDGAME_LEVEL   = 50
+SIZE_CAPS       = ((30, 8), (50, 12), (70, 18), (999, 30))
+CLOSE_AT        = 0.6  # "close": this far towards the nearest way in
+CLOSE_SHOWN     = 12
+
+
+def _size_cap(avg_level):
+    for below, cap in SIZE_CAPS:
+        if avg_level < below:
+            return cap
+    return SIZE_CAPS[-1][1]
+
+
+def _feelings(cur):
+    """({(a, b): how a feels about b}, {charid: sociable 0..100})."""
+    cur.execute(r"SELECT charid, varname, value FROM char_vars WHERE varname LIKE 'WB\_R\_%' OR varname = 'WB_P_SOC'")
+    aff, soc = {}, {}
+    for charid, var, value in cur.fetchall():
+        if var == 'WB_P_SOC':
+            soc[charid] = value
+        elif not var.startswith('WB_RN_'):
+            try:
+                aff[(charid, int(var[5:]))] = value / 10
+            except ValueError:
+                pass
+    return aff, soc
+
+
+def _prospects(cur, shell, shells, profiles):
+    """Bots not in a linkshell who meet this one's criteria, or are getting close."""
+    aff, soc = _feelings(cur)
+
+    def mutual(a, b):
+        return (aff.get((a, b), 0) + aff.get((b, a), 0)) / 2
+
+    def name(c):
+        return profiles[c]['name'] if c in profiles else 'someone'
+
+    members = [m for m in shell['members'] if m in profiles]
+    if not members:
+        return {'list': [], 'full': False, 'cap': 0}
+    leader  = shell['leader']
+    staff   = [m for m in members if m == leader or m in shell['officers']]
+    avg     = sum(profiles[m]['main_level'] for m in members) / len(members)
+    endgame = avg >= ENDGAME_LEVEL
+    cap     = _size_cap(avg)
+    taken   = {c for s in shells.values() for c in s['members']}
+    liked_by = min(JOIN_LIKED_BY, max(1, -(-len(members) // 2)))
+
+    out = []
+    for c, p in profiles.items():
+        if c in taken:
+            continue
+        feel = sorted(((mutual(c, m), m) for m in members), reverse=True)
+        worst = feel[-1]
+        if worst[0] <= INVITE_RIVAL:
+            continue  # someone inside can't stand them
+        best_friend = feel[0]
+        liked   = sum(1 for f, _ in feel if f >= JOIN_LIKED)
+        lead    = mutual(c, leader)
+        sociable = soc.get(c, 50)
+        by_staff = max(((mutual(c, m), m) for m in staff), default=(0, 0))
+        high    = p['main_level'] >= ENDGAME_LEVEL
+        invite_need = INVITE_LIKE_EG if (endgame and high) else INVITE_LIKE
+
+        can_join   = best_friend[0] >= JOIN_FRIEND and (liked >= liked_by or lead >= JOIN_LEADER) and sociable >= JOIN_SOCIABLE
+        can_invite = by_staff[0] >= invite_need
+        # How far along the nearest way in is (1 = there).
+        join_prog = min(best_friend[0] / JOIN_FRIEND, max(liked / liked_by, lead / JOIN_LEADER)) if sociable >= JOIN_SOCIABLE else 0
+        progress  = max(0.0, min(1.0, max(join_prog, by_staff[0] / invite_need)))
+        ready = can_join or can_invite
+        if not ready and progress < CLOSE_AT:
+            continue
+
+        def who(m):
+            return ('leader ' if m == leader else 'officer ' if m in shell['officers'] else '') + name(m)
+
+        why = []
+        if best_friend[0] >= 10:
+            why.append('gets on with %s (%d)' % (who(best_friend[1]), round(best_friend[0])))
+        if by_staff[0] >= 8 and by_staff[1] != best_friend[1]:
+            why.append('%s likes them (%d)' % (who(by_staff[1]), round(by_staff[0])))
+        if liked > 1:
+            why.append('on good terms with %d of %d members' % (liked, len(members)))
+        if endgame and high:
+            why.append('endgame recruit')
+
+        # What would get them in: the nearer of the two ways.
+        needs = None
+        if not ready:
+            if by_staff[0] / invite_need >= join_prog:
+                needs = 'the leader or an officer to like them %d+ (now %d)' % (invite_need, round(by_staff[0]))
+            elif best_friend[0] < JOIN_FRIEND:
+                needs = 'a close friend inside, %d+ (now %d)' % (JOIN_FRIEND, round(best_friend[0]))
+            else:
+                needs = 'to get on with %d members, or the leader at %d+' % (liked_by, JOIN_LEADER)
+
+        out.append({
+            'charid': c, 'name': p['name'], 'main_abbr': p['main_abbr'], 'main_level': p['main_level'],
+            'race': p['race'], 'face': p['face'], 'online': p['online'], 'zone': p['zone'],
+            'ready': ready, 'progress': round(progress, 2),
+            'route': 'invite' if can_invite else 'join' if can_join else None,
+            'why': why, 'needs': needs,
+            'loner': sociable < JOIN_SOCIABLE,
+            'shy': sociable < INVITE_SOCIABLE,
+        })
+
+    out.sort(key=lambda r: (not r['ready'], -r['progress'], r['name']))
+    ready = [r for r in out if r['ready']]
+    close = [r for r in out if not r['ready']][:CLOSE_SHOWN]
+    return {'list': ready + close, 'full': len(members) >= cap, 'cap': cap}
+
+
+def _summary(shell, profiles, totals, cur=None, scores=None):
+    members = [m for m in shell['members'] if m in profiles]
+    scores = scores or {}
+    leader = profiles.get(shell['leader'])
+    return {
+        'id':           shell['id'],
+        'name':         shell['name'],
+        'color':        linkshell_color(cur, shell['id']) if cur is not None else None,
+        'founded':      shell['founded'],
+        'leader':       {'charid': leader['charid'], 'name': leader['name']} if leader else None,
+        'members':      len(members),
+        'online':       sum(1 for m in members if profiles[m]['online']),
+        # Combined: the members' current levels, and every level across all their jobs.
+        'combined_level': sum(profiles[m]['main_level'] for m in members),
+        'combined_total': sum(totals.get(m, (0, 0))[0] for m in members),
+        # Its members' achievement scores together (bots.achievement_scores).
+        'achievement_score': sum(scores.get(m, 0) for m in members),
+    }
+
+
+def _load_all(cur):
+    shells = _registry(cur)
+    profiles = {p['charid']: p for p in bots_module._bot_profiles(cur)}
+    _, totals = bots_module._best_jobs(cur)
+    return shells, profiles, totals
+
+
+def _with_cursor(fn):
+    conn = get_connection()
+    cur = conn.cursor()
+    try:
+        return fn(cur)
+    finally:
+        cur.close()
+        conn.close()
+
+
+RIVAL_AT = 40  # bad blood at which two linkshells are declared rivals (worldbots_linkshell.lua)
+
+
+def rivalries(cur, shells):
+    """Bad blood between linkshells: [{'a', 'b', 'value', 'declared'}], worst first
+    (server vars WB_LSR_<lo>_<hi>, WB_LSRD_<lo>_<hi> - worldbots_linkshell.lua)."""
+    cur.execute(r"SELECT name, value FROM server_variables WHERE name REGEXP '^WB_LSRD?_[0-9]+_[0-9]+$'")
+    values, declared = {}, set()
+    for name, value in cur.fetchall():
+        parts = name.split('_')
+        key = (int(parts[2]), int(parts[3]))
+        if parts[1] == 'LSRD':
+            if value == 1:
+                declared.add(key)
+        else:
+            values[key] = value
+    out = []
+    for (a, b), value in values.items():
+        if a in shells and b in shells and (value > 0 or (a, b) in declared):
+            out.append({'a': a, 'b': b, 'value': int(value), 'declared': (a, b) in declared})
+    out.sort(key=lambda r: (not r['declared'], -r['value']))
+    return out
+
+
+@linkshells.route('/api/linkshells')
+def api_linkshells():
+    def load(cur):
+        shells, profiles, totals = _load_all(cur)
+        scores = bots_module.achievement_scores(cur)['scores']
+        rows = [_summary(s, profiles, totals, cur, scores) for s in shells.values()]
+        rows = [r for r in rows if r['members'] >= 2]
+        rows.sort(key=lambda r: (-r['achievement_score'], -r['members'], r['name']))
+        return {'linkshells': rows}
+
+    return jsonify(_with_cursor(load))
+
+
+@linkshells.route('/api/linkshells/<int:ls_id>')
+def api_linkshell(ls_id):
+    def load(cur):
+        shells, profiles, totals = _load_all(cur)
+        shell = shells.get(ls_id)
+        if shell is None:
+            return None
+
+        scores = bots_module.achievement_scores(cur)['scores']
+        out = _summary(shell, profiles, totals, cur, scores)
+        members = []
+        for charid, joined in shell['members'].items():
+            p = profiles.get(charid)
+            if p is None:
+                continue
+            members.append({
+                'charid':     charid,
+                'name':       p['name'],
+                'main_abbr':  p['main_abbr'],
+                'main_level': p['main_level'],
+                'race':       p['race'],
+                'face':       p['face'],
+                'online':     p['online'],
+                'zone':       p['zone'],
+                'joined':     joined,
+                'leader':     charid == shell['leader'],
+                'officer':    charid in shell['officers'],
+                'total_level': totals.get(charid, (0, 0))[0],
+                'achievement_score': scores.get(charid, 0),
+            })
+        members.sort(key=lambda m: (not m['leader'], not m['officer'], not m['online'], -m['main_level'], m['name']))
+        out['member_list'] = members
+        out['prospects'] = _prospects(cur, shell, shells, profiles)
+        out['rivals'] = [{'id': o, 'name': shells[o]['name'], 'color': linkshell_color(cur, o),
+                          'value': r['value'], 'declared': r['declared']}
+                         for r in rivalries(cur, shells) if ls_id in (r['a'], r['b'])
+                         for o in [r['b'] if r['a'] == ls_id else r['a']] if r['declared'] or r['value'] >= 10][:6]
+
+        ids = [m['charid'] for m in members]
+        out['activity'] = []
+        if ids:
+            marks = ', '.join('?' for _ in ids)
+            cats = ', '.join('?' for _ in ACTIVITY_CATEGORIES)
+            evs = ', '.join('?' for _ in ACTIVITY_EVENTS)
+            cur.execute(
+                'SELECT l.id, l.charid, l.ts, l.zone_id, l.category, l.event, l.message, l.data, c.charname'
+                ' FROM world_bot_log l LEFT JOIN chars c ON c.charid = l.charid'
+                ' WHERE l.charid IN (' + marks + ') AND (l.category IN (' + cats + ') OR l.event IN (' + evs + ')) AND l.ts >= ?'
+                ' ORDER BY l.id DESC LIMIT ?',
+                tuple(ids) + ACTIVITY_CATEGORIES + ACTIVITY_EVENTS + (shell['founded'] or 0, ACTIVITY_SHOWN))
+            out['activity'] = [bots_module._event_row(r) for r in cur.fetchall()]
+        return out
+
+    data = _with_cursor(load)
+    if data is None:
+        return jsonify(error='No such linkshell'), 404
+    return jsonify(data)
+
+
+# ── Linkshell appeal in game ─────────────────────────────────────────────────
+# Each linkshell's achievement score goes to the game as WB_LS_<id>_SCORE
+# (and the best of them as WB_LS_SCOREMAX): bots choosing a linkshell lean
+# towards the stronger ones (worldbots_linkshell.lua considerJoining).
+
+def publish_scores(cur):
+    scores = bots_module.achievement_scores(cur)['scores']
+    shells = _registry(cur)
+    best = 0
+    for ls_id, shell in shells.items():
+        total = sum(scores.get(m, 0) for m in shell['members'])
+        best = max(best, total)
+        cur.execute('INSERT INTO server_variables (name, value) VALUES (?, ?) ON DUPLICATE KEY UPDATE value = VALUES(value)',
+                    ('WB_LS_%d_SCORE' % ls_id, int(total)))
+    cur.execute('INSERT INTO server_variables (name, value) VALUES (?, ?) ON DUPLICATE KEY UPDATE value = VALUES(value)',
+                ('WB_LS_SCOREMAX', int(best)))
+
+    # Each bot's own points (WB_AP_<charid>, best as WB_AP_MAX): linkshells court
+    # high scorers and poach them from weaker shells (worldbots_linkshell.lua talent).
+    rows = [('WB_AP_%d' % cid, int(pts)) for cid, pts in scores.items() if pts]
+    if rows:
+        cur.executemany('INSERT INTO server_variables (name, value) VALUES (?, ?) ON DUPLICATE KEY UPDATE value = VALUES(value)', rows)
+        cur.execute('INSERT INTO server_variables (name, value) VALUES (?, ?) ON DUPLICATE KEY UPDATE value = VALUES(value)',
+                    ('WB_AP_MAX', int(max(p for _, p in rows))))
+
+
+def start_publisher(get_conn, every_sec=300):
+    import threading
+    import time
+
+    def loop():
+        while True:
+            try:
+                conn = get_conn()
+                try:
+                    publish_scores(conn.cursor())
+                finally:
+                    conn.close()
+            except Exception as e:  # keep going; try next time
+                print('[linkshells] publishing scores failed:', e)
+            time.sleep(every_sec)
+
+    t = threading.Thread(target=loop, name='linkshell-scores', daemon=True)
+    t.start()
+    return t

@@ -1,0 +1,799 @@
+-----------------------------------
+-- xi.worldbots.campaign - a bot's "big goal", and what its sponsor controls.
+--
+-- A campaign takes over how a bot picks what to do next (worldbots.lua
+-- pickGoal) until it's done, or until CAP_ONLINE_SEC of time online:
+--   level <job> <level>   play that job and earn EXP on it - still shopping
+--                         and using the Auction House for gear as it levels,
+--                         but no crafting, NM or city detours (parties still
+--                         welcome - they're the best EXP)
+--   craft <craft> <level> take up that craft and craft whenever it can,
+--                         levelling in between to keep gil coming in
+--   nm <count> [mobid]    hunt notorious monsters: with a mob id, that NM
+--                         (any of its spawn points) <count> times; without,
+--                         the best one for gear it can find, <count> of them
+--                         it can whenever it can, until it has beaten <count>
+--   zone <zoneid> <hours> train in that zone for that many hours (online)
+--   treasure <count> [any|locked|gold]
+--                         hunt for treasure: grind monsters at its level in
+--                         zones that drop caskets until it has opened <count>
+--                         of that grade (any casket / a locked one - brown or
+--                         gold / Gold only). At 75 that's limit points and
+--                         endgame gear in one: Gold casket gear follows the
+--                         monster's level (caskets.lua rarePoolForLevel), and
+--                         a THF in the party makes Gold far likelier. Parties
+--                         welcome - with peers: a capped bot on this campaign
+--                         isn't anyone's synced-down mentor.
+-- Campaigns are set by a bot's sponsor from the website (or a GM), and later
+-- by public votes. Kept as char vars on the bot, so they survive restarts and
+-- the website can read them - and set them while the bot is resting:
+--   WB_C_KIND   0 none, 1 level, 2 craft, 3 nm, 4 zone, 5 treasure
+--   WB_C_A      job id / craft skill id / NM mob id (0 = any) / zone id / casket grade
+--   WB_C_B      target level / craft level / NM count / hours / caskets
+--   WB_C_START  Unix time it began
+--   WB_C_TIME   seconds online since it began (the cap counts these)
+--   WB_C_PROG   progress the tick counts itself: NMs beaten, seconds in the zone,
+--               caskets opened
+--   WB_C_LP     a treasure hunt's limit points earned so far
+--   WB_C_GOLD   ...and Gold caskets opened (whatever grade it's after)
+--   WB_C_SRC    who set it: 1 sponsor, 2 vote, 3 GM
+--
+-- Sponsor controls (also char vars on the bot - see sponsor commands in
+-- scripts/commands/worldbot.lua, run from the website through the console):
+--   WB_S_MAIN, WB_S_SUB   jobs it must play (0 = its own choice); a level
+--                         campaign's job comes first
+--   WB_S_HOLD             Unix time "keep online" was switched on (0 = off):
+--                         its play session doesn't end while held - as long
+--                         as held bots stay within HOLD_SHARE of the online
+--                         population; past that, the most recently held lose
+--                         it first, so the usual rotation keeps going
+--   WB_S_BAN_<charid>     1 = never party with that bot
+-----------------------------------
+xi = xi or {}
+xi.worldbots = xi.worldbots or {}
+xi.worldbots.campaign = xi.worldbots.campaign or {}
+
+local campaign = xi.worldbots.campaign
+
+local CAP_ONLINE_SEC = 48 * 60 * 60
+local TICK_SEC       = 60
+local HOLD_SHARE     = 0.3
+local HOLD_CHECK_SEC = 60
+local CRAFT_MIN_GIL  = 1500 -- worldbots_craft.lua: below this it can't craft, so it levels
+local CRAFT_LEVEL_BETWEEN_SEC = 15 * 60 -- a crafting campaign levels this long between sessions
+local CRAFT_MAX_LEVEL = 100 -- a campaign's craft becomes its main craft, which can go to 100 (worldbots_craft.lua)
+local MAX_JOB_LEVEL  = 75
+local MAX_NM_COUNT   = 20
+local MAX_ZONE_HOURS = 24
+local MAX_CASKETS    = 30
+
+campaign.LEVEL = 1
+campaign.CRAFT = 2
+campaign.NM    = 3
+campaign.ZONE  = 4
+campaign.TREASURE = 5
+campaign.CASKET_ZONE_BIAS = 0.15 -- a treasure hunt rates zones without caskets this much as much
+
+-- Casket grades a treasure hunt can be after (WB_C_A), and what each casket
+-- (caskets.lua dropTypes: 1 temp/blue, 2 item/brown, 4 rare/gold) counts as.
+campaign.GRADE_ANY    = 1
+campaign.GRADE_LOCKED = 2
+campaign.GRADE_GOLD   = 3
+local GRADE_TOKENS = { any = 1, casket = 1, caskets = 1, locked = 2, brown = 2, gold = 3 }
+local GRADE_TEXT   = { 'treasure casket', 'locked casket', 'Gold casket' }
+local DROP_GRADE   = { [1] = 1, [2] = 2, [4] = 3 }
+
+campaign.SPONSOR = 1
+campaign.VOTE    = 2
+campaign.GM      = 3
+
+local KIND_NAMES = { 'level', 'craft', 'nm', 'zone', 'treasure' }
+
+local CRAFTS =
+{
+    [49] = 'Woodworking', [50] = 'Smithing', [51] = 'Goldsmithing', [52] = 'Clothcraft',
+    [53] = 'Leathercraft', [54] = 'Bonecraft', [55] = 'Alchemy', [56] = 'Cooking',
+}
+
+-- WB_C_ITEM / WB_C_ITEM0: an NM hunt for an item from its drop table - the
+-- item, and how many it owned when the hunt began (progress is what it has
+-- gained since, never going back down if it sells one).
+-- WB_C_NM*: an NM hunt's live status for the website (campaign.nmStatus) -
+-- the NM (STATE, DUE) and the partner nearest to coming up (PID, PSTATE,
+-- PDUE), as of AT. STATE: 1 up, 2 up and someone else's, 3 on its respawn
+-- timer (due at DUE), 4 no timer (a partner's turn, or it pops another way).
+local VARS = { 'WB_C_KIND', 'WB_C_A', 'WB_C_B', 'WB_C_START', 'WB_C_TIME', 'WB_C_PROG', 'WB_C_SRC', 'WB_C_ITEM', 'WB_C_ITEM0',
+               'WB_C_NMAT', 'WB_C_NMSTATE', 'WB_C_NMDUE', 'WB_C_NMPID', 'WB_C_NMPSTATE', 'WB_C_NMPDUE',
+               'WB_C_LP', 'WB_C_GOLD' }
+
+-----------------------------------
+-- Reading and describing
+-----------------------------------
+
+local function jobAbbr(job)
+    for name, id in pairs(xi.job) do
+        if id == job then
+            return name
+        end
+    end
+
+    return tostring(job)
+end
+
+function campaign.jobId(token)
+    if token == nil then
+        return nil
+    end
+
+    local id = tonumber(token) or xi.job[string.upper(token)]
+    return id and id > 0 and id < 23 and id or nil
+end
+
+function campaign.craftId(token)
+    local id = tonumber(token)
+    if id and CRAFTS[id] then
+        return id
+    end
+
+    for skillId, name in pairs(CRAFTS) do
+        if token and string.lower(name) == string.lower(token) then
+            return skillId
+        end
+    end
+
+    return nil
+end
+
+-- A chosen NM's name as people write it ("Leaping Lizzy"), or nil.
+local function nmName(mobId)
+    local mob = mobId and mobId > 0 and GetMobByID(mobId) or nil
+    return mob and (mob:getName():gsub('_', ' ')) or nil
+end
+
+-- The bot's campaign, or nil.
+function campaign.get(bot)
+    local kind = bot:getCharVar('WB_C_KIND')
+    if kind < 1 or kind > 5 then
+        return nil
+    end
+
+    return
+    {
+        kind  = kind,
+        a     = bot:getCharVar('WB_C_A'),
+        b     = bot:getCharVar('WB_C_B'),
+        start = bot:getCharVar('WB_C_START'),
+        time  = bot:getCharVar('WB_C_TIME'),
+        prog  = bot:getCharVar('WB_C_PROG'),
+        src   = bot:getCharVar('WB_C_SRC'),
+        item  = bot:getCharVar('WB_C_ITEM'),
+        item0 = bot:getCharVar('WB_C_ITEM0'),
+    }
+end
+
+function campaign.describe(c)
+    if c == nil then
+        return 'no campaign'
+    end
+
+    if c.kind == campaign.LEVEL then
+        return string.format('level %s to %d', jobAbbr(c.a), c.b)
+    elseif c.kind == campaign.CRAFT then
+        return string.format('raise %s to %d', CRAFTS[c.a] or 'a craft', c.b)
+    elseif c.kind == campaign.NM and c.item > 0 then
+        local item = GetReadOnlyItem(c.item)
+        local itemText = item and xi.worldbots.log.humanName(item:getName()) or 'an item'
+        return string.format('get %s from %s', c.b == 1 and itemText or (c.b .. ' ' .. itemText), nmName(c.a) or 'a chosen NM')
+    elseif c.kind == campaign.NM then
+        local name = nmName(c.a)
+        if name then
+            return c.b == 1 and string.format('beat %s', name) or string.format('beat %s %d times', name, c.b)
+        end
+
+        return string.format('beat %d notorious monster%s', c.b, c.b == 1 and '' or 's')
+    elseif c.kind == campaign.TREASURE then
+        return string.format('open %d %s%s', c.b, GRADE_TEXT[c.a] or 'treasure casket', c.b == 1 and '' or 's')
+    else
+        return string.format('train in %s for %d hour%s', GetBotZoneName(c.a), c.b, c.b == 1 and '' or 's')
+    end
+end
+
+-- Where it's got to: current, target (same units), done?
+function campaign.progress(bot, c)
+    if c.kind == campaign.LEVEL then
+        local level = bot:getJobLevel(c.a)
+        return level, c.b, level >= c.b
+    elseif c.kind == campaign.CRAFT then
+        local skills = GetBotCraftSkills and GetBotCraftSkills(bot:getID()) or {}
+        local s = skills[c.a - 48]
+        local level = s and math.floor(s.level) or 0
+        return level, c.b, level >= c.b
+    elseif c.kind == campaign.NM or c.kind == campaign.TREASURE then
+        return c.prog, c.b, c.prog >= c.b
+    else
+        return math.floor(c.prog / 3600), c.b, c.prog >= c.b * 3600
+    end
+end
+
+-----------------------------------
+-- Starting and ending
+-----------------------------------
+
+local function clearVars(bot)
+    for _, var in ipairs(VARS) do
+        bot:setCharVar(var, 0)
+    end
+end
+
+-- Checks a campaign request. Returns kind, a, b (and, for an NM hunt for
+-- an item, the item) or nil, reason.
+function campaign.validate(bot, kindName, arg1, arg2, arg3)
+    if kindName == 'level' then
+        local job, level = campaign.jobId(arg1), tonumber(arg2)
+        if job == nil then
+            return nil, 'unknown job ' .. tostring(arg1)
+        end
+
+        level = level and math.floor(level)
+        if level == nil or level < 2 or level > MAX_JOB_LEVEL then
+            return nil, string.format('the target level must be 2..%d', MAX_JOB_LEVEL)
+        end
+
+        if bot and bot:getJobLevel(job) >= level then
+            return nil, string.format('%s is already level %d', jobAbbr(job), bot:getJobLevel(job))
+        end
+
+        return campaign.LEVEL, job, level
+    elseif kindName == 'craft' then
+        local craft, level = campaign.craftId(arg1), tonumber(arg2)
+        if craft == nil then
+            return nil, 'unknown craft ' .. tostring(arg1)
+        end
+
+        level = level and math.floor(level)
+        if level == nil or level < 1 or level > CRAFT_MAX_LEVEL then
+            return nil, string.format('the target craft level must be 1..%d', CRAFT_MAX_LEVEL)
+        end
+
+        return campaign.CRAFT, craft, level
+    elseif kindName == 'nm' then
+        local count = tonumber(arg1)
+        count = count and math.floor(count)
+        if count == nil or count < 1 or count > MAX_NM_COUNT then
+            return nil, string.format('the NM count must be 1..%d', MAX_NM_COUNT)
+        end
+
+        local mobId = 0
+        if arg2 ~= nil then
+            mobId = tonumber(arg2)
+            local mob = mobId and GetMobByID(mobId)
+            if mob == nil or not mob:isNM() then
+                return nil, 'that is not a notorious monster: ' .. tostring(arg2)
+            end
+        end
+
+        local itemId = arg3 and tonumber(arg3) or 0
+        if itemId ~= 0 then
+            if mobId == 0 or itemId == nil or GetReadOnlyItem(itemId) == nil then
+                return nil, 'an item hunt needs the NM and a real item id'
+            end
+        end
+
+        return campaign.NM, mobId, count, itemId
+    elseif kindName == 'zone' then
+        local zoneId, hours = tonumber(arg1), tonumber(arg2)
+        hours = hours and math.floor(hours)
+        if zoneId == nil or GetBotZoneName(zoneId) == nil or GetBotZoneName(zoneId) == '' then
+            return nil, 'unknown zone ' .. tostring(arg1)
+        end
+
+        if hours == nil or hours < 1 or hours > MAX_ZONE_HOURS then
+            return nil, string.format('the hours must be 1..%d', MAX_ZONE_HOURS)
+        end
+
+        return campaign.ZONE, zoneId, hours
+    elseif kindName == 'treasure' then
+        local count = tonumber(arg1)
+        count = count and math.floor(count)
+        if count == nil or count < 1 or count > MAX_CASKETS then
+            return nil, string.format('the casket count must be 1..%d', MAX_CASKETS)
+        end
+
+        local grade = arg2 and (GRADE_TOKENS[string.lower(arg2)] or tonumber(arg2)) or campaign.GRADE_ANY
+        if grade == nil or GRADE_TEXT[grade] == nil then
+            return nil, 'the casket grade is any, locked or gold'
+        end
+
+        return campaign.TREASURE, grade, count
+    end
+
+    return nil, 'campaigns are: level <job> <level>, craft <craft> <level>, nm <count> [mobid], zone <zoneid> <hours>, treasure <count> [any|locked|gold]'
+end
+
+-- Who to credit in the public log - a role, never an account name (the
+-- website sends 'sponsor' or 'admin'; a GM in game sends nothing).
+local function credit(byName)
+    if byName == nil or byName == '' then
+        return nil
+    end
+
+    return byName == 'sponsor' and 'their sponsor' or 'a GM'
+end
+
+-- Starts a campaign (replacing any). byName says who chose it (see credit).
+function campaign.start(bot, kind, a, b, src, byName, item)
+    if campaign.get(bot) then
+        campaign.finish(bot, 'cancelled', byName) -- replaced by the new one
+    end
+
+    clearVars(bot)
+    bot:setCharVar('WB_C_KIND', kind)
+    bot:setCharVar('WB_C_A', a)
+    bot:setCharVar('WB_C_B', b)
+    bot:setCharVar('WB_C_START', GetSystemTime())
+    bot:setCharVar('WB_C_SRC', src or campaign.GM)
+    if kind == campaign.NM and item and item > 0 then
+        bot:setCharVar('WB_C_ITEM', item)
+        bot:setCharVar('WB_C_ITEM0', bot:getItemCount(item))
+    end
+
+    local c = campaign.get(bot)
+
+    -- A crafting campaign makes that craft its main one.
+    if kind == campaign.CRAFT then
+        bot:setCharVar('[WB]CraftMain', a)
+    end
+
+    local text = campaign.describe(c)
+    xi.worldbots.log.event(bot, xi.worldbots.log.MILESTONE, 'campaign', 'started',
+        string.format('%s set out to %s%s', bot:getName(), text, credit(byName) and (' - chosen by ' .. credit(byName)) or ''),
+        { kind = KIND_NAMES[kind], a = a, b = b, by = credit(byName), src = src })
+
+    -- Drop what it's doing and plan afresh.
+    local state = xi.worldbots.internal.getState(bot:getID(), GetSystemTime())
+    if state then
+        state.jobsRetryAt = 0 -- a level campaign's job change is due now (worldbots_jobs.lua)
+        if state.goal and state.goal.kind ~= 'jobs' then
+            state.goal = nil
+        end
+    end
+
+    -- Its focus from now: out of its party if the campaign is a solo one.
+    campaign.enforceFocus(bot, bot:getID(), GetSystemTime())
+
+    return c
+end
+
+-- Ends it: 'done', 'expired' (the online cap) or 'cancelled'.
+function campaign.finish(bot, outcome, byName)
+    local c = campaign.get(bot)
+    if c == nil then
+        return
+    end
+
+    local text = campaign.describe(c)
+    local message
+    if outcome == 'done' then
+        message = string.format('%s achieved their campaign: %s', bot:getName(), text)
+        local lp, gold = bot:getCharVar('WB_C_LP'), bot:getCharVar('WB_C_GOLD')
+        if c.kind == campaign.TREASURE then
+            local extras = {}
+            if gold > 0 and c.a ~= campaign.GRADE_GOLD then
+                table.insert(extras, string.format('%d Gold', gold))
+            end
+
+            if lp > 0 then
+                table.insert(extras, string.format('%d limit points', lp))
+            end
+
+            if #extras > 0 then
+                message = message .. ' (' .. table.concat(extras, ', ') .. ' along the way)'
+            end
+        end
+    elseif outcome == 'expired' then
+        local current, target = campaign.progress(bot, c)
+        message = string.format('%s ran out of time on their campaign to %s (%d of %d)', bot:getName(), text, current, target)
+    else
+        message = string.format('%s\'s campaign to %s was called off%s', bot:getName(), text, credit(byName) and (' by ' .. credit(byName)) or '')
+    end
+
+    xi.worldbots.log.event(bot, outcome == 'done' and xi.worldbots.log.MILESTONE or xi.worldbots.log.NOTABLE, 'campaign', outcome, message,
+        { kind = KIND_NAMES[c.kind], a = c.a, b = c.b, hours = math.floor(c.time / 3600) })
+    clearVars(bot)
+end
+
+-----------------------------------
+-- Per bot (from xi.worldbots.onZoneTick)
+-----------------------------------
+
+-- A campaign is its focus: parties only for a levelling campaign (an NM hunt,
+-- a crafting campaign or training in a zone is done alone - a party would
+-- drag it off to the leader's camp), crafting sessions only for a crafting one.
+function campaign.allowsParty(bot)
+    local c = campaign.get(bot)
+    return c == nil or c.kind == campaign.LEVEL or c.kind == campaign.TREASURE
+end
+
+-- Free to go and mentor someone (worldbots_mentor.lua, and a capped bot's
+-- synced-down mentoring - worldbots_party.lua)? Not while it has a campaign
+-- of its own: being synced down earns it nothing towards it.
+function campaign.allowsMentoring(bot)
+    return campaign.get(bot) == nil
+end
+
+-- Is it on a treasure hunt?
+function campaign.huntsTreasure(bot)
+    local c = campaign.get(bot)
+    return c ~= nil and c.kind == campaign.TREASURE
+end
+
+-- Does this zone drop caskets? (Its casket NPCs load with the zone.)
+local casketZones = {}
+function campaign.hasCaskets(zoneId)
+    local known = casketZones[zoneId]
+    if known == nil then
+        local zone = GetZone and GetZone(zoneId)
+        known = zone ~= nil and #(zone:queryEntitiesByName('Treasure_Casket') or {}) > 0
+        casketZones[zoneId] = known
+    end
+
+    return known
+end
+
+-- How a treasure hunt rates a levelling zone (worldbots.lua levelingOptions):
+-- 1, or CASKET_ZONE_BIAS for a zone that never drops a casket.
+function campaign.zoneFactor(bot, zoneId)
+    if not campaign.huntsTreasure(bot) or campaign.hasCaskets(zoneId) then
+        return 1
+    end
+
+    return campaign.CASKET_ZONE_BIAS
+end
+
+-- A casket opened (caskets.lua botOpenCasket): counts for the opener, and for
+-- any party member on a treasure hunt there with it - the party's kill.
+function campaign.onCasketOpened(bot, dropType)
+    local grade = DROP_GRADE[dropType]
+    if grade == nil then
+        return
+    end
+
+    local ids = { bot:getID() }
+    for _, m in ipairs(GetBotParty(bot:getID()) or {}) do
+        if m.isBot and m.charId ~= bot:getID() then
+            table.insert(ids, m.charId)
+        end
+    end
+
+    for _, id in ipairs(ids) do
+        local member = GetPlayerByID(id)
+        local c = member and member:getZoneID() == bot:getZoneID() and campaign.get(member)
+        if c and c.kind == campaign.TREASURE then
+            if grade >= c.a then
+                member:setCharVar('WB_C_PROG', c.prog + 1)
+            end
+
+            if grade == campaign.GRADE_GOLD then
+                member:setCharVar('WB_C_GOLD', member:getCharVar('WB_C_GOLD') + 1)
+            end
+        end
+    end
+end
+
+-- A treasure hunt's limit points: what its merit bar gained since the last
+-- tick (spending merits shrinks it - not a loss, so it just moves on).
+local function trackLimitPoints(bot, charId, state)
+    local info = GetBotMerits and GetBotMerits(charId)
+    if info == nil then
+        return
+    end
+
+    local total = (info.points or 0) * 10000 + (info.limit or 0)
+    local last = state.treasureLP
+    state.treasureLP = total
+    if last and total > last then
+        bot:setCharVar('WB_C_LP', bot:getCharVar('WB_C_LP') + (total - last))
+    end
+end
+
+function campaign.allowsCrafting(bot)
+    local c = campaign.get(bot)
+    return c == nil or c.kind == campaign.CRAFT
+end
+
+-- Out of its party if its campaign says so (a player who hired it keeps it).
+function campaign.enforceFocus(bot, charId, now)
+    if campaign.allowsParty(bot) then
+        return
+    end
+
+    local party = xi.worldbots.party
+    party.stopSeeking(charId)
+    if bot:getPartySize() <= 1 then
+        return
+    end
+
+    local state = xi.worldbots.internal.getState(charId, now)
+    if state and xi.worldbots.hire.isHired(state) then
+        return
+    end
+
+    local record = party.get(bot, charId, now)
+    if record and record.leaderId == charId then
+        party.disband(record, now)
+    else
+        if record then
+            xi.worldbots.log.leftParty(bot, 'to focus on its campaign', math.floor((now - (record.formedAt or now)) / 60))
+        end
+        LeaveBotParty(charId)
+        if state and state.goal and state.goal.kind == 'party' then
+            state.goal = nil
+        end
+    end
+end
+
+function campaign.tick(bot, charId, state, now)
+    local t = state.campaignTick
+    if t == nil then
+        state.campaignTick = { at = now }
+        return
+    end
+
+    if now - t.at < TICK_SEC then
+        return
+    end
+
+    local elapsed = now - t.at
+    t.at = now
+
+    local c = campaign.get(bot)
+    if c == nil then
+        return
+    end
+
+    campaign.enforceFocus(bot, charId, now)
+    campaign.nmStatus(bot, charId, c, now)
+
+    c.time = c.time + elapsed
+    bot:setCharVar('WB_C_TIME', c.time)
+
+    if c.kind == campaign.ZONE and bot:getZoneID() == c.a then
+        c.prog = c.prog + elapsed
+        bot:setCharVar('WB_C_PROG', c.prog)
+    end
+
+    if c.kind == campaign.TREASURE then
+        trackLimitPoints(bot, charId, state)
+        c.prog = bot:getCharVar('WB_C_PROG') -- caskets are counted as they're opened
+    end
+
+    -- An item hunt: how many it has gained since it began (kept at its best,
+    -- so selling one doesn't undo the progress).
+    if c.kind == campaign.NM and c.item > 0 then
+        local gained = math.max(0, bot:getItemCount(c.item) - c.item0)
+        if gained > c.prog then
+            c.prog = gained
+            bot:setCharVar('WB_C_PROG', c.prog)
+        end
+    end
+
+    local _, _, done = campaign.progress(bot, c)
+    if done then
+        campaign.finish(bot, 'done')
+    elseif c.time >= CAP_ONLINE_SEC then
+        campaign.finish(bot, 'expired')
+    end
+end
+
+-- An NM's state for the live status: state (see VARS), due time (or 0).
+local function nmState(charId, mobId, now)
+    local t = GetBotNMTarget and GetBotNMTarget(charId, mobId)
+    if t == nil then
+        return 0, 0
+    elseif t.spawned then
+        return t.claimed and 2 or 1, 0
+    elseif t.respawnSec and t.respawnSec >= 0 then
+        return 3, now + t.respawnSec
+    end
+
+    return 4, 0
+end
+
+-- Saves an NM hunt's live status (the NM, and its partner nearest to coming
+-- up) for the website's campaign card.
+function campaign.nmStatus(bot, charId, c, now)
+    if c.kind ~= campaign.NM or c.a <= 0 then
+        return
+    end
+
+    local state, due = nmState(charId, c.a, now)
+    bot:setCharVar('WB_C_NMAT', now)
+    bot:setCharVar('WB_C_NMSTATE', state)
+    bot:setCharVar('WB_C_NMDUE', due)
+
+    local best, bestState, bestDue = 0, 0, 0
+    for _, pid in ipairs(xi.worldbots.nm.partnersOf and xi.worldbots.nm.partnersOf(c.a) or {}) do
+        local ps, pd = nmState(charId, pid, now)
+        -- Up beats due beats nothing; sooner beats later.
+        local rank = (ps == 1 or ps == 2) and 0 or (ps == 3 and 1 or 2)
+        local bestRank = best == 0 and 9 or ((bestState == 1 or bestState == 2) and 0 or (bestState == 3 and 1 or 2))
+        if rank < bestRank or (rank == bestRank and ps == 3 and pd < bestDue) then
+            best, bestState, bestDue = pid, ps, pd
+        end
+    end
+
+    bot:setCharVar('WB_C_NMPID', best)
+    bot:setCharVar('WB_C_NMPSTATE', bestState)
+    bot:setCharVar('WB_C_NMPDUE', bestDue)
+end
+
+-- Beat an NM (worldbots_nm.lua nm.noteDefeated). A chosen NM counts only
+-- itself - any of its spawn points (same name, same zone).
+function campaign.onNMDefeated(bot, mobId)
+    local c = campaign.get(bot)
+    if c and c.kind == campaign.NM and c.item == 0 then -- an item hunt counts items, not kills (campaign.tick)
+        if c.a > 0 then
+            local chosen, beaten = GetMobByID(c.a), mobId and GetMobByID(mobId)
+            if
+                chosen == nil or beaten == nil or
+                chosen:getName() ~= beaten:getName() or chosen:getZoneID() ~= beaten:getZoneID()
+            then
+                return
+            end
+        end
+
+        bot:setCharVar('WB_C_PROG', c.prog + 1)
+    end
+end
+
+-----------------------------------
+-- Steering the AI
+-----------------------------------
+
+local function levelGoal(bot, charId, state, zoneId, levelZone)
+    local api = xi.worldbots.internal
+    levelZone = levelZone or api.pickLevelingZone(bot, zoneId)
+    if levelZone == nil then
+        return false
+    end
+
+    api.setGoal(charId, state, 'level', levelZone)
+    if bot:getPartySize() > 1 then
+        xi.worldbots.party.setDestination(bot, charId, levelZone, GetSystemTime())
+    else
+        xi.worldbots.party.maybeSeek(bot, charId, GetSystemTime())
+    end
+
+    return true
+end
+
+-- From pickGoal, after the job-change check: true/false if the campaign
+-- decided (a goal was set / nothing to do), nil if there's no campaign.
+function campaign.pickGoal(bot, charId, state, zoneId)
+    local c = campaign.get(bot)
+    if c == nil then
+        return nil
+    end
+
+    local now = GetSystemTime()
+    local api = xi.worldbots.internal
+
+    if c.kind == campaign.LEVEL then
+        -- On the wrong job, the job change comes first (jobs.plan, before this);
+        -- until it can happen, EXP on whatever it's playing.
+        return levelGoal(bot, charId, state, zoneId)
+    elseif c.kind == campaign.CRAFT then
+        local craft = xi.worldbots.craft
+        local levelledFor = now - (state.campaignCraftAt or 0)
+        if
+            craft == nil or
+            bot:getGil() < CRAFT_MIN_GIL or
+            (bot:getPartySize() > 1) or
+            levelledFor < CRAFT_LEVEL_BETWEEN_SEC
+        then
+            return levelGoal(bot, charId, state, zoneId)
+        end
+
+        local target = craft.zoneFor(bot, zoneId)
+        if target and target ~= 0 and (target == zoneId or GetBotRouteNextLine(zoneId, target, charId) ~= nil) then
+            state.campaignCraftAt = now
+            state.craftMovedOn = nil
+            api.setGoal(charId, state, 'craft', target)
+            return true
+        end
+
+        return levelGoal(bot, charId, state, zoneId)
+    elseif c.kind == campaign.NM then
+        if c.a > 0 then
+            if xi.worldbots.nm.campChosen(bot, charId, state, now, c.a, true) then
+                return true
+            end
+        elseif xi.worldbots.nm.maybeCamp(bot, charId, state, now, true) then
+            return true
+        end
+
+        return levelGoal(bot, charId, state, zoneId)
+    elseif c.kind == campaign.TREASURE then
+        -- Levelling (limit points at 75), in a casket zone (campaign.zoneFactor).
+        return levelGoal(bot, charId, state, zoneId)
+    else
+        return levelGoal(bot, charId, state, zoneId, c.a)
+    end
+end
+
+-- Jobs it must play right now ({ main, sub }), or nil (worldbots_jobs.lua).
+function campaign.jobOverride(bot)
+    local c = campaign.get(bot)
+    if c and c.kind == campaign.LEVEL then
+        local sub = bot:getCharVar('WB_S_SUB')
+        return { main = c.a, sub = sub ~= c.a and sub or 0 }
+    end
+
+    local main = bot:getCharVar('WB_S_MAIN')
+    if main > 0 then
+        local sub = bot:getCharVar('WB_S_SUB')
+        return { main = main, sub = sub ~= main and sub or 0 }
+    end
+
+    return nil
+end
+
+-- Does either bot refuse to party with the other (a sponsor's ban)?
+function campaign.bans(charId, otherId)
+    local a, b = GetPlayerByID(charId), GetPlayerByID(otherId)
+    return (a ~= nil and a:getCharVar('WB_S_BAN_' .. otherId) == 1) or (b ~= nil and b:getCharVar('WB_S_BAN_' .. charId) == 1)
+end
+
+-- Keep-online: the held bots allowed to stay, earliest held first, up to
+-- HOLD_SHARE of the online population target. Re-counted every minute.
+local holdCache = { at = 0, allowed = {} }
+
+local function allowedHolds(now)
+    if now - holdCache.at < HOLD_CHECK_SEC then
+        return holdCache.allowed
+    end
+
+    local held = {}
+    for _, b in ipairs(GetBotList()) do
+        if b.spawned then
+            local bot = GetPlayerByID(b.charId)
+            local since = bot and bot:getCharVar('WB_S_HOLD') or 0
+            if since > 0 then
+                table.insert(held, { charId = b.charId, since = since })
+            end
+        end
+    end
+
+    table.sort(held, function(x, y)
+        if x.since ~= y.since then
+            return x.since < y.since
+        end
+
+        return x.charId < y.charId
+    end)
+
+    local pop   = GetBotPopulation()
+    local limit = math.floor(HOLD_SHARE * math.max(pop.target or 0, #GetBotList() > 0 and 1 or 0))
+    local allowed = {}
+    for i = 1, math.min(limit, #held) do
+        allowed[held[i].charId] = true
+    end
+
+    holdCache = { at = now, allowed = allowed }
+    return allowed
+end
+
+-- Should this bot's play session carry on (worldbots_session.lua)?
+function campaign.holdsOnline(bot, charId, now)
+    if bot:getCharVar('WB_S_HOLD') == 0 then
+        return false
+    end
+
+    return allowedHolds(now)[charId] == true
+end
+
+function campaign.forgetHoldCache()
+    holdCache.at = 0
+end
+
+return campaign

@@ -25,7 +25,7 @@ xi.tierTrial.TIERS[50] =
         kukri    = 20021, cesti    = 20022,
         rod      = 20023, falchion = 20024,
         sceptre  = 20025, spatha   = 20026,
-        kite     = 23938, caligo   = 20020,
+        kite     = 29914, caligo   = 20020,
     },
 
     waves =

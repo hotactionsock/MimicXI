@@ -21,6 +21,7 @@
 
 #include "synthutils.h"
 #include "botprogress.h"
+#include "botutils.h"
 
 #include "charutils.h"
 #include "common/logging.h"
@@ -990,6 +991,12 @@ void doSynthSkillUp(CCharEntity* PChar)
         const double craftChanceMultiplier = settings::get<double>("map.CRAFT_CHANCE_MULTIPLIER");
         skillUpChance                      = skillUpChance * craftChanceMultiplier;
 
+        // World bots skill up more often too (map.WORLDBOTS_CRAFT_CHANCE_MULTIPLIER).
+        if (botutils::IsBotEntity(PChar))
+        {
+            skillUpChance *= std::max(1.0, settings::get<double>("map.WORLDBOTS_CRAFT_CHANCE_MULTIPLIER"));
+        }
+
         // Chance penalties.
         uint8 penalty = 1;
 
@@ -1034,6 +1041,14 @@ void doSynthSkillUp(CCharEntity* PChar)
                     break;
                 }
             }
+        }
+
+        // World bots: each skill-up gives them more, to help them reach the
+        // guild ranks (map.WORLDBOTS_CRAFT_SKILL_MULTIPLIER - 3 = triple).
+        if (botutils::IsBotEntity(PChar))
+        {
+            const double multiplier = std::max(1.0, settings::get<double>("map.WORLDBOTS_CRAFT_SKILL_MULTIPLIER"));
+            skillUpAmount           = static_cast<uint8>(std::clamp(std::lround(skillUpAmount * multiplier), 1L, 100L));
         }
 
         // Cap skill gain amount if character hits the current cap

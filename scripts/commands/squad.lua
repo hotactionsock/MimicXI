@@ -485,13 +485,24 @@ local function doGambitUnassign(player, args)
     msg(player, string.format('%s now uses the default gambits on that job.', alt.name))
 end
 
+-- xi.effect has ~700 entries (rules.STATUSES exposes nearly all of them, see
+-- gambitrules.lua) - one joined line would badly overflow a chat packet, so
+-- print in small batches instead.
+local STATUS_NAMES_PER_LINE = 12
+
 local function doGambitStatuses(player)
     msg(player, 'Statuses usable in status:/notstatus: conditions:')
-    local names = {}
+    local line = {}
     for _, s in ipairs(xi.gambitRules.STATUSES) do
-        names[#names + 1] = s.name
+        line[#line + 1] = s.name
+        if #line >= STATUS_NAMES_PER_LINE then
+            msg(player, '  ' .. table.concat(line, ', '))
+            line = {}
+        end
     end
-    msg(player, '  ' .. table.concat(names, ', '))
+    if #line > 0 then
+        msg(player, '  ' .. table.concat(line, ', '))
+    end
 end
 
 local function doGambitTpSkill(player, args)

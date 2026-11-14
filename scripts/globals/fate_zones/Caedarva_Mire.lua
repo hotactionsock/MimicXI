@@ -13,7 +13,7 @@ xi.fate.zones = xi.fate.zones or {}
 xi.fate.zones[xi.zone.CAEDARVA_MIRE] =
 {
     zoneName    = "Caedarva_Mire",
-    spawnChance = 0.35,
+    spawnChance = 0.15,
     minCooldown = 600,
     region      = "TOAU",
 

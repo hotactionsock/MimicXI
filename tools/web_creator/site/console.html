@@ -1,0 +1,322 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Bot console — MimicXI</title>
+  <meta name="robots" content="noindex">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:ital,wght@0,400;0,500;0,600;1,400&family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="styles.css">
+  <link rel="stylesheet" href="bots.css">
+  <script>window.MIMIC_API_BASE = "";</script>
+  <style>
+    .console-form { display: flex; gap: 10px; align-items: stretch; margin: 18px 0 12px; }
+    .console-input-wrap {
+      flex: 1; display: flex; align-items: center; gap: 8px; min-width: 0;
+      background: var(--paper); border: 1px solid var(--line); border-radius: var(--radius);
+      padding: 0 12px; font-family: var(--mono); font-size: 0.9rem;
+    }
+    .console-input-wrap:focus-within { border-color: var(--crystal-amber-deep); }
+    .console-prompt { color: var(--crystal-amber); white-space: nowrap; }
+    .console-input {
+      flex: 1; min-width: 0; background: transparent; border: 0; outline: 0;
+      color: var(--ink); font: inherit; padding: 11px 0;
+    }
+    .console-quick { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 8px; }
+    .console-note { color: var(--ink-faint); font-size: 0.82rem; margin: 6px 0 26px; }
+    .console-note code { font-family: var(--mono); color: var(--ink-soft); }
+    .console-error { color: #e58f8f; font-size: 0.88rem; min-height: 1.2em; margin: 0 0 10px; }
+    .console-list { display: flex; flex-direction: column; gap: 12px; }
+    .console-entry {
+      background: var(--paper); border: 1px solid var(--line); border-radius: var(--radius-lg);
+      padding: 12px 16px; min-width: 0;
+    }
+    .console-entry-head { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; }
+    .console-cmd { font-family: var(--mono); color: var(--ink); font-size: 0.9rem; word-break: break-word; }
+    .console-meta { color: var(--ink-faint); font-size: 0.78rem; margin-left: auto; white-space: nowrap; }
+    .console-status {
+      font-family: var(--mono); font-size: 0.68rem; letter-spacing: 0.12em; text-transform: uppercase;
+      border: 1px solid var(--line); border-radius: 999px; padding: 1px 8px; color: var(--ink-soft);
+    }
+    .console-status.is-done { border-color: rgba(140, 197, 232, 0.5); color: var(--crystal-blue); }
+    .console-status.is-failed { border-color: rgba(229, 143, 143, 0.5); color: #e58f8f; }
+    .console-status.is-pending, .console-status.is-running { border-color: var(--crystal-amber-deep); color: var(--crystal-amber); }
+    .console-output {
+      margin: 10px 0 2px; padding: 10px 12px; background: var(--bg); border-radius: var(--radius);
+      font-family: var(--mono); font-size: 0.8rem; line-height: 1.5; color: var(--ink-soft);
+      white-space: pre-wrap; word-break: break-word; max-height: 420px; overflow: auto;
+    }
+    .console-waiting { color: var(--ink-faint); font-size: 0.82rem; margin-top: 8px; }
+    .console-locked { padding: 30px 0; color: var(--ink-soft); }
+    .sponsors-head { margin-top: 40px; }
+    .console-select {
+      background: var(--paper); color: var(--ink); border: 1px solid var(--line); border-radius: var(--radius);
+      padding: 0 10px; font: inherit; font-size: 0.9rem; min-width: 10rem;
+    }
+    .sponsor-row { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+    .sponsor-row a { color: var(--ink); }
+    .sponsor-row .console-meta { margin-left: auto; }
+    @media (max-width: 640px) {
+      /* Phones: account box gets its own full-width row; bot + Assign share the next. */
+      #sponsor-form { flex-wrap: wrap; }
+      #sponsor-form .console-input-wrap { flex: 1 1 100%; }
+      #sponsor-form .console-select { flex: 1 1 auto; min-width: 0; padding: 10px; }
+      /* 16px stops iOS from zooming in when the field is focused. */
+      .console-input-wrap, .console-input, .console-select { font-size: 16px; }
+    }
+  </style>
+</head>
+<body data-screen-label="Bot console">
+
+  <section class="page-hero">
+    <div class="container">
+      <span class="eyebrow">Game masters</span>
+      <h1>World bot console</h1>
+      <p class="lede">Run <code>!worldbot</code> commands without logging in. The map server picks each one up within a couple of seconds and shows you what it printed.</p>
+    </div>
+  </section>
+
+  <section class="bots-shell">
+    <div class="container">
+      <div id="console-locked" class="console-locked" hidden></div>
+
+      <div id="console-app" hidden>
+        <div class="console-quick" aria-label="Common commands">
+          <button type="button" class="filter-chip" data-cmd="online all">Online all</button>
+          <button type="button" class="filter-chip" data-cmd="online">Online (resting only)</button>
+          <button type="button" class="filter-chip" data-cmd="population">Population</button>
+          <button type="button" class="filter-chip" data-cmd="list">List bots</button>
+          <button type="button" class="filter-chip" data-cmd="zones">Zones</button>
+          <button type="button" class="filter-chip" data-cmd="help">Help</button>
+        </div>
+
+        <form id="console-form" class="console-form" autocomplete="off">
+          <label class="console-input-wrap">
+            <span class="console-prompt">!worldbot</span>
+            <input id="console-input" class="console-input" type="text" maxlength="255" placeholder="online all" aria-label="Command" spellcheck="false">
+          </label>
+          <button type="submit" class="btn btn-primary">Run</button>
+        </form>
+        <p id="console-error" class="console-error" role="alert"></p>
+        <p class="console-note">
+          Anything that uses where you're standing (<code>create</code>, <code>populate … here</code>, <code>goal all</code>, <code>lines</code>) still needs you in game.
+          ↑ / ↓ in the box steps through what you've run.
+        </p>
+
+        <div id="console-list" class="console-list" aria-live="polite">
+          <div class="bots-loading">Loading recent commands…</div>
+        </div>
+
+        <h2 class="section-label sponsors-head">Sponsors</h2>
+        <p class="console-note">A sponsor directs one bot from its page: campaigns, jobs, online/rest, parties. One bot per account, one sponsor per bot.</p>
+        <form id="sponsor-form" class="console-form" autocomplete="off">
+          <label class="console-input-wrap">
+            <span class="console-prompt">account</span>
+            <input id="sponsor-account" class="console-input" type="text" maxlength="32" placeholder="login name" aria-label="Account login" spellcheck="false">
+          </label>
+          <select id="sponsor-bot" class="console-select" aria-label="Bot"></select>
+          <button type="submit" class="btn btn-primary">Assign</button>
+        </form>
+        <p id="sponsor-error" class="console-error" role="alert"></p>
+        <div id="sponsor-list" class="console-list"></div>
+      </div>
+    </div>
+  </section>
+
+  <script src="shell.js"></script>
+  <script src="tweaks.js"></script>
+  <script>
+    (function () {
+      const base = (window.MIMIC_API_BASE || "").replace(/\/$/, "");
+      const FAST_MS = 1500, SLOW_MS = 15000;
+      const STALE_SEC = 15; // still pending after this long: the map server may not be running the console
+
+      const form = document.getElementById("console-form");
+      const input = document.getElementById("console-input");
+      const errorEl = document.getElementById("console-error");
+      const listEl = document.getElementById("console-list");
+
+      let timer = null;
+      let history = [];
+      let historyIndex = -1;
+
+      function esc(s) {
+        return String(s == null ? "" : s).replace(/[&<>"']/g, c => ({
+          "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
+        }[c]));
+      }
+
+      function clock(ts) {
+        if (!ts) return "";
+        return new Date(ts * 1000).toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", second: "2-digit" });
+      }
+
+      async function api(path, options) {
+        const r = await fetch(base + path, Object.assign({ credentials: "include", headers: { Accept: "application/json" } }, options || {}));
+        let body = null;
+        try { body = await r.json(); } catch (e) {}
+        return { ok: r.ok, status: r.status, body: body || {} };
+      }
+
+      function entryHtml(c, now) {
+        const busy = c.status === "pending" || c.status === "running";
+        const waitedLong = c.status === "pending" && now - c.created > STALE_SEC;
+        const took = c.finished && c.started ? ` · ${Math.max(0, c.finished - c.started)}s` : "";
+        return `
+          <article class="console-entry">
+            <div class="console-entry-head">
+              <span class="console-status is-${esc(c.status)}">${esc(c.status)}</span>
+              <span class="console-cmd">!worldbot ${esc(c.command)}</span>
+              <span class="console-meta">${esc(c.source)} · ${esc(clock(c.created))}${took}</span>
+            </div>
+            ${c.output ? `<pre class="console-output">${esc(c.output)}</pre>` : ""}
+            ${busy && !waitedLong ? `<div class="console-waiting">Waiting for the map server…</div>` : ""}
+            ${waitedLong ? `<div class="console-waiting">Still waiting. Is the map server running, and on a build with the console? Commands expire after 10 minutes.</div>` : ""}
+          </article>`;
+      }
+
+      async function refresh() {
+        clearTimeout(timer);
+        const r = await api("/api/console/commands?limit=30");
+        if (!r.ok) {
+          listEl.innerHTML = `<div class="bots-loading">Couldn't load commands (${esc(r.body.error || "HTTP " + r.status)}).</div>`;
+          timer = setTimeout(refresh, SLOW_MS);
+          return;
+        }
+
+        const commands = r.body.commands || [];
+        if (!history.length) history = commands.map(c => c.command);
+        listEl.innerHTML = commands.length
+          ? commands.map(c => entryHtml(c, r.body.now || Date.now() / 1000)).join("")
+          : `<p class="feed-empty">Nothing run yet. Try “Online all”.</p>`;
+
+        const busy = commands.some(c => c.status === "pending" || c.status === "running");
+        timer = setTimeout(refresh, busy ? FAST_MS : SLOW_MS);
+      }
+
+      async function run(command) {
+        errorEl.textContent = "";
+        command = command.trim();
+        if (!command) return;
+
+        let payload = { command };
+        let r = await api("/api/console/commands", {
+          method: "POST",
+          headers: { "Content-Type": "application/json", Accept: "application/json" },
+          body: JSON.stringify(payload),
+        });
+        if (r.status === 409 && r.body.needs_confirm) {
+          if (!confirm(`"!worldbot ${command}" can't be undone. Run it?`)) return;
+          payload.confirm = true;
+          r = await api("/api/console/commands", {
+            method: "POST",
+            headers: { "Content-Type": "application/json", Accept: "application/json" },
+            body: JSON.stringify(payload),
+          });
+        }
+        if (!r.ok) {
+          errorEl.textContent = r.body.error || `Couldn't queue that (HTTP ${r.status}).`;
+          return;
+        }
+
+        history.unshift(r.body.command);
+        historyIndex = -1;
+        input.value = "";
+        refresh();
+      }
+
+      form.addEventListener("submit", ev => {
+        ev.preventDefault();
+        run(input.value);
+      });
+
+      document.querySelector(".console-quick").addEventListener("click", ev => {
+        const button = ev.target.closest("[data-cmd]");
+        if (button) run(button.dataset.cmd);
+      });
+
+      input.addEventListener("keydown", ev => {
+        if (ev.key !== "ArrowUp" && ev.key !== "ArrowDown") return;
+        if (!history.length) return;
+        ev.preventDefault();
+        historyIndex = ev.key === "ArrowUp" ? Math.min(historyIndex + 1, history.length - 1) : Math.max(historyIndex - 1, -1);
+        input.value = historyIndex < 0 ? "" : history[historyIndex];
+      });
+
+      async function start() {
+        const locked = document.getElementById("console-locked");
+        const r = await api("/api/session");
+        if (!r.ok || !r.body.authenticated) {
+          locked.innerHTML = `Sign in with a GM account to use the console. <a href="signin.html">Sign in</a>`;
+          locked.hidden = false;
+          return;
+        }
+        if (!r.body.is_admin) {
+          locked.textContent = "The console is for game masters only.";
+          locked.hidden = false;
+          return;
+        }
+        document.getElementById("console-app").hidden = false;
+        input.focus();
+        refresh();
+        loadSponsors();
+      }
+
+      // ── Sponsors (sponsors.py) ────────────────────────────────────────
+      const sponsorErr = document.getElementById("sponsor-error");
+
+      async function loadSponsors() {
+        const r = await api("/api/console/sponsors");
+        if (!r.ok) {
+          sponsorErr.textContent = r.body.error || "Couldn't load sponsors.";
+          return;
+        }
+        document.getElementById("sponsor-bot").innerHTML = `<option value="">Pick a bot…</option>` +
+          (r.body.available_bots || []).map(b => `<option value="${b.charid}">${esc(b.name)}</option>`).join("");
+        const rows = r.body.sponsors || [];
+        document.getElementById("sponsor-list").innerHTML = rows.length ? rows.map(s => `
+          <article class="console-entry sponsor-row">
+            <strong>${esc(s.account || "account " + s.accid)}</strong>
+            <span class="console-meta">sponsors</span>
+            <a href="bot.html?id=${s.charid}">${esc(s.bot || "bot " + s.charid)}</a>
+            <span class="console-meta">since ${esc(clock(s.granted_at))} · by ${esc(s.granted_by)}</span>
+            <button type="button" class="filter-chip" data-end="${s.accid}">End</button>
+          </article>`).join("") : `<p class="feed-empty">Nobody sponsors a bot yet.</p>`;
+      }
+
+      document.getElementById("sponsor-form").addEventListener("submit", async ev => {
+        ev.preventDefault();
+        sponsorErr.textContent = "";
+        const account = document.getElementById("sponsor-account").value.trim();
+        const charid = parseInt(document.getElementById("sponsor-bot").value, 10);
+        if (!account || !charid) {
+          sponsorErr.textContent = "Enter an account and pick a bot.";
+          return;
+        }
+        const r = await api("/api/console/sponsors", {
+          method: "POST",
+          headers: { "Content-Type": "application/json", Accept: "application/json" },
+          body: JSON.stringify({ account, charid }),
+        });
+        if (!r.ok) {
+          sponsorErr.textContent = r.body.error || `Couldn't assign (HTTP ${r.status}).`;
+          return;
+        }
+        document.getElementById("sponsor-account").value = "";
+        loadSponsors();
+      });
+
+      document.getElementById("sponsor-list").addEventListener("click", async ev => {
+        const button = ev.target.closest("[data-end]");
+        if (!button || !confirm("End this sponsorship? The bot keeps its current campaign.")) return;
+        await api(`/api/console/sponsors/${button.dataset.end}`, { method: "DELETE", headers: { Accept: "application/json" } });
+        loadSponsors();
+      });
+
+      start();
+    })();
+  </script>
+</body>
+</html>

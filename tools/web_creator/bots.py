@@ -11,7 +11,8 @@ JSON below; the old /bots URLs redirect there:
 
 JSON (public, read-only):
     /api/bots                       every bot with its status line
-    /api/bots/<charid>              profile, status, stats, title, achievements, storyline, quests/missions/crafts
+    /api/bots/<charid>              profile, status, stats, title, achievements, storyline, quests/missions/crafts,
+                                    personality, closest friends and worst rivals
                                     (progress) and recent events
     /api/bots/<charid>/events       events, newest first (?limit, ?before, ?since, ?category)
     /api/bots/feed                  latest events across all bots, with names (?since=<id>, ?limit)
@@ -26,15 +27,24 @@ Every log row already carries a ready-to-show sentence; this module adds the
 and achievements (ACHIEVEMENTS) worked out from the whole log.
 """
 
+import datetime
 import json
+import re
 import time
 
 from flask import Blueprint, abort, jsonify, redirect, request
 
-from db import get_connection
+import battle_log
+import bot_log_store as store
+import mobdata
+from db import get_connection, TRUE_LEVEL, TRUE_LEVEL_JOIN
 from progress import character_progress
 
 bots = Blueprint('bots', __name__)
+
+# char_look.race -> what the game calls it (with gender where the race has two).
+RACE_NAMES = {1: 'Hume ♂', 2: 'Hume ♀', 3: 'Elvaan ♂', 4: 'Elvaan ♀', 5: 'Tarutaru ♂', 6: 'Tarutaru ♀',
+              7: 'Mithra', 8: 'Galka'}
 
 JOB_NAMES = [
     '', 'Warrior', 'Monk', 'White Mage', 'Black Mage', 'Red Mage', 'Thief', 'Paladin', 'Dark Knight',
@@ -163,8 +173,8 @@ ACHIEVEMENTS = [
     _ach('zilart',        'Vanquisher of Zilart', 'Vanquisher of Zilart',  'Completed the Rise of the Zilart missions',      'exceptional', lambda c: c['zilart_done'] >= 18),
     _ach('adept',         'Adept Crafter',        'the Adept',             'Reached level 80 in a craft',                    'exceptional', lambda c: c['craft_max'] >= 80),
     _ach('arthro',        'Crab King\'s Bane',    'the Crab King\'s Bane',  'Defeated King Arthro',                           'exceptional', lambda c: c['nm_arthro'] >= 1),
+    _ach('master',        'Master',               'the Master',            'Reached level {}'.format(LEVEL_CAP_ACH),         'exceptional', lambda c: c['max_level'] >= LEVEL_CAP_ACH),
     # ── Relic (gold, with flair) ──
-    _ach('master',        'Master',               'the Master',            'Reached level {}'.format(LEVEL_CAP_ACH),         'relic', lambda c: c['max_level'] >= LEVEL_CAP_ACH),
     _ach('paragon',       'Paragon',              'the Paragon',           'Took three jobs to level {}'.format(LEVEL_CAP_ACH), 'relic', lambda c: c['jobs_cap'] >= 3),
     _ach('calamity',      'Calamity',             'the Calamity',          'Defeated 100,000 monsters',                      'relic', lambda c: c['kills'] >= 100000),
     _ach('master_craftsman', 'Master Craftsman',  'the Master Craftsman',  'Reached level 100 in a craft',                   'relic', lambda c: c['craft_max'] >= 100),
@@ -264,20 +274,33 @@ def _fetch_events(cur, charid=None, limit=50, before=None, category=None, since=
         sql += ' AND l.category = ?'
         params.append(category)
 
+    limit = max(1, min(int(limit), 200))
     sql += ' ORDER BY l.id DESC LIMIT ?'
-    params.append(max(1, min(int(limit), 200)))
+    params.append(limit)
 
     cur.execute(sql, tuple(params))
-    return [_event_row(r) for r in cur.fetchall()]
+    rows = [_event_row(r) for r in cur.fetchall()]
+
+    # Paging back past the live log: on into the archive (bot_log_store).
+    if len(rows) < limit and not since and (charid is not None or before):
+        store.ensure(cur)
+        bounds = [r['id'] for r in rows] + ([before] if before else [])
+        upto = min(bounds) if bounds else None
+        asql = sql.replace('FROM world_bot_log l', 'FROM world_bot_log_archive l')
+        asql = asql.replace(' ORDER BY', (' AND l.id < ?' if upto else '') + ' ORDER BY')
+        aparams = params[:-1] + ([upto] if upto else []) + [limit - len(rows)]
+        cur.execute(asql, tuple(aparams))
+        rows += [_event_row(r) for r in cur.fetchall()]
+    return rows
 
 
 def _bot_profiles(cur, charid=None):
     sql = (
-        'SELECT c.charid, c.charname, c.nation, cs.mjob, cs.sjob, cs.mlvl, cs.slvl, z.name, w.active, w.career_job,'
-        ' (s.charid IS NOT NULL) AS online, cl.race, cl.face'
+        'SELECT c.charid, c.charname, c.nation, cs.mjob, cs.sjob, ' + TRUE_LEVEL + ', cs.slvl, z.name, w.active, w.career_job,'
+        ' (s.charid IS NOT NULL) AS online, cl.race, cl.face, cs.mlvl'
         ' FROM world_bots w'
         ' INNER JOIN chars c ON c.charid = w.charid'
-        ' LEFT JOIN char_stats cs ON cs.charid = w.charid'
+        ' LEFT JOIN char_stats cs ON cs.charid = w.charid' + TRUE_LEVEL_JOIN +
         ' LEFT JOIN char_look cl ON cl.charid = w.charid'
         ' LEFT JOIN zone_settings z ON z.zoneid = c.pos_zone'
         ' LEFT JOIN accounts_sessions s ON s.charid = w.charid'
@@ -301,12 +324,15 @@ def _bot_profiles(cur, charid=None):
             'sub_job':    _job(r[4]),
             'sub_abbr':   _abbr(r[4]),
             'main_level': r[5] or 0,
+            # Level synced down (a bot party syncs to its leader): the level it fights at now.
+            'synced_level': r[13] if r[13] and r[5] and r[13] < r[5] else None,
             'sub_level':  r[6] or 0,
             'zone':       _zone_name(r[7]),
             'active':     bool(r[8]),
             'career':     _job(r[9]),
             'online':     bool(r[10]),
             'race':       r[11],
+            'race_name':  RACE_NAMES.get(r[11], ''),
             'face':       r[12],
         })
 
@@ -336,32 +362,18 @@ def _job_levels(cur, charid):
 
 
 def _stats(cur, charid):
-    """Lifetime totals worked out from the log."""
-    cur.execute(
-        'SELECT'
-        "  SUM(event = 'level_up'),"
-        "  SUM(event = 'died'),"
-        "  SUM(event = 'obtained'),"
-        "  SUM(event = 'learned_spell'),"
-        "  COALESCE(SUM(CASE WHEN event = 'hunt_summary' THEN JSON_VALUE(data, '$.kills') END), 0),"
-        "  COALESCE(SUM(CASE WHEN event = 'hunt_summary' THEN JSON_VALUE(data, '$.exp') END), 0),"
-        "  COALESCE(SUM(CASE WHEN event = 'sold' THEN JSON_VALUE(data, '$.gil') END), 0),"
-        "  SUM(event = 'joined' OR event = 'formed'),"
-        '  MIN(ts)'
-        ' FROM world_bot_log WHERE charid = ?',
-        (charid,),
-    )
-    r = cur.fetchone() or [0] * 9
+    """Lifetime totals, from the log's tallies (bot_log_store)."""
+    t = store.tallies(cur, charid).get(charid, {})
     return {
-        'level_ups':       int(r[0] or 0),
-        'deaths':          int(r[1] or 0),
-        'items_obtained':  int(r[2] or 0),
-        'spells_learned':  int(r[3] or 0),
-        'monsters_defeated': int(r[4] or 0),
-        'exp_earned':      int(r[5] or 0),
-        'gil_from_sales':  int(r[6] or 0),
-        'parties':         int(r[7] or 0),
-        'first_seen':      r[8],
+        'level_ups':       store.n(t, 'ev:level_up'),
+        'deaths':          store.n(t, 'ev:died'),
+        'items_obtained':  store.n(t, 'ev:obtained'),
+        'spells_learned':  store.n(t, 'ev:learned_spell'),
+        'monsters_defeated': store.s(t, 'sum:hunt_summary:kills'),
+        'exp_earned':      store.s(t, 'sum:hunt_summary:exp'),
+        'gil_from_sales':  store.s(t, 'sum:sold:gil'),
+        'parties':         store.n(t, 'ev:joined') + store.n(t, 'ev:formed'),
+        'first_seen':      store.first_ts(t),
     }
 
 
@@ -383,38 +395,33 @@ def _achievement_counts(cur, charid=None):
     params = (charid,) if charid is not None else ()
     now    = int(time.time())
 
-    named = []
-    for key, nm_names in NAMED_NMS.items():
-        quoted = ', '.join("'{}'".format(n.replace("'", "''")) for n in nm_names)
-        named.append("  SUM(event = 'nm_defeated' AND JSON_VALUE(data, '$.nm') IN ({}))".format(quoted))
-
-    cur.execute(
-        'SELECT charid,'
-        "  SUM(event = 'died'),"
-        "  COALESCE(SUM(CASE WHEN event = 'hunt_summary' THEN JSON_VALUE(data, '$.kills') END), 0),"
-        "  SUM(event = 'nm_defeated'),"
-        "  SUM(event = 'casket' AND JSON_VALUE(data, '$.chest') = 4),"
-        "  COUNT(DISTINCT CASE WHEN event = 'arrived' THEN JSON_VALUE(data, '$.zone_id') END),"
-        "  SUM(event = 'hired'),"
-        "  COUNT(DISTINCT CASE WHEN event = 'hired' THEN JSON_VALUE(data, '$.player') END),"
-        "  SUM(event = 'joined' OR event = 'formed'),"
-        "  SUM(event = 'raised'),"
-        "  SUM(event = 'ah_sold'),"
-        "  COALESCE(SUM(CASE WHEN event = 'ah_sold' THEN JSON_VALUE(data, '$.price') END), 0),"
-        "  SUM(event = 'warp'),"
-        "  SUM(event = 'synth' AND JSON_VALUE(data, '$.hq') > 0),"
-        "  MIN(ts),"
-        + ','.join(named) +
-        ' FROM world_bot_log' + where + ' GROUP BY charid',
-        params,
-    )
+    # Totals from the log's tallies (bot_log_store) - the whole history,
+    # archived rows included.
+    nm_keys = {key: {n.lower() for n in names} for key, names in NAMED_NMS.items()}
     counts = {}
-    for r in cur.fetchall():
+    for c_id, t in store.tallies(cur, charid).items():
         c = _blank_counts()
-        for key, value in zip(_COUNT_KEYS, r[1:]):
-            c[key] = int(value or 0)
+        nms = {name.lower(): row['n'] for name, row in store.seen(t, 'nm')}
+        c.update(
+            deaths=store.n(t, 'ev:died'),
+            kills=store.s(t, 'sum:hunt_summary:kills'),
+            nm_defeated=store.n(t, 'ev:nm_defeated'),
+            gold_caskets=store.n(t, 'cnt:gold_casket'),
+            zones=len(store.seen(t, 'zone')),
+            hired=store.n(t, 'ev:hired'),
+            players=len(store.seen(t, 'hired')),
+            parties=store.n(t, 'ev:joined') + store.n(t, 'ev:formed'),
+            raised=store.n(t, 'ev:raised'),
+            ah_sold=store.n(t, 'ev:ah_sold'),
+            ah_gil=store.s(t, 'sum:ah_sold:price'),
+            warps=store.n(t, 'ev:warp'),
+            hq_synths=store.n(t, 'cnt:synth_hq'),
+            first_ts=store.first_ts(t) or 0,
+        )
+        for key, names in nm_keys.items():
+            c['nm_' + key] = sum(v for name, v in nms.items() if name in names)
         c['days_active'] = (now - c['first_ts']) // 86400 if c['first_ts'] else 0
-        counts[r[0]] = c
+        counts[c_id] = c
 
     # Job levels.
     cur.execute(
@@ -475,6 +482,14 @@ def achievements_for(counts):
     return (best['title'] if best else None), result
 
 
+# Achievement points and scores: achievements.py (the full catalogue).
+def achievement_scores(cur):
+    """{'points', 'share', 'scores': {charid: score}} - the full catalogue's
+    (achievements.py), scored by rarity."""
+    import achievements
+    return achievements.scores(cur)
+
+
 def title_rarity(achievements):
     """The rarity of the title achievements_for chose (None without one)."""
     best = None
@@ -488,14 +503,30 @@ def title_rarity(achievements):
 # (a week) are the headline board; the rest count log events in the period.
 LEADERBOARDS_ALL = [
     ('level',        'Highest level',                'level'),
-    ('achievements', 'Most achievements',            'achievements'),
+    ('total_level',  'Total levels (all jobs)',      'levels'),
+    ('achievements', 'Achievement points',           'points'),
     ('kills',        'Monsters defeated',            'monsters'),
     ('exp',          'EXP earned',                   'EXP'),
     ('nm_defeated',  'Notorious monsters defeated',  'NMs'),
     ('zones',        'Areas explored',               'areas'),
     ('gold_caskets', 'Gold caskets opened',          'caskets'),
+    ('ah_gil',       'Most gil made on the AH',      'gil'),
+    ('gil',          'Richest (gil on hand)',        'gil'),
     ('parties',      'Parties joined',               'parties'),
     ('deaths',       'Most defeats',                 'defeats'),
+]
+# Crafting (a section of their own on the page): skill from char_skills, synths from the log.
+CRAFT_SKILLS = [(49, 'Woodworking'), (50, 'Smithing'), (51, 'Goldsmithing'), (52, 'Clothcraft'),
+                (53, 'Leathercraft'), (54, 'Bonecraft'), (55, 'Alchemy'), (56, 'Cooking')]
+CRAFT_BOARDS_ALL = [
+    ('craft_best',   'Top crafter (highest craft)',  'level'),
+    ('craft_total',  'Crafting levels (all crafts)', 'levels'),
+    ('synths',       'Synths made',                  'synths'),
+    ('hq_synths',    'High-quality synths',          'HQs'),
+] + [('craft_{}'.format(sid), name, 'level') for sid, name in CRAFT_SKILLS]
+CRAFT_BOARDS_WEEK = [
+    ('synths',       'Synths made',                  'synths'),
+    ('hq_synths',    'High-quality synths',          'HQs'),
 ]
 LEADERBOARDS_WEEK = [
     ('levels_gained', 'Levels gained',               'levels'),
@@ -504,6 +535,7 @@ LEADERBOARDS_WEEK = [
     ('nm_defeated',   'Notorious monsters defeated', 'NMs'),
     ('zones',         'Areas explored',              'areas'),
     ('gold_caskets',  'Gold caskets opened',         'caskets'),
+    ('ah_gil',        'Most gil made on the AH',     'gil'),
     ('parties',       'Parties joined',              'parties'),
     ('deaths',        'Most defeats',                'defeats'),
 ]
@@ -511,7 +543,26 @@ WEEK_SEC = 7 * 24 * 60 * 60
 
 
 def _period_totals(cur, since):
-    """{charid: totals} from the log, for rows at or after `since` (0 = all)."""
+    """{charid: totals} from the log, for rows at or after `since` (0 = all:
+    from the tallies, so archived rows count; a week is all in the live log)."""
+    if not since:
+        totals = {}
+        for c_id, t in store.tallies(cur).items():
+            totals[c_id] = {
+                'levels_gained': store.n(t, 'ev:level_up'),
+                'kills':         store.s(t, 'sum:hunt_summary:kills'),
+                'exp':           store.s(t, 'sum:hunt_summary:exp'),
+                'nm_defeated':   store.n(t, 'ev:nm_defeated'),
+                'zones':         len(store.seen(t, 'zone')),
+                'gold_caskets':  store.n(t, 'cnt:gold_casket'),
+                'parties':       store.n(t, 'ev:joined') + store.n(t, 'ev:formed'),
+                'deaths':        store.n(t, 'ev:died'),
+                'synths':        store.s(t, 'sum:craft_done:synths'),
+                'hq_synths':     store.n(t, 'cnt:synth_hq'),
+            }
+        _ah_gil_since(cur, since, totals)
+        return totals
+
     cur.execute(
         'SELECT charid,'
         "  SUM(event = 'level_up'),"
@@ -521,7 +572,9 @@ def _period_totals(cur, since):
         "  COUNT(DISTINCT CASE WHEN event = 'arrived' THEN JSON_VALUE(data, '$.zone_id') END),"
         "  SUM(event = 'casket' AND JSON_VALUE(data, '$.chest') = 4),"
         "  SUM(event = 'joined' OR event = 'formed'),"
-        "  SUM(event = 'died')"
+        "  SUM(event = 'died'),"
+        "  COALESCE(SUM(CASE WHEN event = 'craft_done' THEN JSON_VALUE(data, '$.synths') END), 0),"
+        "  SUM(event = 'synth' AND JSON_VALUE(data, '$.hq') > 0)"
         ' FROM world_bot_log WHERE ts >= ? GROUP BY charid',
         (since,),
     )
@@ -536,8 +589,51 @@ def _period_totals(cur, since):
             'gold_caskets':  int(r[6] or 0),
             'parties':       int(r[7] or 0),
             'deaths':        int(r[8] or 0),
+            'synths':        int(r[9] or 0),
+            'hq_synths':     int(r[10] or 0),
         }
+
+    _ah_gil_since(cur, since, totals)
     return totals
+
+
+def _ah_gil_since(cur, since, totals):
+    # Gil made selling on the Auction House: the sale prices of everything
+    # sold (auction_house keeps sold listings, with the sale date).
+    cur.execute(
+        'SELECT a.seller, SUM(a.sale) FROM auction_house a INNER JOIN world_bots w ON w.charid = a.seller '
+        'WHERE a.sale > 0 AND a.sell_date >= ? GROUP BY a.seller',
+        (since,),
+    )
+    for seller, gil in cur.fetchall():
+        totals.setdefault(seller, {})['ah_gil'] = int(gil or 0)
+
+
+def _bot_gil(cur):
+    """{charid: gil carried} - gil is item 65535 in the inventory."""
+    cur.execute(
+        'SELECT i.charid, i.quantity FROM char_inventory i INNER JOIN world_bots w ON w.charid = i.charid '
+        'WHERE i.itemId = 65535 AND i.location = 0')
+    return {r[0]: int(r[1] or 0) for r in cur.fetchall()}
+
+
+def _best_jobs(cur):
+    """({charid: (level, exp, job_id)}, {charid: (total_level, jobs_levelled)}):
+    each bot's highest job of all it has levelled - by level, then by EXP into
+    that level on a tie - and the sum of its levels across every job it has
+    taken past 0."""
+    cur.execute(
+        'SELECT j.charid, {levels}, {exps} FROM char_jobs j INNER JOIN world_bots w ON w.charid = j.charid '
+        'LEFT JOIN char_exp e ON e.charid = j.charid'.format(
+            levels=', '.join('j.' + c for c in JOB_COLUMNS), exps=', '.join('COALESCE(e.{}, 0)'.format(c) for c in JOB_COLUMNS)))
+    best, totals = {}, {}
+    count = len(JOB_COLUMNS)
+    for r in cur.fetchall():
+        jobs = [(int(r[1 + i] or 0), int(r[1 + count + i] or 0), i + 1) for i in range(count)]
+        best[r[0]] = max(jobs)
+        levelled = [level for level, _, _ in jobs if level > 0]
+        totals[r[0]] = (sum(levelled), len(levelled))
+    return best, totals
 
 
 def leaderboards(cur, period='all', limit=10, now=None):
@@ -550,41 +646,91 @@ def leaderboards(cur, period='all', limit=10, now=None):
     bots    = {p['charid']: p for p in _bot_profiles(cur)}
     totals  = _period_totals(cur, since)
     counts  = _achievement_counts(cur)
+    best, job_totals = _best_jobs(cur) if not week else ({}, {})
+    gil     = _bot_gil(cur) if not week else {}
 
-    def value_of(key, charid):
+    # Craft skills (x10, as stored), by bot and craft.
+    crafts = {}
+    if not week:
+        cur.execute('SELECT s.charid, s.skillid, s.value FROM char_skills s INNER JOIN world_bots w ON w.charid = s.charid '
+                    'WHERE s.skillid BETWEEN 49 AND 56 AND s.value > 0')
+        for cid, sid, value in cur.fetchall():
+            crafts.setdefault(cid, {})[int(sid)] = int(value or 0)
+    craft_names = dict(CRAFT_SKILLS)
+
+    ach_scores = achievement_scores(cur)
+
+    # Sort key (higher is better; ties share a rank) and the value shown.
+    def score_of(key, charid):
         if key == 'level':
-            return bots[charid]['main_level']
+            level, exp, _ = best.get(charid, (bots[charid]['main_level'] or 0, 0, 0))
+            return (level, exp), level
+        if key == 'total_level':
+            # Ties go to the bot with the higher single job.
+            total, _ = job_totals.get(charid, (0, 0))
+            return (total, best.get(charid, (0, 0, 0))[0]), total
         if key == 'achievements':
-            _, achievements = achievements_for(counts.get(charid))
-            return sum(1 for a in achievements if a['earned'])
-        return totals.get(charid, {}).get(key, 0)
+            # Points from the full catalogue (achievements.py), by rarity; ties
+            # go to whoever has earned more of them.
+            value = ach_scores['scores'].get(charid, 0)
+            return (value, ach_scores['earned'].get(charid, 0)), value
+        if key == 'gil':
+            value = gil.get(charid, 0)
+            return (value,), value
+        if key.startswith('craft_'):
+            mine = crafts.get(charid, {})
+            if key == 'craft_best':
+                best_value = max(mine.values(), default=0)
+                return (best_value, sum(mine.values())), best_value / 10.0
+            if key == 'craft_total':
+                total = sum(mine.values())
+                return (total, max(mine.values(), default=0)), total / 10.0
+            value = mine.get(int(key[6:]), 0)
+            return (value,), value / 10.0
+        value = totals.get(charid, {}).get(key, 0)
+        return (value,), value
 
     boards = []
-    for key, label, unit in (LEADERBOARDS_WEEK if week else LEADERBOARDS_ALL):
-        scored = [(value_of(key, charid), bot['name'], charid) for charid, bot in bots.items()]
-        scored = sorted((row for row in scored if row[0] > 0), key=lambda row: (-row[0], row[1]))[:limit]
+    groups = [('general', b) for b in (LEADERBOARDS_WEEK if week else LEADERBOARDS_ALL)] +              [('crafting', b) for b in (CRAFT_BOARDS_WEEK if week else CRAFT_BOARDS_ALL)]
+    for group, (key, label, unit) in groups:
+        scored = [score_of(key, charid) + (bot['name'], charid) for charid, bot in bots.items()]
+        scored = sorted((row for row in scored if row[1] > 0), key=lambda row: tuple(-v for v in row[0]) + (row[2],))[:limit]
 
         entries, rank, previous = [], 0, None
-        for index, (value, name, charid) in enumerate(scored):
-            if value != previous:
-                rank, previous = index + 1, value
+        for index, (sort_key, value, name, charid) in enumerate(scored):
+            if sort_key != previous:
+                rank, previous = index + 1, sort_key
             bot = bots[charid]
             title, earned_list = achievements_for(counts.get(charid))
             rarity = title_rarity(earned_list)
+
+            # The Highest level board shows the job that put the bot there.
+            abbr, level = bot['main_abbr'], bot['main_level']
+            if key == 'level' and charid in best:
+                level, abbr = best[charid][0], _abbr(best[charid][2])
+
             entries.append({
                 'rank':       rank,
                 'charid':     charid,
                 'name':       name,
                 'title':      title,
                 'title_rarity': rarity,
-                'main_abbr':  bot['main_abbr'],
-                'main_level': bot['main_level'],
+                'main_abbr':  abbr,
+                'main_level': level,
                 'race':       bot['race'],
                 'face':       bot['face'],
                 'value':      value,
             })
+            if key == 'level' and charid in best:
+                entries[-1]['exp'] = best[charid][1]
+            if key == 'total_level' and charid in job_totals:
+                entries[-1]['jobs'] = job_totals[charid][1]
+            if key == 'craft_best':
+                mine = crafts.get(charid, {})
+                top = max(mine, key=lambda sid: mine[sid]) if mine else None
+                entries[-1]['detail'] = craft_names.get(top, '')
 
-        boards.append({'key': key, 'label': label, 'unit': unit, 'entries': entries})
+        boards.append({'key': key, 'label': label, 'unit': unit, 'group': group, 'entries': entries})
 
     return {'period': 'week' if week else 'all', 'boards': boards}
 
@@ -603,50 +749,32 @@ BASE_JOBS          = {'Warrior', 'Monk', 'White Mage', 'Black Mage', 'Red Mage',
 
 
 def _story_facts(cur, charid):
-    """Everything the storyline needs from the log, in a few queries."""
+    """Everything the storyline needs from the log - its tallies (bot_log_store)."""
     facts = {'created': None, 'nms': [], 'players': [], 'unlocked': [], 'last_foe': None, 'nm_target': None}
+    t = store.tallies(cur, charid).get(charid, {})
 
-    cur.execute(
-        "SELECT ts, data FROM world_bot_log WHERE charid = ? AND event = 'created' ORDER BY id DESC LIMIT 1", (charid,))
-    row = cur.fetchone()
-    if row:
-        facts['created'] = {'ts': row[0], 'data': _json(row[1])}
+    created = t.get('last:created')
+    if created:
+        facts['created'] = {'ts': created['last_ts'], 'data': _json(created['v'])}
 
-    cur.execute(
-        "SELECT JSON_VALUE(data, '$.nm'), COUNT(*) FROM world_bot_log WHERE charid = ? AND event = 'nm_defeated' "
-        "GROUP BY JSON_VALUE(data, '$.nm') ORDER BY MAX(id) DESC LIMIT 5", (charid,))
-    facts['nms'] = [r[0] for r in cur.fetchall() if r[0]]
+    def latest(kind, k):
+        return [v for v, _ in sorted(store.seen(t, kind), key=lambda e: -e[1]['last_id'])[:k]]
 
-    cur.execute(
-        "SELECT JSON_VALUE(data, '$.player') FROM world_bot_log WHERE charid = ? AND event = 'hired' "
-        "GROUP BY JSON_VALUE(data, '$.player') ORDER BY MAX(id) DESC LIMIT 3", (charid,))
-    facts['players'] = [r[0] for r in cur.fetchall() if r[0]]
+    facts['nms']      = latest('nm', 5)
+    facts['players']  = latest('hired', 3)
+    facts['unlocked'] = [_job(int(v)) for v, _ in sorted(store.seen(t, 'unlocked'), key=lambda e: e[1]['first_id'])
+                         if str(v).lstrip('-').isdigit()]
 
-    cur.execute(
-        "SELECT JSON_VALUE(data, '$.job') FROM world_bot_log WHERE charid = ? AND event = 'unlocked_job' ORDER BY id", (charid,))
-    facts['unlocked'] = [_job(int(r[0])) for r in cur.fetchall() if r[0] is not None]
-
-    cur.execute(
-        "SELECT JSON_VALUE(data, '$.foe') FROM world_bot_log WHERE charid = ? AND event = 'died' ORDER BY id DESC LIMIT 1", (charid,))
-    row = cur.fetchone()
-    facts['last_foe'] = row[0] if row and row[0] else None
+    died = t.get('last:died')
+    facts['last_foe'] = died['v'] if died and died['v'] else None
 
     # The NM it last set out after, if it hasn't beaten it since.
-    cur.execute(
-        "SELECT event, JSON_VALUE(data, '$.nm'), JSON_VALUE(data, '$.item') FROM world_bot_log WHERE charid = ? "
-        "AND event IN ('nm_camp', 'nm_defeated', 'nm_ended') ORDER BY id DESC LIMIT 1", (charid,))
-    row = cur.fetchone()
-    if row and row[0] == 'nm_camp' and row[1]:
-        facts['nm_target'] = {'nm': row[1], 'item': row[2]}
+    nm = _json(t['last:nm']['v']) if t.get('last:nm') else {}
+    if nm.get('event') == 'nm_camp' and nm.get('nm'):
+        facts['nm_target'] = {'nm': nm['nm'], 'item': nm.get('item')}
 
-    cur.execute(
-        "SELECT SUM(event = 'ah_sold'), COALESCE(SUM(CASE WHEN event = 'ah_sold' THEN JSON_VALUE(data, '$.price') END), 0), "
-        "SUM(event = 'ah_bought'), SUM(event = 'casket' AND JSON_VALUE(data, '$.chest') = 4), "
-        "COUNT(DISTINCT CASE WHEN event = 'arrived' THEN JSON_VALUE(data, '$.zone_id') END) "
-        "FROM world_bot_log WHERE charid = ?", (charid,))
-    row = cur.fetchone() or [0] * 5
-    facts.update(ah_sold=int(row[0] or 0), ah_gil=int(row[1] or 0), ah_bought=int(row[2] or 0),
-                 gold_caskets=int(row[3] or 0), zones=int(row[4] or 0))
+    facts.update(ah_sold=store.n(t, 'ev:ah_sold'), ah_gil=store.s(t, 'sum:ah_sold:price'), ah_bought=store.n(t, 'ev:ah_bought'),
+                 gold_caskets=store.n(t, 'cnt:gold_casket'), zones=len(store.seen(t, 'zone')))
     return facts
 
 
@@ -821,6 +949,157 @@ def _all_bots(cur):
     return profiles
 
 
+# ── Personality, allies and rivals (scripts/globals/worldbots_relations.lua) ──
+#
+# Kept as char vars on each bot: WB_P_* its five traits (0..100), WB_R_<other>
+# how it feels about another bot (x10, -1000..1000), WB_RN_<other> parties
+# they've shared. Feelings can be one-sided; "mutual" is the average of both.
+
+TRAITS = [
+    # key, char var, low end, high end
+    ('sociable',    'WB_P_SOC', 'Loner',            'Sociable'),
+    ('competitive', 'WB_P_CMP', 'Easygoing',        'Competitive'),
+    ('loyal',       'WB_P_LOY', 'Fickle',           'Loyal'),
+    ('reckless',    'WB_P_RCK', 'Careful',          'Reckless'),
+    ('greedy',      'WB_P_GRD', 'Generous',         'Greedy'),
+]
+
+# The label for a bot's strongest trait, at the high and the low end.
+_PERSONALITY_LABELS = {
+    'sociable':    ('Social Butterfly',    'Lone Wolf'),
+    'competitive': ('Glory Hound',         'Easygoing Soul'),
+    'loyal':       ('Steadfast Friend',    'Fair-Weather Friend'),
+    'reckless':    ('Daredevil',           'Careful Planner'),
+    'greedy':      ('Gil Hoarder',         'Generous Heart'),
+}
+
+_TRAIT_PHRASES = {
+    'sociable':    ('loves company and is always looking for a party', 'would rather go it alone'),
+    'competitive': ('hates being outdone', "doesn't mind who's ahead"),
+    'loyal':       ('sticks by friends through a bad day', 'forgets friends after one bad day'),
+    'reckless':    ("pulls before everyone's ready", 'waits until everyone is topped up'),
+    'greedy':      ('keeps a close eye on their gil', 'is generous with their time'),
+}
+
+RELATIONS_SHOWN = 3
+AFFINITY_SCALE = 10  # stored as affinity x10
+
+
+def describe_personality(traits):
+    """{'sociable': 0..100, ...} -> label, blurb and the traits for display."""
+    if not traits:
+        return None
+
+    ranked = sorted(TRAITS, key=lambda t: abs(traits.get(t[0], 50) - 50), reverse=True)
+    top = ranked[0][0]
+    high = traits.get(top, 50) >= 50
+    label = _PERSONALITY_LABELS[top][0 if high else 1]
+
+    phrases = []
+    for key, _, _, _ in ranked[:2]:
+        if abs(traits.get(key, 50) - 50) >= 15:
+            phrases.append(_TRAIT_PHRASES[key][0 if traits.get(key, 50) >= 50 else 1])
+
+    return {
+        'label':  label,
+        'blurb':  ('Someone who ' + ' and '.join(phrases) + '.') if phrases else 'Hard to pin down - a bit of everything.',
+        'traits': [{'key': key, 'value': traits.get(key, 50), 'low': low, 'high': hi} for key, _, low, hi in TRAITS],
+    }
+
+
+def _relations(cur, charid):
+    """The bot's personality and its closest friends and worst rivals."""
+    cur.execute("SELECT varname, value FROM char_vars WHERE charid = ? AND varname LIKE 'WB%'", (charid,))
+    traits, mine, parties = {}, {}, {}
+    trait_vars = {var: key for key, var, _, _ in TRAITS}
+    personality_set = False
+    for name, value in cur.fetchall():
+        if name in trait_vars:
+            traits[trait_vars[name]] = value
+        elif name == 'WB_P_SET':
+            personality_set = bool(value)
+        elif name.startswith('WB_RN_'):
+            parties[_int(name[6:])] = value
+        elif name.startswith('WB_R_'):
+            mine[_int(name[5:])] = value / AFFINITY_SCALE
+
+    # How the others feel about this bot.
+    cur.execute('SELECT charid, value FROM char_vars WHERE varname = ?', ('WB_R_%d' % charid,))
+    theirs = {other: value / AFFINITY_SCALE for other, value in cur.fetchall()}
+
+    others = [o for o in set(mine) | set(theirs) if o and o != charid]
+    people = []
+    if others:
+        marks = ', '.join('?' for _ in others)
+        cur.execute(
+            'SELECT c.charid, c.charname, cs.mjob, cs.mlvl, (s.charid IS NOT NULL) FROM chars c'
+            ' LEFT JOIN char_stats cs ON cs.charid = c.charid'
+            ' LEFT JOIN accounts_sessions s ON s.charid = c.charid'
+            ' WHERE c.charid IN (' + marks + ')', tuple(others))
+        for other, name, mjob, mlvl, online in cur.fetchall():
+            a, b = mine.get(other, 0.0), theirs.get(other, 0.0)
+            people.append({
+                'charid':    other,
+                'name':      name,
+                'main_abbr': _abbr(mjob),
+                'main_level': mlvl or 0,
+                'online':    bool(online),
+                'mine':      round(a, 1),   # how this bot feels about them
+                'theirs':    round(b, 1),   # how they feel about this bot
+                'mutual':    round((a + b) / 2, 1),
+                'parties':   parties.get(other, 0),
+            })
+
+    friends = sorted((p for p in people if p['mutual'] > 0), key=lambda p: -p['mutual'])[:RELATIONS_SHOWN]
+    rivals  = sorted((p for p in people if p['mutual'] < 0), key=lambda p: p['mutual'])[:RELATIONS_SHOWN]
+    import linkshells  # (imports this module)
+    return {
+        'personality': describe_personality(traits) if personality_set else None,
+        'friends':     friends,
+        'rivals':      rivals,
+        'linkshell':   linkshells.linkshell_of(cur, charid),
+        'feuds':       _feuds(cur, charid),
+    }
+
+
+FEUDS_SHOWN = 5
+
+
+def _feuds(cur, charid):
+    """Its feuds (worldbots_relations.lua 'feud' events, either side): per
+    rival, the head-to-head - wins (NM and level races), jabs (laughing at a
+    fall) - and the latest incident."""
+    cur.execute("SELECT ts, charid, message, data FROM world_bot_log WHERE event = 'feud' "
+                "AND (charid = ? OR JSON_VALUE(data, '$.otherId') = ?) ORDER BY ts", (charid, charid))
+    rows = {}
+    for ts, cid, message, raw in cur.fetchall():
+        d = _json(raw)
+        other = d.get('otherId') if cid == charid else cid
+        if not other:
+            continue
+        r = rows.setdefault(int(other), {'charid': int(other), 'mine': 0, 'theirs': 0, 'incidents': 0, 'last': '', 'ts': 0})
+        r['incidents'] += 1
+        scored = int(d.get('won') or 0) or d.get('kind') in ('mock', 'snub')
+        if scored:
+            r['mine' if cid == charid else 'theirs'] += 1
+        r['last'], r['ts'] = message, ts
+    top = sorted(rows.values(), key=lambda r: (-r['incidents'], -r['ts']))[:FEUDS_SHOWN]
+    if top:
+        marks = ','.join('?' * len(top))
+        cur.execute('SELECT charid, charname FROM chars WHERE charid IN (%s)' % marks, tuple(r['charid'] for r in top))
+        names = dict(cur.fetchall())
+        for r in top:
+            r['name'] = names.get(r['charid'], '?')
+    return top
+
+
+def _int(text):
+    try:
+        return int(text)
+    except ValueError:
+        return 0
+
+
 def _one_bot(cur, charid):
     profiles = _bot_profiles(cur, charid)
     if not profiles:
@@ -830,12 +1109,27 @@ def _one_bot(cur, charid):
     events        = _fetch_events(cur, charid=charid, limit=50)
     bot['status'] = describe_now(events)
     bot['jobs']   = _job_levels(cur, charid)
+    bot['level_cap'] = LEVEL_CAP  # the job bars fill to this
     bot['stats']  = _stats(cur, charid)
     bot['events'] = events
     bot['title'], bot['achievements'] = achievements_for(_achievement_counts(cur, charid).get(charid))
     bot['title_rarity'] = title_rarity(bot['achievements'])
+    # The full catalogue (achievements.py): score, rank and the rarest earned,
+    # for the profile's summary - the Achievements tab has the rest.
+    import achievements
+    full = achievements.achievements_of(cur, charid)
+    if full:
+        earned = sorted((i for i in full['items'] if i['earned']), key=lambda i: -i['points'])
+        bot['achievement_score'] = full['score']
+        bot['achievement_summary'] = {
+            'score': full['score'], 'earned': full['earned'], 'total': full['total'], 'rank': full['rank'],
+            'bots': full['bots'], 'top': [{k: i[k] for k in ('name', 'desc', 'points', 'share', 'rarity')} for i in earned[:6]],
+        }
     bot['progress'] = character_progress(cur, charid)
     bot['story']    = build_story(bot, _story_facts(cur, charid), bot['achievements'], progress=bot['progress'])
+    bot['relations'] = _relations(cur, charid)
+    import hall_of_fame  # (imports db only, but keep it lazy like linkshells)
+    bot['hall'] = hall_of_fame.honours_of(cur, charid)
     return bot
 
 
@@ -858,6 +1152,15 @@ def api_bots_leaderboards():
     period = request.args.get('period', default='all')
     limit  = request.args.get('limit', default=10, type=int)
     return jsonify(_with_connection(lambda cur: leaderboards(cur, period=period, limit=limit)))
+
+
+@bots.route('/api/bots/<int:charid>/achievements')
+def api_bot_achievements(charid):
+    import achievements
+    result = _with_connection(lambda cur: achievements.achievements_of(cur, charid))
+    if result is None:
+        abort(404)
+    return jsonify(result)
 
 
 @bots.route('/api/bots/<int:charid>')
@@ -922,8 +1225,150 @@ def _live(cur, charid):
         for line in snapshot.get('lines', []):
             line['zone'] = names.get(line.get('to'), 'Zone {}'.format(line.get('to')))
         snapshot['zone'] = names.get(live[1], 'Zone {}'.format(live[1]))
+        camp = snapshot.get('camp')
+        if isinstance(camp, dict) and camp.get('zone_id'):
+            camp['zone'] = names.get(camp['zone_id'], 'Zone {}'.format(camp['zone_id']))
         result.update(snapshot=snapshot, age=now - live[0], live=now - live[0] <= LIVE_STALE_SEC)
+        line_dest = {l['id']: l.get('to') for l in snapshot.get('lines', []) if 'id' in l}
+        result['thoughts'] = [dict(t, text=battle_log.humanize_thought(t['text'], names, line_dest))
+                              for t in _thoughts(snapshot.get('ai'), live[0]) if not _REDUNDANT_THOUGHT.match(t['text'])]
+        result['battle'] = battle_log.render(cur, snapshot.pop('battle', None), charid)
+    result['exp'] = _exp_progress(cur, charid)
+    result['jobs'] = _job_summary(cur, charid)
+    result['bonds'] = _bonds(cur, charid)
     return result
+
+
+BOND_AT = 20  # affinity (either way) that tags someone nearby as a friend or rival
+
+
+def _bonds(cur, charid):
+    """charid -> 'friend' / 'rival' for everyone this bot feels strongly about
+    (char var WB_R_<id>, affinity x10 - worldbots_relations.lua)."""
+    cur.execute(r"SELECT CAST(SUBSTRING(varname, 6) AS UNSIGNED), value FROM char_vars "
+                r"WHERE charid = ? AND varname REGEXP '^WB_R_[0-9]+$' AND (value >= ? OR value <= ?)",
+                (charid, BOND_AT * 10, -BOND_AT * 10))
+    return {str(other): ('friend' if value > 0 else 'rival') for other, value in cur.fetchall()}
+
+
+# -- Following (a viewer's followed bots, kept in their browser) --------------
+
+FOLLOW_MAX = 30
+# What makes a followed bot's "latest news" (everyday loot and gear swaps would drown it).
+FOLLOW_NEWS = ('level_up', 'new_gear', 'died', 'nm_defeated', 'nm_camp', 'joined', 'formed', 'celebrated',
+               'gathering', 'feud', 'changed_job', 'unlocked_job', 'casket', 'artifact', 'craft_rank_up',
+               'founded', 'second_career', 'friends_called', 'unlocked_subjob', 'poached', 'mentoring', 'mentored')
+
+
+def _following(cur, ids):
+    if not ids:
+        return []
+    marks = ','.join('?' * len(ids))
+    names = _zone_name_map(cur)  # (first: it may use the cursor)
+    cur.execute('SELECT c.charid, c.charname, c.pos_zone, cs.mlvl, cs.mjob, cs.slvl, cs.sjob, cl.race, cl.face, '
+                '(s.charid IS NOT NULL) FROM chars c INNER JOIN world_bots w ON w.charid = c.charid '
+                'LEFT JOIN char_stats cs ON cs.charid = c.charid LEFT JOIN char_look cl ON cl.charid = c.charid '
+                'LEFT JOIN accounts_sessions s ON s.charid = c.charid WHERE c.charid IN (%s)' % marks, tuple(ids))
+    out = {}
+    for cid, name, zone, mlvl, mjob, slvl, sjob, race, face, online in cur.fetchall():
+        out[cid] = {'charid': cid, 'name': name, 'race': race, 'face': face, 'online': bool(online),
+                    'zone': names.get(zone, ''), 'level': mlvl or 0,
+                    'job': _abbr(mjob) + ('/' + _abbr(sjob) if sjob else ''), 'latest': None}
+    news = ','.join('?' * len(FOLLOW_NEWS))
+    stamp = lambda ts: int(ts.timestamp()) if hasattr(ts, 'timestamp') else int(ts)
+    for cid, bot in out.items():
+        cur.execute('SELECT ts, message FROM world_bot_log WHERE charid = ? AND event IN (%s) '
+                    'ORDER BY id DESC LIMIT 1' % news, (cid,) + FOLLOW_NEWS)
+        row = cur.fetchone()
+        if row:
+            bot['latest'] = {'ts': stamp(row[0]), 'message': row[1]}
+        if bot['online']:  # its current plan: the newest goal_* decision
+            cur.execute("SELECT ts, message FROM world_bot_log WHERE charid = ? AND category = 'travel' "
+                        "AND event REGEXP '^goal_' ORDER BY id DESC LIMIT 1", (cid,))
+            row = cur.fetchone()
+            if row:
+                bot['doing'] = {'ts': stamp(row[0]), 'message': row[1]}
+    return [out[i] for i in ids if i in out]
+
+
+@bots.route('/api/bots/following')
+def api_bots_following():
+    raw = request.args.get('ids', '')
+    ids = []
+    for part in raw.split(','):
+        if part.strip().isdigit() and int(part) not in ids:
+            ids.append(int(part))
+    return jsonify({'bots': _with_connection(lambda cur: _following(cur, ids[:FOLLOW_MAX]))})
+
+
+def _job_summary(cur, charid):
+    """The watch page's Jobs card: every job it has levelled, which it plays now
+    (main / support), and the ones it's working towards - its career and a
+    second career (worldbots_jobs.lua: char var [WB]Career2, 99 = none)."""
+    cur.execute('SELECT cs.mjob, cs.sjob, w.career_job FROM char_stats cs INNER JOIN world_bots w ON w.charid = cs.charid'
+                ' WHERE cs.charid = ?', (charid,))
+    row = cur.fetchone()
+    if not row:
+        return None
+    main, sub, career = row
+    cur.execute("SELECT value FROM char_vars WHERE charid = ? AND varname = '[WB]Career2'", (charid,))
+    second = cur.fetchone()
+    second = second[0] if second and 0 < second[0] < len(JOB_ABBR) else 0
+
+    levels = _job_levels(cur, charid)
+    return {
+        'main':   _abbr(main),
+        'sub':    _abbr(sub),
+        'career': _abbr(career),
+        'second': _abbr(second),
+        'levels': [{'abbr': j['abbr'], 'job': j['job'], 'level': j['level']} for j in levels],
+    }
+
+
+# Combat actions the battle log already shows by name (older AI traces).
+_REDUNDANT_THOUGHT = re.compile(r'^(weapon skill \d+|job ability \d+|spell)$')
+_THOUGHT_RE = re.compile(r'^>\s*(\d{1,2}):(\d{2}):(\d{2})\s+(.*)$')
+
+
+def _thoughts(ai, snapshot_ts):
+    """The bot's recent decisions from its live snapshot's AI trace ("... |
+    > 21:15:39 could not reach zone line ... | > 21:16:39 new goal: ..."), as
+    [{ts, text}] oldest first. The trace stamps them with the map server's
+    local clock (this machine's), so each is the latest such time at or
+    before the snapshot."""
+    if not ai:
+        return []
+
+    taken = datetime.datetime.fromtimestamp(snapshot_ts)
+    out = []
+    for part in str(ai).split(' | '):
+        m = _THOUGHT_RE.match(part.strip())
+        if not m:
+            continue
+        h, mi, se, text = int(m.group(1)), int(m.group(2)), int(m.group(3)), m.group(4).strip()
+        when = taken.replace(hour=h, minute=mi, second=se, microsecond=0)
+        if when > taken + datetime.timedelta(seconds=5):
+            when -= datetime.timedelta(days=1)  # before midnight
+        out.append({'ts': int(when.timestamp()), 'text': text})
+    return out
+
+
+def _exp_progress(cur, charid):
+    """The main job's EXP toward its next level, by its true level (char_exp is
+    saved on every gain, so this is live). None if unknown; 'tnl' is 0 at max level."""
+    cur.execute(
+        'SELECT cs.mjob, {level}, CAST(ELT(cs.mjob, {exp}) AS UNSIGNED), ex.limits FROM char_stats cs{join} '
+        'LEFT JOIN char_exp ex ON ex.charid = cs.charid WHERE cs.charid = ?'.format(
+            level=TRUE_LEVEL, join=TRUE_LEVEL_JOIN, exp=', '.join('ex.' + j for j in JOB_COLUMNS)),
+        (charid,))
+    row = cur.fetchone()
+    if not row or row[2] is None:
+        return None
+
+    level = int(row[1])
+    cur.execute('SELECT exp FROM exp_base WHERE level = ?', (level + 1,))  # exp_base row N+1 = TNL at level N
+    tnl = cur.fetchone()
+    return {'level': level, 'exp': int(row[2]), 'tnl': int(tnl[0]) if tnl and level < LEVEL_CAP else 0}
 
 
 def _zone_layout(cur, zone_id):
@@ -932,11 +1377,18 @@ def _zone_layout(cur, zone_id):
     if zone_id in _zone_layouts:
         return _zone_layouts[zone_id]
 
-    cur.execute(
-        'SELECT mobname, minLevel, maxLevel, pos_x, pos_z FROM mob_spawn_points '
-        'WHERE ((mobid >> 12) & 0xFFF) = ? AND pos_x != 0 AND pos_z != 0', (zone_id,))
-    spawns = [{'name': _zone_name(r[0]), 'min': r[1], 'max': r[2], 'x': round(float(r[3]), 1), 'z': round(float(r[4]), 1)}
-              for r in cur.fetchall()]
+    # The spawns the map server places (data/zones/<zone>/mobs.yaml - mobdata.py).
+    zone = mobdata.zone_mobs(cur, zone_id)
+    spawns = []
+    for spawn in zone['spawns'].values():
+        at, name = spawn.get('at'), spawn.get('template')
+        if not name or not isinstance(at, (list, tuple)) or len(at) < 3 or (not at[0] and not at[2]) or tuple(at[:3]) == (1, 1, 1):
+            continue  # no position, or a placeholder scripts move at runtime (fished-up mobs...)
+        tpl = zone['templates'].get(name) or {}
+        min_lv, max_lv = mobdata.levels(spawn)
+        label = spawn.get('display_name') or tpl.get('display_name') or re.sub(r'_?\[[^\]]*\]$', '', name)
+        spawns.append({'name': _zone_name(label), 'min': min_lv, 'max': max_lv,
+                       'x': round(float(at[0]), 1), 'z': round(float(at[2]), 1)})
     layout = {'zone_id': zone_id, 'zone': _zone_name_map(cur).get(zone_id, 'Zone {}'.format(zone_id)), 'spawns': spawns}
     _zone_layouts[zone_id] = layout
     return layout
@@ -1018,6 +1470,9 @@ def api_bot_inventory(charid):
     return jsonify(result)
 
 
+BOT_AH_LIST_LIMIT = 15  # settings/default/map.lua WORLDBOTS_AH_LIST_LIMIT
+
+
 def _auctions(cur, charid):
     """The bot's Auction House picture for the live view: active listings
     (with whether someone else lists the same thing cheaper - the cheapest
@@ -1042,12 +1497,17 @@ def _auctions(cur, charid):
             'cheapest_other': int(cheapest) if cheapest is not None else None, 'on_sale': int(on_sale or 0),
         })
 
+    # Its sales, from the Auction House's own record: who bought, for how much.
     cur.execute(
-        "SELECT ts, JSON_VALUE(data, '$.item_id'), JSON_VALUE(data, '$.item'), JSON_VALUE(data, '$.price') "
-        "FROM world_bot_log WHERE charid = ? AND event = 'ah_sold' ORDER BY ts DESC, id DESC LIMIT 6", (charid,))
-    sales = [{'ts': r[0], 'item_id': int(r[1] or 0), 'name': r[2] or '', 'price': int(r[3] or 0)} for r in cur.fetchall()]
+        'SELECT a.sell_date, a.itemid, ib.name, a.sale, a.buyer_name, a.stack, ib.stackSize '
+        'FROM auction_house a LEFT JOIN item_basic ib ON ib.itemid = a.itemid '
+        'WHERE a.seller = ? AND a.sale > 0 ORDER BY a.sell_date DESC, a.id DESC LIMIT 6', (charid,))
+    sales = [{'ts': int(ts or 0), 'item_id': int(item_id or 0), 'name': _item_label(name) or 'Item #{}'.format(item_id),
+              'price': int(price or 0), 'buyer': buyer or '', 'stack': bool(stack),
+              'quantity': int(stack_size or 1) if stack else 1}
+             for ts, item_id, name, price, buyer, stack, stack_size in cur.fetchall()]
 
-    return {'charid': charid, 'purse': int(row[0] or 0), 'listings': listings, 'limit': 7, 'recent_sales': sales}
+    return {'charid': charid, 'purse': int(row[0] or 0), 'listings': listings, 'limit': BOT_AH_LIST_LIMIT, 'recent_sales': sales}
 
 
 def _market(cur):
@@ -1115,11 +1575,11 @@ def _party(cur, charid):
         where, param = 'p.partyid = ?', party_id
 
     cur.execute(
-        'SELECT p.partyid, p.charid, p.partyflag, c.charname, cs.mjob, cs.mlvl, cs.sjob, cs.slvl, z.name,'
-        ' (w.charid IS NOT NULL) AS is_bot, (s.charid IS NOT NULL) AS online'
+        'SELECT p.partyid, p.charid, p.partyflag, c.charname, cs.mjob, ' + TRUE_LEVEL + ', cs.sjob, cs.slvl, z.name,'
+        ' (w.charid IS NOT NULL) AS is_bot, (s.charid IS NOT NULL) AS online, cs.mlvl'
         ' FROM accounts_parties p'
         ' INNER JOIN chars c ON c.charid = p.charid'
-        ' LEFT JOIN char_stats cs ON cs.charid = p.charid'
+        ' LEFT JOIN char_stats cs ON cs.charid = p.charid' + TRUE_LEVEL_JOIN +
         ' LEFT JOIN zone_settings z ON z.zoneid = c.pos_zone'
         ' LEFT JOIN world_bots w ON w.charid = p.charid'
         ' LEFT JOIN accounts_sessions s ON s.charid = p.charid'
@@ -1128,12 +1588,13 @@ def _party(cur, charid):
     )
 
     parties = {}
-    for pid, cid, flag, name, mjob, mlvl, sjob, slvl, zone, is_bot, online in cur.fetchall():
+    for pid, cid, flag, name, mjob, mlvl, sjob, slvl, zone, is_bot, online, eff in cur.fetchall():
         parties.setdefault(pid, []).append({
             'charid':     cid,
             'name':       name,
             'main_abbr':  _abbr(mjob),
             'main_level': mlvl or 0,
+            'synced_level': eff if eff and mlvl and eff < mlvl else None,
             'sub_abbr':   _abbr(sjob),
             'sub_level':  slvl or 0,
             'zone':       _zone_name(zone),
@@ -1144,9 +1605,131 @@ def _party(cur, charid):
             'me':         cid == charid,
         })
 
+    import hall_of_fame
+    fame = hall_of_fame.medals_of(cur, [m['charid'] for ms in parties.values() for m in ms])
+    for ms in parties.values():
+        for m in ms:
+            medals = fame.get(m['charid'], [0, 0, 0])
+            m['hall_medals'] = medals                                   # [golds, silvers, bronzes]
+            m['hall_best']   = next((i + 1 for i, n in enumerate(medals) if n), 0)
+
     # The bot's own party first, then the rest of the alliance.
     ordered = sorted(parties.items(), key=lambda kv: kv[0] != party_id)
     return {'charid': charid, 'parties': [members for _, members in ordered]}
+
+
+_PUPPET_PARTS = None
+
+# What an attachment's modifiers do, for its tooltip (watch.html): label and
+# how to show the number. 'pct100': hundredths of a percent (DMGPHYS -500 = -5%).
+_AUTO_MOD_LABELS = {
+    'ACC': ('Accuracy', ''), 'RACC': ('Ranged accuracy', ''), 'MACC': ('Magic accuracy', ''),
+    'ATTP': ('Attack', '%'), 'RATTP': ('Ranged attack', '%'), 'MATT': ('Magic attack', ''),
+    'EVA': ('Evasion', ''), 'MDEF': ('Magic defense', ''), 'ENMITY': ('Enmity', ''),
+    'DMGPHYS': ('Physical damage taken', 'pct100'), 'CRITHITRATE': ('Critical hit rate', '%'),
+    'DOUBLE_ATTACK': ('Double Attack', '%'), 'STORETP': ('Store TP', ''), 'STATUSRES': ('Status resistance', ''),
+    'SKILLCHAINBONUS': ('Skillchain damage', '%'), 'SHIELDBLOCKRATE': ('Shield block rate', '%'),
+    'RANGED_DMG_RATING': ('Ranged damage', ''), 'MAIN_DMG_RATING': ('Weapon damage', ''),
+    'OCCULT_ACUMEN': ('Occult Acumen', ''), 'MAGIC_DAMAGE': ('Magic damage', ''),
+    'MAGIC_BURST_BONUS_UNCAPPED': ('Magic burst damage', '%'), 'ELEMENTAL_CELERITY': ('Elemental casting time', '-%'),
+    'AUTO_SHIELD_BASH_DELAY': ('Shield Bash recast', '-s'), 'AUTO_PERFORMANCE_BOOST': ('Performance', '%'),
+    'AUTO_MAGIC_COOLDOWN': ('Spell recast', '-%'), 'AUTO_HEALING_THRESHOLD': ('Cures party members below HP', '%'),
+    'AUTO_HEALING_DELAY': ('Cure recast', '-s'), 'WEAPONSKILL_DAMAGE_BASE': ('Weapon skill damage', '%'),
+    'SHIELD_BASH': ('Shield Bash damage', ''), 'MP_COST_REDUCTION': ('Spell MP cost', '-%'), 'FASTCAST': ('Fast Cast', '%'),
+    'DOUBLE_SHOT_RATE': ('Double Shot', '%'), 'COUNTER': ('Counter', '%'), 'CONSERVE_MP': ('Conserve MP', '%'),
+    'COMBAT_SKILLUP_RATE': ('Combat skill-up rate', '%'), 'BURDEN_DECAY': ('Burden decay', ''),
+    'AUTO_STEAM_JACKET_REDUCTION': ('Repeated damage taken', '-%'), 'AUTO_SHIELD_BASH_SLOW': ('Shield Bash Slow', '%'),
+    'AUTO_SCHURZEN': ('Survives a fatal blow', ''), 'AUTO_SCAN_RESISTS': ('Reads enemy resistances', ''),
+    'AUTO_RANGED_DELAY': ('Ranged attack recast', '-s'), 'AUTO_MAB_COEFFICIENT': ('Magic damage', '%'),
+    'AUTO_EQUALIZER': ('Damage taken absorbed', '%'), 'AUTO_DECISION_DELAY': ('Acts faster', ''),
+    'AUTO_ANALYZER': ('Learns enemy TP moves', ''), 'AUTO_RANGED_DAMAGEP': ('Ranged damage', '%'),
+    'REGEN': ('Regen', ''), 'REFRESH': ('Refresh', ''),
+}
+
+
+def _auto_effects():
+    """xi.automaton.attachmentModifiers (scripts/globals/automaton.lua):
+    attachment script name -> [{'label', 'values'}] - the bonus at 0, 1, 2 and
+    3 maneuvers of the attachment's element (None: it scales by level)."""
+    import os
+    path = os.path.normpath(os.path.join(os.path.dirname(__file__), '..', '..', 'scripts', 'globals', 'automaton.lua'))
+    try:
+        text = open(path, encoding='utf-8').read()
+    except OSError:
+        return {}
+    start = text.find('xi.automaton.attachmentModifiers')
+    end = text.find('\n}', start)
+    out, current = {}, None
+    for line in text[start:end].splitlines():
+        m = re.match(r"\s*\['([^']+)'\s*\]", line)
+        if m:
+            current = m.group(1)
+            out[current] = []
+        for mod, vals in re.findall(r'xi\.mod\.([A-Z0-9_]+),\s*values\s*=\s*\{([^}]*)\}', line):
+            if current is None:
+                continue
+            label, unit = _AUTO_MOD_LABELS.get(mod, (mod.replace('AUTO_', '').replace('_', ' ').capitalize(), ''))
+            nums = []
+            for v in vals.split(','):
+                v = v.strip()
+                nums.append(None if v in ('', 'nil') else int(v))
+            if unit == 'pct100':
+                nums = [None if n is None else n / 100 for n in nums]
+                unit = '%'
+            out[current].append({'label': label, 'unit': unit, 'values': nums})
+    return out
+
+
+_ELEMENT_NAMES = ['Fire', 'Ice', 'Wind', 'Earth', 'Thunder', 'Water', 'Light', 'Dark']
+
+
+def _auto_note(script):
+    """What an attachment's own script says it does (its header comment), or
+    the ability it uses - for the ones automaton.lua's table doesn't cover."""
+    import os
+    path = os.path.normpath(os.path.join(os.path.dirname(__file__), '..', '..', 'scripts', 'actions', 'abilities',
+                                         'pets', 'attachments', script + '.lua'))
+    try:
+        text = open(path, encoding='utf-8').read()
+    except OSError:
+        return None
+    for line in text.splitlines():
+        line = line.strip()
+        if not line.startswith('--'):
+            break
+        body = line.lstrip('-').strip()
+        if body and not body.startswith('@') and not body.lower().startswith(('attachment:', 'http')) and 'handled in' not in body.lower():
+            return body
+    m = re.search(r'xi\.mobSkill\.([A-Z0-9_]+)_AUTOMATON', text)
+    return 'Uses {}.'.format(m.group(1).replace('_', ' ').title()) if m else None
+
+
+def _puppet_parts(cur):
+    """Automaton heads, frames and attachments (item_puppet): name, slot
+    (1 head, 2 frame, 3 attachment) and per-element value - capacity given by
+    a head/frame, cost for an attachment - one hex digit each, fire..dark -
+    and for an attachment what it does (effects, from automaton.lua)."""
+    global _PUPPET_PARTS
+    if _PUPPET_PARTS is None:
+        effects = _auto_effects()
+        cur.execute('SELECT itemid, name, slot, element FROM item_puppet')
+        _PUPPET_PARTS = {}
+        for i, n, sl, el in cur.fetchall():
+            part = {'name': _item_label(n), 'slot': int(sl), 'element': [(int(el) >> (4 * k)) & 0xF for k in range(8)]}
+            if int(sl) == 3:
+                script = 'tension_spring_v' if n == 'ten._spring_v' else n  # (item_puppet abbreviates it)
+                if effects.get(script):
+                    part['effects'] = effects[script]
+                note = _auto_note(script)
+                if note:
+                    part['note'] = note
+            _PUPPET_PARTS[int(i)] = part
+    return _PUPPET_PARTS
+
+
+@bots.route('/api/automaton-parts')
+def api_automaton_parts():
+    return jsonify({'parts': _with_connection(_puppet_parts)})
 
 
 @bots.route('/api/bots/<int:charid>/party')
@@ -1180,3 +1763,106 @@ def bots_page():
 @bots.route('/bots/<int:charid>')
 def bot_page(charid):
     return redirect('/bot.html?id={}'.format(charid))
+
+
+# ── Monster card (watch.html: click a monster on the map) ────────────────────
+
+JOB_ABBR = ['', 'WAR', 'MNK', 'WHM', 'BLM', 'RDM', 'THF', 'PLD', 'DRK', 'BST', 'BRD', 'RNG', 'SAM', 'NIN', 'DRG',
+            'SMN', 'BLU', 'COR', 'PUP', 'DNC', 'SCH', 'GEO', 'RUN']
+
+# mob_family_system.detects bits (EMobDetect)
+DETECTS = [(0x01, 'Sight'), (0x02, 'Sound'), (0x04, 'Low HP'), (0x20, 'Magic'), (0x40, 'Weapon skills'),
+           (0x80, 'Job abilities'), (0x100, 'Scent')]
+
+_mob_cards = {}  # mob id -> card (static data, cached for the process)
+_item_ids  = {}  # item_basic name -> id
+
+
+def _item_id(cur, name):
+    if not _item_ids:
+        cur.execute('SELECT itemid, name FROM item_basic')
+        for item_id, item_name in cur.fetchall():
+            _item_ids.setdefault((item_name or '').lower(), int(item_id))
+    return _item_ids.get((name or '').lower())
+
+
+def _as_list(value):
+    if value is None:
+        return []
+    return list(value) if isinstance(value, (list, tuple)) else [value]
+
+
+def _mob_card(cur, mob_id):
+    """Static facts about a monster for its card, from the data the map server
+    loads (data/zones/<zone>/mobs.yaml - mobdata.py): levels, species, jobs,
+    behaviour, respawn, immunities, and what it drops (rates in percent)."""
+    if mob_id in _mob_cards:
+        return _mob_cards[mob_id]
+
+    found = mobdata.mob(cur, mob_id)
+    if found is None:
+        return None
+    spawn, tpl, template_name, zone_id = found
+
+    attrs     = tpl.get('attributes') or {}
+    behaviors = attrs.get('behaviors') or {}
+    spawning  = attrs.get('spawn') or {}
+    stats     = attrs.get('stats') or {}
+    resists   = attrs.get('resists') or {}
+    jobs      = [str(j).upper() for j in _as_list(attrs.get('jobs'))]
+    min_lv, max_lv = mobdata.levels(spawn)
+
+    def item(name, rate):
+        item_id = _item_id(cur, name)
+        return {'item_id': item_id or 0, 'name': _item_label(name), 'rate': round(rate / 10.0, 2)}
+
+    loot   = tpl.get('loot') or {}
+    drops  = {'normal': [], 'groups': [], 'steal': [], 'despoil': []}
+    for roll in loot.get('drops') or []:
+        rate = mobdata.chance_per_1000(roll.get('chance'))
+        one_of = roll.get('one_of')
+        if not one_of:
+            if roll.get('item') and roll.get('item') != 'nothing':
+                drops['normal'].append(item(roll['item'], rate))
+            continue
+        # One roll, one of these by weight (a plain list: equal weights).
+        weights = one_of if isinstance(one_of, dict) else {name: 1 for name in one_of}
+        total = sum(float(w or 0) for w in weights.values()) or 1.0
+        drops['groups'].append({'rate': round(rate / 10.0, 2), 'items': [
+            item(name, rate * float(w or 0) / total) for name, w in weights.items() if name != 'nothing']})
+    drops['steal'] = [dict(item(name, 0), rate=None) for name in _as_list(loot.get('steal'))]
+    despoil = loot.get('despoil') or {}
+    drops['despoil'] = [dict(item(name, 0), rate=None) for name in (despoil if isinstance(despoil, dict) else _as_list(despoil))]
+
+    types  = [str(t) for t in _as_list(tpl.get('type'))]
+    spawns = [str(t) for t in _as_list(spawning.get('type'))]
+    name   = spawn.get('display_name') or tpl.get('display_name') or re.sub(r'_?\[[^\]]*\]$', '', template_name)
+    card = {
+        'mob_id': mob_id,
+        'name': _zone_name(name),
+        'min_level': min_lv, 'max_level': max_lv,
+        'job': jobs[0] if jobs else None,
+        'sub': jobs[1] if len(jobs) > 1 and jobs[1] != jobs[0] else None,
+        'family': _item_label(tpl.get('species')) or None,
+        'ecosystem': None,
+        'aggressive': bool(behaviors.get('aggressive')),
+        'links': bool(behaviors.get('links')),
+        'true_detection': bool(behaviors.get('true_detection')),
+        'detects': [],
+        'notorious': 'notorious' in types,
+        'respawn_sec': int(spawning.get('respawn') or 0),
+        'spawn': [s.replace('_', ' ') for s in spawns],
+        'hp': int(stats.get('hp') or 0),
+        'immune': [str(s).replace('_', ' ') for s in _as_list(resists.get('immune_status'))],
+        'drops': drops,
+    }
+    _mob_cards[mob_id] = card
+    return card
+
+
+@bots.route('/api/mobs/<int:mob_id>')
+def api_mob(mob_id):
+    card = _with_connection(lambda cur: _mob_card(cur, mob_id))
+    if card is None:
+        abort(404)
+    return jsonify(card)

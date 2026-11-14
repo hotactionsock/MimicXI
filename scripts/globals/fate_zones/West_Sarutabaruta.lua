@@ -1,4 +1,4 @@
-﻿-----------------------------------
+-----------------------------------
 -- FATE Zone: West Sarutabaruta
 -- Zone ID: 115
 -- Loot rates are out of 1000:
@@ -11,7 +11,7 @@ xi.fate.zones = xi.fate.zones or {}
 xi.fate.zones[xi.zone.WEST_SARUTABARUTA] =
 {
     zoneName    = "West_Sarutabaruta",
-    spawnChance = 0.35,
+    spawnChance = 0.15,
     minCooldown = 600,
     region      = "STARTER_ZULKHEIM",
 
@@ -31,10 +31,11 @@ xi.fate.zones[xi.zone.WEST_SARUTABARUTA] =
             duration    = 600,
             chainOnly   = false,
             progressVal = 1,
+            mapPos = "I-6",
 
             objective = { type = "kill", count = 10 },
 
-            area = { -110, 5, 210, 65 },
+            area = { 132.110, -33.828, 294.163, 65 },
 
             entryPos = { 131.860, -33.877, 294.434, 252 }, -- !pos 131.860 -33.877 294.434 115
 
@@ -90,17 +91,14 @@ xi.fate.zones[xi.zone.WEST_SARUTABARUTA] =
                 {
                     guaranteed = {},
                     bronze = { { xi.item.THREE_LEAF_MANDRAGORA_BUD, 240 } },
-                    silver = { { xi.item.THREE_LEAF_MANDRAGORA_BUD, 240 },
-                               { xi.item.TWO_LEAF_MANDRAGORA_BUD,  150 } },
-                    gold   = { { xi.item.THREE_LEAF_MANDRAGORA_BUD, 240 },
-                               { xi.item.FOUR_LEAF_MANDRAGORA_BUD, 100 },
-                               { xi.item.TWO_LEAF_MANDRAGORA_BUD,  150 } },
+                    silver = { { xi.item.THREE_LEAF_MANDRAGORA_BUD, 240 }, { xi.item.TWO_LEAF_MANDRAGORA_BUD, 150 } },
+                    gold   = { { xi.item.THREE_LEAF_MANDRAGORA_BUD, 240 }, { xi.item.FOUR_LEAF_MANDRAGORA_BUD, 100 }, { xi.item.TWO_LEAF_MANDRAGORA_BUD, 150 } },
                 },
                 fail =
                 {
                     guaranteed = {},
                     bronze = {},
-                    silver = { { xi.item.TWO_LEAF_MANDRAGORA_BUD,   50 } },
+                    silver = { { xi.item.TWO_LEAF_MANDRAGORA_BUD, 50 } },
                     gold   = { { xi.item.THREE_LEAF_MANDRAGORA_BUD, 100 } },
                 },
             },
@@ -120,6 +118,7 @@ xi.fate.zones[xi.zone.WEST_SARUTABARUTA] =
             chainOnly   = false,
             chainOnWin  = "WS_YAGUDO_02",
             progressVal = 1,
+            mapPos = "G-6",
 
             objective = { type = "kill", count = 8 },
 
@@ -218,6 +217,7 @@ xi.fate.zones[xi.zone.WEST_SARUTABARUTA] =
             duration    = 480,
             chainOnly   = true,
             progressVal = 1,
+            mapPos = "G-10",
 			chainOnWin  = "WS_BOSS_02",
 
             objective = { type = "kill", count = 5 },
@@ -308,7 +308,9 @@ xi.fate.zones[xi.zone.WEST_SARUTABARUTA] =
             duration    = 480,
 			minCooldown = 900,
             chainOnly   = true,
+            bossStars   = 2,   -- chain link that spawns a 2-star boss (not isBoss: never picked by the scheduler)
             progressVal = 2,
+            mapPos = "G-5",
 
             objective = { type = "kill", count = 1 },
 
@@ -383,20 +385,16 @@ xi.fate.zones[xi.zone.WEST_SARUTABARUTA] =
                 victory =
                 {
                     guaranteed = {},
-                    bronze = { { xi.item.YAGUDO_FEATHER,          100 } },
-                    silver = { { xi.item.YAGUDO_FEATHER,          200 },
-                               { xi.item.BIRD_FEATHER,            100 } },
-                    gold   = { { xi.item.YAGUDO_FEATHER,          200 },
-                               { xi.item.BIRD_FEATHER,            150 },
-                               { xi.item.YAGUDO_BEAD_NECKLACE,    100 } },
+                    bronze = { { xi.item.YAGUDO_FEATHER, 100 } },
+                    silver = { { xi.item.YAGUDO_FEATHER, 240 }, { xi.item.BIRD_FEATHER, 100 } },
+                    gold   = { { xi.item.YAGUDO_FEATHER, 240 }, { xi.item.BIRD_FEATHER, 150 }, { xi.item.YAGUDO_BEAD_NECKLACE, 100 }, { xi.item.MUDSTRIDER_BOOTS, 150 } },
                 },
                 fail =
                 {
                     guaranteed = {},
                     bronze = {},
-                    silver = { { xi.item.YAGUDO_FEATHER,           50 } },
-                    gold   = { { xi.item.YAGUDO_FEATHER,          100 },
-                               { xi.item.BIRD_FEATHER,             50 } },
+                    silver = { { xi.item.YAGUDO_FEATHER, 50 } },
+                    gold   = { { xi.item.YAGUDO_FEATHER, 100 }, { xi.item.BIRD_FEATHER, 50 } },
                 },
             },
         },
@@ -417,6 +415,7 @@ xi.fate.zones[xi.zone.WEST_SARUTABARUTA] =
             isBoss      = true,
             minCooldown = 5400,
             progressVal = 2,
+            mapPos = "G-9",
 
             objective = { type = "kill", count = 1 },
 
@@ -516,6 +515,160 @@ xi.fate.zones[xi.zone.WEST_SARUTABARUTA] =
                     silver = { { xi.item.BEEHIVE_CHIP,           50 } },
                     gold   = { { xi.item.BEEHIVE_CHIP,          100 },
                                { xi.item.INSECT_WING,            50 } },
+                },
+            },
+        },
+
+        -----------------------------------
+        -- Creepin' Crawlers
+        -----------------------------------
+        {
+            id          = "WS_CRAWLER_01",
+            name        = "Creepin' Crawlers",
+            level       = 12,
+            duration    = 600,
+            chainOnly   = false,
+            progressVal = 1,
+            mapPos      = "J-7",
+
+            objective = { type = "kill", count = 10 },
+
+            area = { 274.212, -16.231, 240.220, 50 },
+
+            entryPos = { 274.212, -16.231, 240.220, 83 }, -- !pos 274.212 -16.231 240.220 115
+
+            mobs =
+            {
+                {
+                    templateName = "Crawler",
+                    name        = string.char(0xA6) .. "Crawler",
+                    count       = 10,
+                    spawnPoints =
+                    {
+                    },
+                },
+            },
+
+            rewards =
+            {
+                victory =
+                {
+                    gold   = { exp = 1250 },
+                    silver = { exp = 650 },
+                    bronze = { exp = 350 },
+                },
+                fail =
+                {
+                    gold   = { exp = 250 },
+                    silver = { exp = 125 },
+                    bronze = { exp = 60 },
+                },
+            },
+
+            loot =
+            {
+                victory =
+                {
+                    guaranteed = { xi.item.SPOOL_OF_SILK_THREAD },
+                    bronze = { { xi.item.SPOOL_OF_SILK_THREAD, 50 } },
+                    silver = { { xi.item.SPOOL_OF_SILK_THREAD, 100 } },
+                    gold   = { { xi.item.CRAWLER_EGG, 150 }, { xi.item.SQUARE_OF_SILK_CLOTH, 50 } },
+                },
+                fail =
+                {
+                    guaranteed = {},
+                    bronze = {},
+                    silver = { { xi.item.CRAWLER_EGG, 240 } },
+                    gold   = { { xi.item.SPOOL_OF_SILK_THREAD, 10 } },
+                },
+            },
+        },
+
+        -----------------------------------
+        -- Giddy About Giddeus
+        -----------------------------------
+        {
+            id          = "WS_BOSS_03",
+            name        = "Giddy About Giddeus",
+            level       = 20,
+            duration    = 600,
+            chainOnly   = false,
+            progressVal = 1,
+            mapPos = "F-6",
+            isBoss      = true,
+            bossStars   = 3,
+            killTrigger = true,   -- no random spawn: other FATEs (10% each, while this one is off cooldown) may carry a Damselfly; kill 25 zone-wide to set off bossWarnings[1]
+            minCooldown = 5400,
+
+            objective = { type = "kill", count = 1 },
+
+            bossWarnings =
+            {
+                "You hear the sound of birds scatter to the west...",
+                "A loud humming begins to eminate followed by a loud screech.",
+            },
+
+            area = { -325.769, -16.113, 396.165, 30 },
+
+            entryPos = { -296.661, -17.543, 388.904, 249 }, -- !pos -296.661 -17.543 388.904 115
+
+            mobs =
+            {
+                {
+                    templateName = "Broad_Scarlet",
+                    templateZoneId = 260,
+                    name        = string.char(0xA6) .. "Giddyfly",
+                    count       = 1,
+                    isBoss       = true,
+                    size         = 2,
+                    spawnPoints =
+                    {
+                        { -317.207, -16.442, 388.957, 0 }, -- !pos -317.207 -16.442 388.957 115
+                    },
+                },
+                {
+                    templateName = "Damselfly",
+                    templateZoneId = 103,
+                    name        = string.char(0xA6) .. "Damselfly",
+                    count       = 4,
+                    noCount     = true,
+                    spawnPoints =
+                    {
+                    },
+                },
+            },
+
+            rewards =
+            {
+                victory =
+                {
+                    gold   = { exp = 1500 },
+                    silver = { exp = 800 },
+                    bronze = { exp = 500 },
+                },
+                fail =
+                {
+                    gold   = { exp = 250 },
+                    silver = { exp = 125 },
+                    bronze = { exp = 60 },
+                },
+            },
+
+            loot =
+            {
+                victory =
+                {
+                    guaranteed = { xi.item.INSECT_WING },
+                    bronze = { { xi.item.INSECT_WING, 50 } },
+                    silver = { { xi.item.INSECT_WING, 100 } },
+                    gold   = { { xi.item.RANGERS_GORGET, 50 }, { xi.item.INSECT_WING, 150 } },
+                },
+                fail =
+                {
+                    guaranteed = {},
+                    bronze = { { xi.item.INSECT_WING, 10 } },
+                    silver = { { xi.item.INSECT_WING, 50 } },
+                    gold   = { { xi.item.INSECT_WING, 240 } },
                 },
             },
         },

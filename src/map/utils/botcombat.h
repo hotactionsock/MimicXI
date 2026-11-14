@@ -36,6 +36,9 @@
 // treasure pool's own lotting, and the normal kill -> EXP -> level-up flow - so
 // bots really earn their levels. Chasing a target into melee range is done per
 // tick by CWorldBotController.
+class CBattleEntity;
+class CSpell;
+
 namespace botutils
 {
 
@@ -71,6 +74,10 @@ auto IsBotTargetUnreachable(uint32 charId, uint32 mobId) -> bool;
 // the nearest. `attacking` = that mob is attacking this bot.
 auto FindBotPartyThreat(uint32 charId, float radius) -> std::optional<BotTarget>;
 
+// Mobs attacking the bot or its party within `radius` that nobody in the party
+// is fighting (adds) - candidates for Sleep / Bind.
+auto GetBotPartyAdds(uint32 charId, float radius) -> std::vector<uint32>;
+
 // Engages mobId via the bot's controller (same rules as a player's /attack).
 auto EngageBotTarget(uint32 charId, uint32 mobId) -> bool;
 
@@ -93,6 +100,11 @@ auto AcceptBotRaise(uint32 charId) -> bool;
 // CPlayerController::WeaponSkill (TP, range, target checks). Returns the
 // weapon skill id used, or 0.
 auto UseBotWeaponSkill(uint32 charId, uint16 wsId = 0) -> uint16;
+
+// A ranged attack (/ra) at mobId - 0 = its battle target. Not at someone
+// else's claim, and within 24 yalms. Firing at an unclaimed mob claims it (a
+// pull). False if it can't shoot right now.
+auto UseBotRangedAttack(uint32 charId, uint32 mobId = 0) -> bool;
 
 // ---- Skillchains and magic bursts (Phase 4) ---------------------------------
 
@@ -144,7 +156,7 @@ auto GetBotAbilities(uint32 charId) -> std::vector<BotAbility>;
 // Uses abilityId on the bot's current target (enemy-targeted abilities) or on
 // itself. Goes through CPlayerController::Ability (recast, state checks), after
 // checking the bot has actually learned it. Returns true if it was used.
-auto UseBotAbility(uint32 charId, uint16 abilityId) -> bool;
+auto UseBotAbility(uint32 charId, uint16 abilityId, uint32 targetId = 0) -> bool; // targetId: a party member, for one that allows it (Curing Waltz)
 
 // A dead bot returns to its home point: revived at full HP/MP (as the real
 // home-point menu does), then moved there with the bot-safe teleport. Returns
@@ -190,10 +202,28 @@ auto CastBotSpell(uint32 charId, uint16 spellId, uint32 targetId = 0) -> BotCast
 // True while the bot is casting (it can't act otherwise until it finishes).
 auto IsBotCasting(uint32 charId) -> bool;
 
+// A bot Bard's song goes to the party members it's meant for, not whoever
+// stands in its area (worldbots_songs.lua): set just before CastBotSpell,
+// for that song only. When the song goes off (CBattleEntity::OnCastFinished)
+// its targets are exactly these - alive, in the zone, within kSongReach.
+void SetBotSongTargets(uint32 charId, uint16 spellId, const std::vector<uint32>& targetIds);
+
+// For OnCastFinished: the song's chosen targets, if the caster is a bot with
+// a list for this spell (consumed). nullopt = the normal area targets.
+auto TakeBotSongTargets(CBattleEntity* PCaster, CSpell* PSpell) -> std::optional<std::vector<CBattleEntity*>>;
+
+// The same for an area job ability - a Corsair's Phantom Roll reaching its
+// party (worldbots_corsair.lua), not only who stands within its 8 yalms.
+void SetBotAbilityTargets(uint32 charId, uint16 abilityId, const std::vector<uint32>& targetIds);
+auto TakeBotAbilityTargets(CBattleEntity* PCaster, uint16 abilityId) -> std::optional<std::vector<CBattleEntity*>>;
+
 // How close a bot closes in on its battle target. 0 (the default) = melee
 // range; anything else = stay about that many yalms away (casters), only
 // moving in if the target is further than that. See CWorldBotController.
 void SetBotCombatRange(uint32 charId, float yalms);
+
+// Fight from behind its target for this many seconds (Sneak Attack). 0 = stop.
+void SetBotFlank(uint32 charId, uint32 seconds);
 
 // ---- Travel safety (Phase 3) -----------------------------------------------
 

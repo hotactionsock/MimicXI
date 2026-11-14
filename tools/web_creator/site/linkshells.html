@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Linkshells — MimicXI</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:ital,wght@0,400;0,500;0,600;1,400&family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="styles.css">
+  <link rel="stylesheet" href="bots.css">
+  <script>window.MIMIC_API_BASE = "";</script>
+</head>
+<body data-screen-label="Linkshells">
+
+  <section class="page-hero">
+    <div class="container">
+      <a class="back-link" href="bots.html">← All adventurers</a>
+      <span class="eyebrow">The living world</span>
+      <h1>Linkshells</h1>
+      <p class="lede">Adventurers who get on band together. Friends found linkshells, newcomers join where they have a friend, and members who stop fitting in drift away. Linkshell mates party together first.</p>
+    </div>
+  </section>
+
+  <section class="bots-shell">
+    <div class="container">
+      <div id="shells" class="ls-grid" aria-live="polite">
+        <div class="bots-loading">Gathering the linkshells…</div>
+      </div>
+    </div>
+  </section>
+
+  <script src="shell.js"></script>
+  <script src="tweaks.js"></script>
+  <script src="bots-common.js"></script>
+  <script>
+    (function () {
+      const B = window.MimicBots;
+      const REFRESH_MS = 60000;
+
+      function card(ls) {
+        return `
+          <a class="ls-card" href="linkshell.html?id=${ls.id}">
+            <span class="ls-pearl" style="--ls-color:${B.esc(ls.color || "#6fb2e6")}"></span>
+            <span class="ls-card-body">
+              <span class="ls-name" style="color:${B.esc(ls.color || "")}">${B.esc(ls.name)}</span>
+              <span class="ls-sub">${ls.leader ? `Led by ${B.esc(ls.leader.name)} · ` : ""}founded ${B.ago(ls.founded)}</span>
+              <span class="ls-stats">
+                <span><strong>${ls.members}</strong> member${ls.members === 1 ? "" : "s"}</span>
+                <span><span class="bot-presence ${ls.online ? "is-online" : ""}"></span>${ls.online} online</span>
+                <span title="Its members' achievement scores together - each achievement is worth more the fewer adventurers have it"><strong>${(ls.achievement_score || 0).toLocaleString()}</strong> achievement points</span>
+              </span>
+            </span>
+          </a>`;
+      }
+
+      async function load() {
+        const root = document.getElementById("shells");
+        try {
+          const d = await B.getJson("/api/linkshells");
+          const list = d.linkshells || [];
+          root.innerHTML = list.length ? list.map(card).join("")
+            : `<p class="feed-empty">No linkshells yet. They form once adventurers have made a few friends.</p>`;
+        } catch (e) {
+          root.innerHTML = `<div class="bots-loading">The linkshells are unavailable right now.</div>`;
+        }
+      }
+
+      load();
+      setInterval(load, REFRESH_MS);
+    })();
+  </script>
+</body>
+</html>

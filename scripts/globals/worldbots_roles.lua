@@ -171,6 +171,13 @@ local function healerAct(bot, charId, state, now, members, fighting)
         return true
     end
 
+    -- Ailments: paralysis, silence, slow and the like (worldbots_magic.lua).
+    for _, m in ipairs(members) do
+        if xi.worldbots.magic.removeMember(bot, charId, state, now, m.entity) then
+            return true
+        end
+    end
+
     if fighting then
         -- Regen on a tank that's taking damage.
         for _, m in ipairs(members) do
@@ -204,6 +211,13 @@ local function supportAct(bot, charId, state, now, members)
         xi.worldbots.magic.cureMember(bot, charId, state, now, critical.entity)
     then
         return true
+    end
+
+    -- Ailments it can lift (a RDM's -na from a /WHM, Erase...).
+    for _, m in ipairs(members) do
+        if xi.worldbots.magic.removeMember(bot, charId, state, now, m.entity) then
+            return true
+        end
     end
 
     -- Haste on the front line: tank first, then damage dealers.

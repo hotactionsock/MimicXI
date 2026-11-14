@@ -418,16 +418,31 @@ auto buildOffMeshConnections(const rcPolyMesh& pmesh, const rcPolyMeshDetail& dm
 
     out.count = static_cast<int>(unique.size());
     out.verts.reserve(static_cast<std::size_t>(out.count) * 6);
+    out.dir.reserve(out.count);
     for (const auto& c : unique)
     {
-        out.verts.insert(out.verts.end(), { c.start[0], c.start[1], c.start[2], c.end[0], c.end[1], c.end[2] });
+        // Up to offMeshBidirMaxDrop the link is two-way (mirroring retail mob
+        // pathing); a deeper drop can only be dropped down, never climbed: one
+        // way, from the top (detour Y is up-positive).
+        const float drop = std::abs(c.start[1] - c.end[1]);
+        if (drop > config.offMeshBidirMaxDrop)
+        {
+            const bool startHigh = c.start[1] >= c.end[1];
+            const auto& top      = startHigh ? c.start : c.end;
+            const auto& bottom   = startHigh ? c.end : c.start;
+            out.verts.insert(out.verts.end(), { top[0], top[1], top[2], bottom[0], bottom[1], bottom[2] });
+            out.dir.push_back(0);
+        }
+        else
+        {
+            out.verts.insert(out.verts.end(), { c.start[0], c.start[1], c.start[2], c.end[0], c.end[1], c.end[2] });
+            out.dir.push_back(DT_OFFMESH_CON_BIDIR);
+        }
     }
 
-    // All links are walkable and two-way (mirroring retail mob pathing).
     out.rad.assign(out.count, linkRadius);
     out.flags.assign(out.count, SAMPLE_POLYFLAGS_WALK);
     out.areas.assign(out.count, RC_WALKABLE_AREA);
-    out.dir.assign(out.count, DT_OFFMESH_CON_BIDIR);
 
     return out;
 }

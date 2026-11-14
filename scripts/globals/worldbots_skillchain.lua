@@ -52,6 +52,221 @@ local function weaponSkillsOf(charId, now)
     return state.sc.ws
 end
 
+-----------------------------------
+-- Weapon skill damage, estimated from its own script (the params it passes
+-- to xi.weaponskills): what "strongest" means - the most damage now, not the
+-- highest skill level. Multi-hit skills (Fast Blade, Combo, Raging Fists,
+-- Blade: Metsu...) come out on top early on because every hit carries the
+-- weapon's damage and the stat modifiers; magical ones (Burning Blade, Red
+-- Lotus Blade) carry neither the weapon's damage nor more than one hit.
+-----------------------------------
+local WSC_STATS =
+{
+    str_wsc = xi.mod.STR, dex_wsc = xi.mod.DEX, vit_wsc = xi.mod.VIT, agi_wsc = xi.mod.AGI,
+    int_wsc = xi.mod.INT, mnd_wsc = xi.mod.MND, chr_wsc = xi.mod.CHR,
+}
+local PHYSICAL_LANDS = 0.85 -- average share of physical hits that land (and pDIF ~1)
+local MAGICAL_LANDS  = 0.80 -- magical weapon skills never miss, but are resisted / hit MDEF
+
+local wsParamsCache = {} -- ws name -> parsed params, or false if unreadable
+
+-- Sneak Attack (THF main 15+): from behind, the weapon skill's first hit
+-- can't miss, is a critical hit, and adds the bot's DEX to its damage - a
+-- big boost to one- and two-hit skills (Viper Bite, Shark Bite...).
+local SA_LEVEL      = 15
+local SA_CRIT_PDIF  = 1.4  -- a critical first hit, roughly, over an ordinary one
+local SA_FLANK_TP   = 800  -- start getting behind its target this close to a weapon skill
+local SA_WAIT_SEC   = 5    -- give up getting behind after this long and use the weapon skill anyway
+
+local function sneakAttackReady(charId)
+    for _, ability in ipairs(GetBotAbilities(charId) or {}) do
+        if ability.id == xi.jobAbility.SNEAK_ATTACK then
+            return ability.ready
+        end
+    end
+
+    return false
+end
+
+-- Will this weapon skill be a Sneak Attack one?
+local function sneakAttackDue(bot, charId)
+    if bot:getMainJob() ~= xi.job.THF or bot:getMainLvl() < SA_LEVEL then
+        return false
+    end
+
+    return bot:hasStatusEffect(xi.effect.SNEAK_ATTACK) or sneakAttackReady(charId)
+end
+
+local function wsScriptName(name)
+    return (name:lower():gsub("[:'%.]", ''):gsub('[%s%-]+', '_'))
+end
+
+local function readWsParams(name)
+    local cached = wsParamsCache[name]
+    if cached ~= nil then
+        return cached or nil
+    end
+
+    local f = io.open(string.format('scripts/actions/weaponskills/%s.lua', wsScriptName(name)), 'r')
+    if f == nil then
+        wsParamsCache[name] = false
+        return nil
+    end
+
+    local text = f:read('*a')
+    local full = text
+    f:close()
+
+    -- The Adoulin values override the first ones only if that setting is on.
+    local adoulin = xi.settings.main.USE_ADOULIN_WEAPON_SKILL_CHANGES
+    if not adoulin then
+        text = text:gsub('if xi%.settings%.main%.USE_ADOULIN_WEAPON_SKILL_CHANGES then.-\n    end', '')
+    end
+
+    -- Only what's set before the damage call counts (a few scripts set
+    -- values after it, which never apply).
+    local callAt = text:find('xi%.weaponskills%.do%a+Weaponskill%(')
+    text         = callAt and text:sub(1, callAt) or text
+    local params = { numHits = 1, ftpMod = { 1, 1, 1 }, wsc = {} }
+    -- Plain values (numbers, true/false), in file order: later ones win.
+    for key, value in text:gmatch('params%.([%w_]+)%s*=%s*([%w%.%-]+)') do
+        if key == 'numHits' then
+            params.numHits = tonumber(value) or params.numHits
+        elseif key == 'multiHitfTP' then
+            params.multiHitfTP = value == 'true'
+        elseif WSC_STATS[key] then
+            params.wsc[key] = tonumber(value) or 0
+        end
+    end
+
+    -- fTP tables, also in file order.
+    for value in text:gmatch('params%.ftpMod%s*=%s*(%b{})') do
+        local a, b, c = value:match('{%s*([%d%.]+)%s*,%s*([%d%.]+)%s*,%s*([%d%.]+)')
+        if a then
+            params.ftpMod = { tonumber(a), tonumber(b), tonumber(c) }
+        end
+    end
+
+    params.magical = full:find('doMagicWeaponskill') ~= nil
+    params.ranged  = full:find('doRangedWeaponskill') ~= nil
+    wsParamsCache[name] = params
+    return params
+end
+
+local function ftpAt(tp, ftpMod)
+    if tp >= 2000 then
+        return ftpMod[2] + (ftpMod[3] - ftpMod[2]) * math.min(tp - 2000, 1000) / 1000
+    end
+
+    return ftpMod[1] + (ftpMod[2] - ftpMod[1]) * math.max(tp - 1000, 0) / 1000
+end
+
+-- Expected damage of this weapon skill for the bot now (nil: can't tell).
+function skillchain.wsDamage(bot, ws)
+    local params = readWsParams(ws.name)
+    if params == nil or params.ranged then
+        return nil
+    end
+
+    local wsc = 0
+    for key, coef in pairs(params.wsc) do
+        wsc = wsc + bot:getStat(WSC_STATS[key]) * coef
+    end
+
+    local ftp = ftpAt(bot:getTP(), params.ftpMod)
+    if params.magical then
+        return (wsc + bot:getMainLvl() + 2 + 8) * ftp * MAGICAL_LANDS
+    end
+
+    local perHit   = bot:getWeaponDmg() + wsc
+    local laterFtp = params.multiHitfTP and ftp or 1.0
+    local hits     = params.numHits - 1
+    local first    = perHit * ftp * PHYSICAL_LANDS
+    if sneakAttackDue(bot, bot:getID()) then
+        first = (perHit * ftp + bot:getStat(xi.mod.DEX)) * SA_CRIT_PDIF -- never misses
+    end
+
+    -- Hand-to-hand and dual wield add an off-hand hit.
+    local offhand = 0
+    if bot:getWeaponSkillType(xi.slot.MAIN) == xi.skill.HAND_TO_HAND then
+        offhand = perHit * laterFtp
+    elseif (bot:getOffhandDmg() or 0) > 0 then
+        offhand = (bot:getOffhandDmg() + wsc) * laterFtp
+    end
+
+    return first + (perHit * laterFtp * hits + offhand) * PHYSICAL_LANDS
+end
+
+-- A THF's Sneak Attack before its weapon skill. Called every action check:
+-- from SA_FLANK_TP it works its way behind the target (unless the target is
+-- fighting it - then it faces it, and there's no getting behind); at 1000 TP
+-- and behind, uses Sneak Attack, and the weapon skill follows next check.
+-- Returns 'busy' while it's lining up (hold the weapon skill), else nil.
+function skillchain.sneakAttack(bot, charId, state, now)
+    if bot:getMainJob() ~= xi.job.THF or bot:getMainLvl() < SA_LEVEL then
+        return nil
+    end
+
+    local target = bot:getTarget()
+    if target == nil or bot:getTP() < SA_FLANK_TP then
+        state.saWaitSince = nil
+        return nil
+    end
+
+    local primed = bot:hasStatusEffect(xi.effect.SNEAK_ATTACK)
+    if not primed and not sneakAttackReady(charId) then
+        state.saWaitSince = nil
+        return nil
+    end
+
+    local itsTarget = target:getTarget()
+    if itsTarget and itsTarget:getID() == charId then
+        state.saWaitSince = nil
+        return nil -- it's facing me
+    end
+
+    if SetBotFlank then
+        SetBotFlank(charId, 6)
+    end
+    if bot:getTP() < 1000 then
+        return nil
+    end
+
+    if bot:isBehind(target) then
+        state.saWaitSince = nil
+        if primed then
+            return nil -- weapon skill now
+        end
+
+        if UseBotAbility(charId, xi.jobAbility.SNEAK_ATTACK) then
+            return 'busy'
+        end
+
+        return nil
+    end
+
+    state.saWaitSince = state.saWaitSince or now
+    if now - state.saWaitSince < SA_WAIT_SEC then
+        return 'busy'
+    end
+
+    return nil -- couldn't get round: weapon skill as it is
+end
+
+-- The weapon skill that does the most damage now: id, or nil (the engine's
+-- default) if none can be estimated.
+function skillchain.strongest(bot, charId, now)
+    local best, bestDamage = nil, 0
+    for _, ws in ipairs(weaponSkillsOf(charId, now)) do
+        local ok, damage = pcall(skillchain.wsDamage, bot, ws)
+        if ok and damage and damage > bestDamage then
+            best, bestDamage = ws.id, damage
+        end
+    end
+
+    return best
+end
+
 -- Elements the party's casters can nuke with (for burst-friendly chains).
 local function partyBurstElements(record, now)
     local elements = {}
@@ -135,8 +350,14 @@ function skillchain.decide(bot, charId, state, now)
             local preferred = (plan and plan.closer == charId) and plan.ws or nil
             local closer, closerName, element = bestCloser(charId, now, preferred)
             if closer then
+                local opener = plan and plan.closer == charId and plan.opener or nil
                 if plan and plan.closer == charId then
                     record.chainPlan = nil
+                end
+
+                -- Made together: they warm to each other (worldbots_relations.lua).
+                if xi.worldbots.relations and xi.worldbots.relations.onSkillchain then
+                    xi.worldbots.relations.onSkillchain(charId, opener, now)
                 end
 
                 xi.worldbots.log.skillchain(bot, closerName or tostring(closer), element)

@@ -226,10 +226,10 @@ INSERT INTO `traits` VALUES (18,'dual wield',13,25,2,259,15,NULL,0);
 INSERT INTO `traits` VALUES (18,'dual wield',13,45,3,259,25,NULL,0);
 INSERT INTO `traits` VALUES (18,'dual wield',13,65,4,259,30,NULL,0);
 INSERT INTO `traits` VALUES (18,'dual wield',13,85,5,259,35,'ABYSSEA',0);
-INSERT INTO `traits` VALUES (18,'dual wield',19,20,1,259,10,'ABYSSEA',0);
-INSERT INTO `traits` VALUES (18,'dual wield',19,40,2,259,15,'ABYSSEA',0);
-INSERT INTO `traits` VALUES (18,'dual wield',19,60,3,259,25,'ABYSSEA',0);
-INSERT INTO `traits` VALUES (18,'dual wield',19,80,4,259,30,'ABYSSEA',0);
+INSERT INTO `traits` VALUES (18,'dual wield',19,20,1,259,10,NULL,0); -- MimicXI: DNC Dual Wield without Abyssea
+INSERT INTO `traits` VALUES (18,'dual wield',19,40,2,259,15,NULL,0); -- MimicXI: DNC Dual Wield without Abyssea
+INSERT INTO `traits` VALUES (18,'dual wield',19,60,3,259,25,NULL,0); -- MimicXI: DNC Dual Wield without Abyssea
+INSERT INTO `traits` VALUES (18,'dual wield',19,80,4,259,30,NULL,0); -- MimicXI: DNC Dual Wield without Abyssea
 -- treasure hunter I removed: granted via mission reward (Shadow Lord / Rank 6)
 INSERT INTO `traits` VALUES (20,'gilfinder',6,5,1,897,1,NULL,0);
 INSERT INTO `traits` VALUES (20,'gilfinder',6,90,2,897,2,NULL,0); -- https://wiki.ffo.jp/html/1677.html
@@ -766,11 +766,14 @@ INSERT INTO `traits` VALUES (138,'tandem blow',9,40,1,272,5,'ROV',0);
 INSERT INTO `traits` VALUES (138,'tandem blow',9,60,2,272,10,'ROV',0);
 INSERT INTO `traits` VALUES (138,'tandem blow',9,80,3,272,15,'ROV',0);
 
--- Casket Hunter I/II/III (THF job 19) — gold casket appearance bonus
--- modifier 0: no stat mod; effect applied in scripts/globals/caskets.lua
-INSERT INTO `traits` VALUES (139,'casket hunter',19,15,1,0,0,NULL,0);
-INSERT INTO `traits` VALUES (140,'casket hunter',19,35,2,0,0,NULL,0);
-INSERT INTO `traits` VALUES (141,'casket hunter',19,65,3,0,0,NULL,0);
+-- Casket Hunter (THF, job 6): one trait, three ranks, like any ranked trait -
+-- the client shows one "Casket Hunter" (its name and help text are in the
+-- MimicXI DAT overlay, ROM/181/72 and 74, entry 1536 + 139).
+-- modifier 0: no stat mod; the bonus (Gold casket chance +7/+15/+30%) is applied
+-- in scripts/globals/caskets.lua casketHunterBonus.
+INSERT INTO `traits` VALUES (139,'casket hunter',6,15,1,0,0,NULL,0);
+INSERT INTO `traits` VALUES (139,'casket hunter',6,35,2,0,0,NULL,0);
+INSERT INTO `traits` VALUES (139,'casket hunter',6,65,3,0,0,NULL,0);
 
 /*!40000 ALTER TABLE `traits` ENABLE KEYS */;
 UNLOCK TABLES;

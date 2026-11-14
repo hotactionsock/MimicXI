@@ -384,14 +384,25 @@ auto JsonEscape(const std::string& text) -> std::string
     return result;
 }
 
+std::unordered_map<uint32, BotHuntProgress> g_huntTotal;
+
 void NoteBotHunt(uint32 charId, uint32 exp, bool kill)
 {
     auto& progress = g_hunt[charId];
+    auto& total    = g_huntTotal[charId];
     progress.exp += exp;
+    total.exp += exp;
     if (kill)
     {
         ++progress.kills;
+        ++total.kills;
     }
+}
+
+auto GetBotHuntTotal(uint32 charId) -> BotHuntProgress
+{
+    const auto it = g_huntTotal.find(charId);
+    return it != g_huntTotal.end() ? it->second : BotHuntProgress{};
 }
 
 auto TakeBotHuntProgress(uint32 charId) -> BotHuntProgress

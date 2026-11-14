@@ -13,7 +13,7 @@ xi.fate.zones = xi.fate.zones or {}
 xi.fate.zones[xi.zone.LA_THEINE_PLATEAU] =
 {
     zoneName    = "La_Theine_Plateau",
-    spawnChance = 0.35,
+    spawnChance = 0.15,
     minCooldown = 600,
     region      = "STARTER_ZULKHEIM",
 
@@ -588,6 +588,7 @@ xi.fate.zones[xi.zone.LA_THEINE_PLATEAU] =
             duration    = 900,
             chainOnly   = false,
             isBoss      = true,
+            bossStars   = 2,
             minCooldown = 5400,
             progressVal = 2,
 
@@ -709,6 +710,7 @@ xi.fate.zones[xi.zone.LA_THEINE_PLATEAU] =
             duration    = 1200,
             chainOnly   = false,
             isBoss      = true,
+            bossStars   = 3,
             minCooldown = 14400,
             progressVal = 3,
 

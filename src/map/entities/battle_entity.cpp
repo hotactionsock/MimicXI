@@ -54,6 +54,7 @@
 #include "status_effect_container.h"
 #include "trust_entity.h"
 #include "utils/battleutils.h"
+#include "utils/botcombat.h"
 #include "utils/charutils.h"
 #include "utils/fishingutils.h"
 #include "utils/messageutils.h"
@@ -2531,6 +2532,13 @@ void CBattleEntity::OnCastFinished(CMagicState& state, action_t& action)
         }
     }
 
+    // A world bot Bard's song: the party members it chose (worldbots_songs.lua),
+    // not whoever stood in its area.
+    if (auto chosen = botutils::TakeBotSongTargets(this, PSpell))
+    {
+        PAI->TargetFind->m_targets = std::move(*chosen);
+    }
+
     const auto totalTargets = static_cast<uint16>(PAI->TargetFind->m_targets.size());
 
     PSpell->setTotalTargets(totalTargets);
@@ -2824,6 +2832,12 @@ void CBattleEntity::OnAbility(CAbilityState& state, action_t& action)
         {
             PAI->TargetFind->reset();
             PAI->TargetFind->findWithinArea(this, AOE_RADIUS::ATTACKER, PAbility->getRadius(), FINDFLAGS_NONE, PAbility->getValidTarget());
+
+            // A world bot's chosen targets for it (a Corsair's roll for its party - worldbots_corsair.lua).
+            if (auto chosen = botutils::TakeBotAbilityTargets(this, PAbility->getID()))
+            {
+                PAI->TargetFind->m_targets = std::move(*chosen);
+            }
 
             auto prevMsg = MsgBasic::None;
             for (auto&& PTargetFound : PAI->TargetFind->m_targets)

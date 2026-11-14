@@ -56,6 +56,7 @@
 #include "packets/s2c/0x017_chat_std.h"
 
 #include "utils/battleutils.h"
+#include "utils/botconsole.h"
 #include "utils/botlog.h"
 #include "utils/botmemory.h"
 #include "utils/botutils.h"
@@ -315,6 +316,16 @@ auto MapEngine::init() -> Task<void>
                 co_return;
             });
 
+        // World bots: run !worldbot commands queued from outside the game (the
+        // website's GM console - see utils/botconsole.h).
+        botConsoleToken_ = scheduler_.intervalOnMainThread(
+            kBotConsoleInterval,
+            []() -> Task<void>
+            {
+                botutils::PollBotConsole();
+                co_return;
+            });
+
         // World bots: log back in bots whose time away (between play sessions) is up.
         botLoginToken_ = scheduler_.intervalOnMainThread(
             kBotLoginInterval,
@@ -359,6 +370,7 @@ auto MapEngine::init() -> Task<void>
         // rows were cleared above) - bring back every bot left active.
         botutils::PruneBotLog();
         botutils::SpawnPersistentBots();
+        botutils::RecoverBotConsole();
     }
 
     db::enableTimers();

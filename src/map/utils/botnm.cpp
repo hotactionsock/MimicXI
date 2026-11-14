@@ -41,6 +41,7 @@
 #include "packets/c2s/0x036_item_transfer.h"
 #include "spawn_handler.h"
 #include "utils/charutils.h"
+#include "items/item_equipment.h"
 #include "utils/itemutils.h"
 #include "utils/zoneutils.h"
 #include "zone.h"
@@ -121,7 +122,7 @@ auto GetBotNMTargets(uint32 charId, uint8 maxHops) -> std::vector<BotNM>
 
     const uint8 level = PChar->GetMLevel();
 
-    for (const auto& [zoneId, hops] : GetBotReachableZones(PChar->getZone(), maxHops))
+    for (const auto& [zoneId, hops] : GetBotReachableZones(PChar->getZone(), maxHops, &PChar->loc.p))
     {
         auto* PZone = zoneutils::GetZone(static_cast<xi::ZoneId>(zoneId));
         if (PZone == nullptr)
@@ -206,6 +207,199 @@ auto GetBotNMTargets(uint32 charId, uint8 maxHops) -> std::vector<BotNM>
         result.resize(10);
     }
 
+    return result;
+}
+
+// One chosen NM, wherever it is (a sponsor's NM-hunting campaign): any mob
+// of the same name in its zone counts - NMs with several spawn points share
+// a name - and the one that's up wins. Drops don't matter here.
+auto GetBotNMTarget(uint32 charId, uint32 mobId) -> std::optional<BotNM>
+{
+    auto* PChar = liveBot(charId);
+    if (PChar == nullptr)
+    {
+        return std::nullopt;
+    }
+
+    const uint16 zoneId = static_cast<uint16>((mobId >> 12) & 0xFFF);
+    auto*        PZone  = zoneutils::GetZone(static_cast<xi::ZoneId>(zoneId));
+    if (PZone == nullptr)
+    {
+        return std::nullopt;
+    }
+
+    uint8 hops = 0;
+    if (zoneId != static_cast<uint16>(PChar->getZone()))
+    {
+        bool found = false;
+        for (const auto& [reachable, n] : GetBotReachableZones(PChar->getZone(), 40, &PChar->loc.p))
+        {
+            if (reachable == zoneId)
+            {
+                hops  = n;
+                found = true;
+                break;
+            }
+        }
+
+        if (!found)
+        {
+            return std::nullopt;
+        }
+    }
+
+    CMobEntity* PChosen = nullptr;
+    // clang-format off
+    PZone->GetZoneEntities()->ForEachMob([&](CMobEntity* PMob)
+    {
+        if (PMob->id == mobId)
+        {
+            PChosen = PMob;
+        }
+    });
+    // clang-format on
+
+    if (PChosen == nullptr || (PChosen->m_Type & xi::MobType::Notorious) == xi::MobType::Normal || PChosen->PBattlefield != nullptr)
+    {
+        return std::nullopt;
+    }
+
+    const std::string name = PChosen->getName();
+    CMobEntity*       PBest = PChosen;
+    BotNM             nm{};
+    // clang-format off
+    PZone->GetZoneEntities()->ForEachMob([&](CMobEntity* PMob)
+    {
+        if (PMob->getName() != name || PMob->PBattlefield != nullptr || PMob->PMaster != nullptr)
+        {
+            return;
+        }
+
+        nm.ids.push_back(PMob->id);
+        const bool up     = PMob->PAI->IsSpawned() && PMob->isAlive();
+        const bool bestUp = PBest->PAI->IsSpawned() && PBest->isAlive();
+        if (up && !bestUp)
+        {
+            PBest = PMob;
+        }
+    });
+    // clang-format on
+
+    const uint8 level = PChar->GetMLevel();
+    nm.mobId      = PBest->id;
+    nm.name       = HumanName(PBest->getName());
+    nm.zoneId     = zoneId;
+    nm.hops       = hops;
+    nm.minLevel   = PBest->m_minLevel;
+    nm.maxLevel   = PBest->m_maxLevel;
+    nm.con        = static_cast<uint8>(charutils::CheckMobLevel(level, PBest->m_maxLevel));
+    nm.lottery    = (PBest->m_SpawnType & xi::SpawnType::Lottery) != xi::SpawnType::Normal;
+    nm.windowed   = (PBest->m_SpawnType & xi::SpawnType::Windowed) != xi::SpawnType::Normal;
+    nm.scripted   = (PBest->m_SpawnType & xi::SpawnType::Scripted) != xi::SpawnType::Normal;
+    nm.spawned    = PBest->PAI->IsSpawned() && PBest->isAlive();
+    nm.claimed    = nm.spawned && PBest->m_OwnerID.isSet();
+    nm.respawnSec = -1;
+    if (!nm.spawned)
+    {
+        if (const auto left = PZone->spawnHandler().getRemainingRespawnTime(PBest))
+        {
+            nm.respawnSec = static_cast<int32>(std::chrono::duration_cast<std::chrono::seconds>(*left).count());
+        }
+    }
+
+    nm.pos = nm.spawned ? PBest->loc.p : PBest->m_SpawnPoint;
+    return nm;
+}
+
+auto GetBotNearbyNMs(uint32 charId, float radius) -> std::vector<BotNearbyNM>
+{
+    std::vector<BotNearbyNM> result;
+
+    auto* PChar = liveBot(charId);
+    if (PChar == nullptr)
+    {
+        return result;
+    }
+
+    // Everything it owns, in every bag (the Safe and Storage too).
+    std::unordered_set<uint16> owned;
+    for (uint8 location = 0; location < MAX_CONTAINER_ID; ++location)
+    {
+        if (auto* PStore = PChar->getStorage(location))
+        {
+            for (uint8 slot = 0; slot <= PStore->GetSize(); ++slot)
+            {
+                if (auto* PItem = PStore->GetItem(slot))
+                {
+                    owned.insert(PItem->getID());
+                }
+            }
+        }
+    }
+
+    const uint8 level = PChar->GetMLevel();
+
+    // clang-format off
+    PChar->loc.zone->GetZoneEntities()->ForEachMob([&](CMobEntity* PMob)
+    {
+        // Any NM out in the field (one with no drop list too - the first kill
+        // is worth having), up and unclaimed.
+        const bool fieldNM = PMob != nullptr && (PMob->m_Type & xi::MobType::Notorious) != xi::MobType::Normal &&
+                             (PMob->m_Type & xi::MobType::Event) == xi::MobType::Normal && PMob->PBattlefield == nullptr && PMob->PMaster == nullptr;
+        if (!fieldNM || !PMob->PAI->IsSpawned() || !PMob->isAlive() || PMob->m_OwnerID.isSet())
+        {
+            return;
+        }
+
+        const float d = distance(PChar->loc.p, PMob->loc.p);
+        if (d > radius)
+        {
+            return;
+        }
+
+        // Its prize: gear, or a Rare item, it doesn't own yet - gear first.
+        uint16 prize = 0;
+        bool   gear  = false;
+        for (const auto itemId : dropItems(PMob))
+        {
+            const auto* PItem = xi::items::lookup(itemId);
+            if (PItem == nullptr || owned.contains(itemId))
+            {
+                continue;
+            }
+
+            const bool isGear = dynamic_cast<const CItemEquipment*>(PItem) != nullptr;
+            if (isGear && !gear)
+            {
+                prize = itemId;
+                gear  = true;
+            }
+            else if (prize == 0 && PItem->hasFlag(ItemFlag::Rare))
+            {
+                prize = itemId;
+            }
+        }
+
+        BotNearbyNM nm{};
+        nm.mobId       = PMob->id;
+        nm.name        = HumanName(PMob->getName());
+        nm.con         = static_cast<uint8>(charutils::CheckMobLevel(level, PMob->GetMLevel()));
+        nm.distance    = d;
+        nm.pos         = PMob->loc.p;
+        nm.prizeItemId = prize;
+        if (const auto* PItem = xi::items::lookup(prize))
+        {
+            nm.prizeName = HumanName(PItem->getName());
+        }
+        result.push_back(nm);
+    });
+    // clang-format on
+
+    std::sort(result.begin(), result.end(),
+              [](const BotNearbyNM& a, const BotNearbyNM& b)
+              {
+                  return a.distance < b.distance;
+              });
     return result;
 }
 

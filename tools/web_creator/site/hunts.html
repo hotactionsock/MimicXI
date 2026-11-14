@@ -1,0 +1,99 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Hunt Board - MimicXI</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:ital,wght@0,400;0,500;0,600;1,400&family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="styles.css">
+  <link rel="stylesheet" href="bots.css">
+  <script>window.MIMIC_API_BASE = "";</script>
+</head>
+<body data-screen-label="Hunt Board">
+
+  <section class="page-hero">
+    <div class="container">
+      <a class="back-link" href="chronicle.html">← Chronicle</a>
+      <span class="eyebrow">The living world</span>
+      <h1>Hunt Board</h1>
+      <p class="lede">Who's camping which notorious monster right now, who got the kill, and who watched the claim slip away. At most three adventurers or parties camp one monster - the rest find another.</p>
+    </div>
+  </section>
+
+  <section class="bots-shell">
+    <div class="container">
+      <h2 class="boards-section">Camping now</h2>
+      <div class="boards-grid" id="hunt-camps"><div class="bots-loading">Checking the camps…</div></div>
+
+      <div class="hunt-columns">
+        <div>
+          <h2 class="boards-section">Recent kills</h2>
+          <ol class="chron-feed" id="hunt-kills"></ol>
+        </div>
+        <div>
+          <h2 class="boards-section">Most wanted today</h2>
+          <ol class="board-list hunt-wanted" id="hunt-wanted"></ol>
+          <h2 class="boards-section">Claims lost</h2>
+          <ol class="chron-feed" id="hunt-lost"></ol>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <script src="shell.js"></script>
+  <script src="tweaks.js"></script>
+  <script src="bots-common.js"></script>
+  <script>
+    (function () {
+      const B = window.MimicBots;
+      const METHODS = { lottery: "camping its placeholders", window: "waiting for its window", up: "it's up - closing in",
+                        pop: "popping it", wait: "waiting at its spawn" };
+
+      const who = list => list.map(p => `<a class="feed-name" href="bot.html?id=${p.charid}">${B.esc(p.name)}</a>`);
+      const joinNames = names => names.length <= 1 ? names.join("") : names.slice(0, -1).join(", ") + " and " + names[names.length - 1];
+
+      function since(ts, now) {
+        const m = Math.max(1, Math.round((now - ts) / 60));
+        return m >= 60 ? `${Math.floor(m / 60)} h ${m % 60} min` : `${m} min`;
+      }
+
+      async function load() {
+        try {
+          const d = await B.getJson("/api/chronicle/hunts");
+          document.getElementById("hunt-camps").innerHTML = (d.camps || []).map(c => `
+            <section class="board-card hunt-camp">
+              <h3 class="board-title">${B.esc(c.nm)}</h3>
+              <p class="board-sub">${B.esc(c.zone || "")}${c.item ? " · after the " + B.esc(c.item) : ""}</p>
+              <p class="hunt-method">${B.esc(METHODS[c.method] || "camping")} · ${since(c.since, d.now)}</p>
+              <div class="hunt-campers">${c.campers.map(p => `<a class="hunt-camper" href="bot.html?id=${p.charid}">${B.esc(p.name)}</a>`).join("")}
+                <span class="board-sub" title="${c.campers.length > 3 ? "Sponsors' picks camp regardless of the limit" : "Camping limit: 3"}">${c.campers.length > 3 ? c.campers.length + " (incl. sponsors' picks)" : c.campers.length + "/3"}</span></div>
+            </section>`).join("") || `<div class="bots-loading">Nobody's camping right now.</div>`;
+
+          document.getElementById("hunt-kills").innerHTML = (d.kills || []).map(k => `
+            <li class="chron-item is-nm">${k.by[0] ? B.avatar(k.by[0], "board-avatar") : ""}
+              <div class="chron-body"><p class="chron-text">${joinNames(who(k.by))} defeated <strong>${B.esc(k.nm)}</strong></p>
+              <time class="chron-time" data-ts="${k.ts}">${B.ago(k.ts)}</time></div></li>`).join("") || `<li class="bots-loading">No kills yet today.</li>`;
+
+          document.getElementById("hunt-lost").innerHTML = (d.lost || []).slice(0, 15).map(l => `
+            <li class="chron-item is-rival">${l.by[0] ? B.avatar(l.by[0], "board-avatar") : ""}
+              <div class="chron-body"><p class="chron-text">${joinNames(who(l.by))} lost the claim on <strong>${B.esc(l.nm || "?")}</strong></p>
+              <time class="chron-time" data-ts="${l.ts}">${B.ago(l.ts)}</time></div></li>`).join("") || `<li class="bots-loading">No lost claims today.</li>`;
+
+          document.getElementById("hunt-wanted").innerHTML = (d.wanted || []).map((w, i) => `
+            <li class="board-row${i === 0 ? " is-top rank-1" : ""}"><span class="board-rank">${i + 1}</span>
+              <span class="board-who"><span class="board-name">${B.esc(w.nm)}</span>
+              <span class="board-sub">${w.camps.toLocaleString()} camps · ${w.kills} kill${w.kills === 1 ? "" : "s"}</span></span></li>`).join("");
+        } catch (e) {
+          document.getElementById("hunt-camps").innerHTML = `<div class="bots-loading">The hunt board is unavailable right now.</div>`;
+        }
+      }
+
+      load();
+      setInterval(load, 60000);
+      setInterval(() => B.refreshTimes(document), 30000);
+    })();
+  </script>
+</body>
+</html>

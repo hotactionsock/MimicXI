@@ -33,7 +33,7 @@ local nm = xi.worldbots.nm
 local NM_MIN_LEVEL       = 10
 local NM_CHECK_SEC       = 15 * 60 -- consider an NM camp at most this often
 local NM_CHANCE          = 0.5     -- ...and then only this often
-local NM_MAX_HOPS        = 4
+local NM_MAX_HOPS        = 10
 local CAMP_MAX_SEC       = 60 * 60
 local NM_COOLDOWN_SEC    = 2 * 60 * 60
 local WINDOW_LEAD_SEC    = 5 * 60  -- arrive this long before a timed window
@@ -41,8 +41,19 @@ local TRAVEL_SEC_PER_HOP = 150     -- rough travel time estimate
 local PLAYER_NEAR_YALMS  = 40
 local PLAYER_GRACE_MIN   = 8       -- with a player near, wait this many seconds...
 local PLAYER_GRACE_MAX   = 15      -- ...up to this, before going for a fresh pop
-local ENGAGE_RANGE       = 25
-local PH_SEARCH_YALMS    = 80
+local ENGAGE_RANGE       = 25      -- engage from here (the engine allows < 30); further = walk in first
+local PH_SEARCH_YALMS    = 200
+local PARTNER_YALMS      = 300     -- a campaign goes after its NM's partners this far off (same zone)
+local MAX_CAMPERS        = 3       -- bots (or parties - their leader) camping one NM on their own initiative
+
+-- Who's camping what: NM name -> { [charId] = true }. By name, so an NM with
+-- several spawn points (Leaping Lizzy) is one camp. Checked against each
+-- camper's goal when counted, so a camp dropped some other way doesn't linger.
+local campers = {}
+
+-- NMs that share a spawn with another (worldbots_nm_partners.lua).
+local PARTNER_GROUPS = require('scripts/globals/worldbots_nm_partners')
+local partnerCache   = {} -- mobId -> { partner mob ids }
 
 -- EMobDifficulty values (charutils.h)
 local CON_DECENT    = 3
@@ -107,6 +118,58 @@ local function forcedPopFor(bot, target)
     return nil
 end
 
+local function camperCount(name)
+    local list = campers[name]
+    if list == nil then
+        return 0
+    end
+
+    local count = 0
+    for charId in pairs(list) do
+        local st   = xi.worldbots.internal.peekState and xi.worldbots.internal.peekState(charId)
+        local plan = st and st.goal and st.goal.kind == 'nm' and st.goal.nm
+        if plan and plan.name == name and GetPlayerByID(charId) then
+            count = count + 1
+        else
+            list[charId] = nil -- moved on (or logged off)
+        end
+    end
+
+    return count
+end
+
+local function joinCamp(charId, name)
+    campers[name] = campers[name] or {}
+    campers[name][charId] = true
+end
+
+-- Over MAX_CAMPERS at this camp: is this bot one of the latest to arrive
+-- (by when its camp started) - the ones that should make room? Sponsors'
+-- picks never make room, and don't count against the others' places.
+local function crowdedOut(charId, plan)
+    local list = campers[plan.name]
+    if plan.chosen or list == nil or camperCount(plan.name) <= MAX_CAMPERS then
+        return false
+    end
+
+    local mine, earlier = plan.untilAt, 0
+    for other in pairs(list) do
+        local st = other ~= charId and xi.worldbots.internal.peekState(other)
+        local op = st and st.goal and st.goal.nm
+        if op and not op.chosen and (op.untilAt < mine or (op.untilAt == mine and other < charId)) then
+            earlier = earlier + 1
+        end
+    end
+
+    return earlier >= MAX_CAMPERS
+end
+
+local function leaveCamp(charId, name)
+    if campers[name] then
+        campers[name][charId] = nil
+    end
+end
+
 -- Decides how to camp this NM now, or nil if it can't be got right now.
 local function campPlan(bot, target)
     if target.claimed then
@@ -124,7 +187,10 @@ local function campPlan(bot, target)
         end
     end
 
-    if target.windowed and target.respawnSec >= 0 then
+    -- A timed spawn: a window NM, or a scripted one its script has put on a
+    -- respawn timer (Argus / Leech King take turns, 1-2 hours each). A
+    -- scripted NM without one is a forced pop - handled below.
+    if (target.windowed or target.scripted) and target.respawnSec >= 0 then
         local travel = target.hops * TRAVEL_SEC_PER_HOP
         if target.respawnSec <= travel + WINDOW_LEAD_SEC then
             return { mode = 'window', spot = { x = target.x, y = target.y, z = target.z } }
@@ -142,23 +208,28 @@ local function campPlan(bot, target)
 end
 
 -- Called when the bot picks a new goal: maybe go camp an NM. True if it did.
-function nm.maybeCamp(bot, charId, state, now)
+-- force: an NM-hunting campaign (worldbots_campaign.lua) - look every time,
+-- not now and then.
+function nm.maybeCamp(bot, charId, state, now, force)
     if
         bot:getMainLvl() < NM_MIN_LEVEL or
         xi.worldbots.hire.isHired(state) or
-        now < (state.nextNMCheckAt or 0)
+        (not force and now < (state.nextNMCheckAt or 0))
     then
         return false
     end
 
-    state.nextNMCheckAt = now + NM_CHECK_SEC
-    if math.randomFloat(0, 1) >= NM_CHANCE then
+    -- At the level cap, gear is its progression: more often, more readily
+    -- (worldbots_capped.lua).
+    local isCapped = (xi.worldbots.capped and xi.worldbots.capped.is(bot))
+    state.nextNMCheckAt = now + (isCapped and xi.worldbots.capped.NM_CHECK_SEC or NM_CHECK_SEC)
+    if not force and math.randomFloat(0, 1) >= (isCapped and xi.worldbots.capped.NM_CHANCE or NM_CHANCE) then
         return false
     end
 
-    -- Only a solo bot or a party leader decides on a camp.
-    local record = xi.worldbots.party.get(bot, charId, now)
-    if record and record.leaderId ~= charId then
+    -- Solo only: a party is together for EXP - a leader taking everyone off
+    -- to camp an NM for its own gear stalls the whole party.
+    if bot:getPartySize() > 1 then
         return false
     end
 
@@ -173,7 +244,8 @@ function nm.maybeCamp(bot, charId, state, now)
         local mem = xi.worldbots.memory
         if
             now >= (cooldown[target.mobId] or 0) and
-            not mem.avoid(bot, mem.NM, target.mobId, now)
+            not mem.avoid(bot, mem.NM, target.mobId, now) and
+            camperCount(target.name) < MAX_CAMPERS -- crowded: someone else's camp
         then
             if target.con > limit then
                 wantsParty = wantsParty or target.con <= CON_VERY
@@ -188,6 +260,7 @@ function nm.maybeCamp(bot, charId, state, now)
                     xi.worldbots.internal.setGoal(charId, state, 'nm', target.zoneId)
                     state.goal.nm        = plan
                     state.goal.untilTime = plan.untilAt -- the camp, not the usual dwell, decides
+                    joinCamp(charId, target.name)
                     xi.worldbots.log.nmCamp(bot, target.name, target.bestItemName, GetBotZoneName(target.zoneId), plan.mode)
                     return true
                 end
@@ -203,6 +276,78 @@ function nm.maybeCamp(bot, charId, state, now)
     return false
 end
 
+-- A sponsor's chosen NM (worldbots_campaign.lua): camp that one, wherever it
+-- is and whatever it drops. Its spawn points share a name, so placeholders
+-- of all of them count. Too tough alone: a solo bot looks for a party; a
+-- party leader takes its party. True if it set off.
+-- waitAnyway: an NM-hunting campaign - with nothing to camp yet (not up, its
+-- window far off or no timer at all - Argus while it's Leech King's turn), go
+-- and wait at its spawn rather than level elsewhere and miss the pop.
+function nm.campChosen(bot, charId, state, now, mobId, waitAnyway)
+    if xi.worldbots.hire.isHired(state) then
+        return false
+    end
+
+    local inParty = bot:getPartySize() > 1
+    if inParty and not xi.worldbots.party.isLeader(bot, charId, now) then
+        return false -- the party is together; its leader decides
+    end
+
+    local target = GetBotNMTarget(charId, mobId)
+    local mem    = xi.worldbots.memory
+    if target == nil or mem.avoid(bot, mem.NM, target.mobId, now) then
+        return false
+    end
+
+    local size = xi.worldbots.party.huntSize(bot)
+    if target.con > maxCon(size) then
+        if not inParty then
+            xi.worldbots.party.maybeSeek(bot, charId, now)
+        end
+
+        return false
+    end
+
+    local plan = campPlan(bot, target)
+    if plan == nil and target.lottery then
+        -- Its own spawn point has no placeholders: try its other spawn points'.
+        local phs = {}
+        for _, id in ipairs(target.ids or {}) do
+            for _, ph in ipairs(placeholdersOf(id)) do
+                table.insert(phs, ph)
+            end
+        end
+
+        if #phs > 0 then
+            plan = { mode = 'lottery', phs = phs, spot = { x = target.x, y = target.y, z = target.z } }
+        end
+    end
+
+    if plan == nil and waitAnyway then
+        plan = { mode = 'wait', spot = { x = target.x, y = target.y, z = target.z } }
+    end
+
+    if plan == nil then
+        return false -- not up and nothing to camp yet (a far-off window, no pop item): level meanwhile
+    end
+
+    plan.mobId   = target.mobId
+    plan.name    = target.name
+    plan.zoneId  = target.zoneId
+    plan.untilAt = now + CAMP_MAX_SEC
+    plan.chosen  = true
+    xi.worldbots.internal.setGoal(charId, state, 'nm', target.zoneId)
+    state.goal.nm        = plan
+    state.goal.untilTime = plan.untilAt
+    joinCamp(charId, target.name) -- (a sponsor's pick: counted, never turned away)
+    if inParty then
+        xi.worldbots.party.setDestination(bot, charId, target.zoneId, now)
+    end
+
+    xi.worldbots.log.nmCamp(bot, target.name, nil, GetBotZoneName(target.zoneId), plan.mode)
+    return true
+end
+
 -- Arrived in the NM's zone: where to wait.
 function nm.campSpot(state)
     local plan = state.goal and state.goal.nm
@@ -212,10 +357,23 @@ end
 local function endCamp(bot, charId, state, now, outcome)
     local plan = state.goal and state.goal.nm
     if plan then
+        -- Beat anyone to it? (Rivals keep score - worldbots_relations.lua.)
+        if outcome == 'defeated' and xi.worldbots.relations and xi.worldbots.relations.onNMRace then
+            local others = {}
+            for otherId in pairs(campers[plan.name] or {}) do
+                if otherId ~= charId then
+                    table.insert(others, otherId)
+                end
+            end
+            xi.worldbots.relations.onNMRace(bot, charId, plan.name, others, now)
+        end
+
+        leaveCamp(charId, plan.name)
         state.nmCooldown = state.nmCooldown or {}
         state.nmCooldown[plan.mobId] = now + NM_COOLDOWN_SEC
         xi.worldbots.log.nmResult(bot, plan.name, outcome)
         if outcome == 'defeated' then
+            nm.noteDefeated(bot, plan.mobId)
             xi.worldbots.social.onNMDefeated(bot, charId, state, now)
         end
     end
@@ -224,12 +382,200 @@ local function endCamp(bot, charId, state, now, outcome)
 end
 
 -- Goes for the mob: walk closer if needed, then engage.
+-- The NMs that take turns with this one (Argus: Leech King) - killing one of
+-- them can bring this one up next. Empty for most NMs.
+function nm.partnersOf(mobId)
+    if partnerCache[mobId] then
+        return partnerCache[mobId]
+    end
+
+    local result = {}
+    partnerCache[mobId] = result
+
+    local mob = GetMobByID(mobId)
+    local zoneId = mob and mob:getZoneID()
+    local ids = zoneId and zones[zoneId] and zones[zoneId].mob
+    if ids == nil then
+        return result
+    end
+
+    local zoneKey = nil
+    for name, id in pairs(xi.zone) do
+        if id == zoneId then
+            zoneKey = name
+            break
+        end
+    end
+
+    local function idsOf(key)
+        local v = ids[key]
+        if type(v) == 'number' then
+            return { v }
+        elseif type(v) == 'table' then
+            local out = {}
+            for _, id in pairs(v) do
+                if type(id) == 'number' then
+                    table.insert(out, id)
+                end
+            end
+            return out
+        end
+        return {}
+    end
+
+    for _, group in ipairs(PARTNER_GROUPS[zoneKey or ''] or {}) do
+        local mine = false
+        for _, key in ipairs(group) do
+            for _, id in ipairs(idsOf(key)) do
+                if id == mobId then
+                    mine = true
+                end
+            end
+        end
+
+        if mine then
+            for _, key in ipairs(group) do
+                for _, id in ipairs(idsOf(key)) do
+                    if id ~= mobId then
+                        table.insert(result, id)
+                    end
+                end
+            end
+        end
+    end
+
+    return result
+end
+
 local function attack(bot, charId, status, mobId)
     if status.distance > ENGAGE_RANGE then
         WalkBotTo(charId, status.x, status.y, status.z)
     else
         EngageBotTarget(charId, mobId)
     end
+end
+
+-----------------------------------
+-- Opportunistic NMs: while levelling, an NM that's up anywhere in the zone,
+-- unclaimed and a fight it (or its party) can take is worth the walk - for
+-- its drop or just the kill. The levelling goal stays - it goes back to it
+-- afterwards.
+-----------------------------------
+local OPPORTUNITY_CHECK_SEC  = 10
+local OPPORTUNITY_RADIUS     = 5000    -- yalms: anywhere in the zone - an NM that's up is worth the walk
+local OPPORTUNITY_MAX_SEC    = 10 * 60 -- give up on one it can't get to in this long
+local OPPORTUNITY_MIN_LEVEL  = 5
+local NM_KILL_VAR            = '[WB]NMKill_' -- .. mob id: 1 = it has defeated this NM
+
+-- Remembers an NM the bot (or its party) has defeated.
+function nm.noteDefeated(bot, mobId)
+    if mobId then
+        bot:setCharVar(NM_KILL_VAR .. mobId, 1)
+        if xi.worldbots.campaign then
+            xi.worldbots.campaign.onNMDefeated(bot, mobId)
+        end
+
+        if xi.worldbots.relations and xi.worldbots.relations.onNMDefeated then
+            xi.worldbots.relations.onNMDefeated(bot:getID(), mobId)
+        end
+    end
+end
+
+local function opportunityOver(bot, state, now, outcome)
+    local chase = state.nmChase
+    state.nmChase = nil
+    if chase then
+        state.nmCooldown = state.nmCooldown or {}
+        state.nmCooldown[chase.mobId] = now + NM_COOLDOWN_SEC
+        if chase.engaged then
+            xi.worldbots.log.nmResult(bot, chase.name, outcome)
+        end
+    end
+end
+
+-- Per tick, ahead of the NM camp step. True = handled (going for an NM).
+function nm.opportunity(bot, charId, state, now, zoneId)
+    local chase = state.nmChase
+    if chase then
+        local status = GetBotMobStatus(charId, chase.mobId)
+        if not status.found or now >= chase.untilAt then
+            opportunityOver(bot, state, now, 'gave up')
+            return false
+        end
+
+        if not status.alive then
+            opportunityOver(bot, state, now, chase.engaged and 'defeated' or 'gave up')
+            if chase.engaged then
+                nm.noteDefeated(bot, chase.mobId)
+                xi.worldbots.social.onNMDefeated(bot, charId, state, now)
+            end
+            return false
+        end
+
+        if status.claimed and not status.ours then
+            opportunityOver(bot, state, now, 'claimed by someone else')
+            return false
+        end
+
+        chase.engaged = chase.engaged or status.distance <= ENGAGE_RANGE
+        attack(bot, charId, status, chase.mobId)
+        return true
+    end
+
+    -- Only out levelling (not travelling, on errands or camping something).
+    local goal = state.goal
+    if
+        GetBotNearbyNMs == nil or
+        now < (state.nextNMChanceAt or 0) or
+        bot:getMainLvl() < OPPORTUNITY_MIN_LEVEL or
+        xi.worldbots.hire.isHired(state) or
+        state.travel or
+        state.healing or bot:getHPP() < 75 or -- resting / hurt: not now
+        goal == nil or goal.kind ~= 'level' or goal.zoneId ~= zoneId
+    then
+        return false
+    end
+
+    state.nextNMChanceAt = now + OPPORTUNITY_CHECK_SEC
+
+    -- In a party only the leader decides; the rest follow it in (assist).
+    local size = xi.worldbots.party.huntSize(bot)
+    if bot:getPartySize() > 1 and not xi.worldbots.party.isLeader(bot, charId, now) then
+        return false
+    end
+
+    local limit    = maxCon(size)
+    local cooldown = state.nmCooldown or {}
+    local mem      = xi.worldbots.memory
+    for _, target in ipairs(GetBotNearbyNMs(charId, OPPORTUNITY_RADIUS)) do
+        if
+            target.con <= limit and
+            now >= (cooldown[target.mobId] or 0) and
+            not mem.avoid(bot, mem.NM, target.mobId, now) and
+            -- Claim etiquette: a real player nearby gets it.
+            not IsRealPlayerNearMob(target.mobId, zoneId, PLAYER_NEAR_YALMS)
+        then
+            state.nmChase = { mobId = target.mobId, name = target.name, untilAt = now + OPPORTUNITY_MAX_SEC }
+            xi.worldbots.log.nmSpotted(bot, target.name, target.prizeId > 0 and target.prizeName or nil)
+            return true
+        end
+    end
+
+    return false
+end
+
+-- Camping an NM in this zone and it's up - unclaimed, or already ours: it
+-- comes before the next placeholder or any other prey (worldbots.lua runs
+-- nm.step ahead of hunting when this is true).
+function nm.campTargetUp(charId, state, zoneId)
+    local goal = state.goal
+    local plan = goal and goal.kind == 'nm' and goal.nm
+    if not plan or goal.zoneId ~= zoneId or not goal.settled then
+        return false
+    end
+
+    local status = GetBotMobStatus(charId, plan.mobId)
+    return status.found and status.alive and (not status.claimed or status.ours)
 end
 
 -- Per tick while the bot's goal is an NM camp in this zone. True = handled.
@@ -243,6 +589,20 @@ function nm.step(bot, charId, state, now, zoneId)
     if now >= plan.untilAt then
         endCamp(bot, charId, state, now, 'gave up')
         return false
+    end
+
+    -- Too many at this camp (it was set up before anyone counted, or they all
+    -- came at once): the latest arrivals move on - unless it's up right now.
+    if now >= (plan.crowdCheckAt or 0) then
+        plan.crowdCheckAt = now + 30
+        joinCamp(charId, plan.name)
+        if crowdedOut(charId, plan) then
+            local status = GetBotMobStatus(charId, plan.mobId)
+            if not (status.found and status.alive) then
+                endCamp(bot, charId, state, now, 'too crowded')
+                return false
+            end
+        end
     end
 
     local status = GetBotMobStatus(charId, plan.mobId)
@@ -281,6 +641,23 @@ function nm.step(bot, charId, state, now, zoneId)
     end
 
     plan.seenAt, plan.grace = nil, nil
+
+    -- Not up yet. A campaign's NM with partners (Argus / Leech King take turns):
+    -- kill whichever partner is up - it may well bring this one up next.
+    if plan.chosen then
+        for _, pid in ipairs(nm.partnersOf(plan.mobId)) do
+            local ps = GetBotMobStatus(charId, pid)
+            if ps.found and ps.alive then
+                if ps.claimed and ps.ours then
+                    return true -- already at it
+                elseif not ps.claimed and ps.distance <= PARTNER_YALMS then
+                    plan.partner = pid
+                    attack(bot, charId, ps, pid)
+                    return true
+                end
+            end
+        end
+    end
 
     -- Not up yet.
     if plan.mode == 'lottery' then

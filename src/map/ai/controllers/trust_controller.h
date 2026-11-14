@@ -74,4 +74,10 @@ private:
     std::size_t                       m_NumHealingTicks = { 0 };
 
     timer::time_point m_LastRangedAttackTime;
+
+    // MELEE approach stall watchdog: closest we've been to the target while
+    // outside melee range, and when that last improved (epoch = not tracking).
+    float             m_MeleeBestDistance{ 0.0f };
+    timer::time_point m_MeleeStallSince{};
+    bool              m_MeleeDirect{ false }; // stalled: skip navmesh, step straight at the target
 };

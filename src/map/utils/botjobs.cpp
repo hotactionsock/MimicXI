@@ -33,6 +33,11 @@
 
 #include "entities/char_entity.h"
 #include "map_engine.h"
+#include "merit.h"
+#include "blue_spell.h"
+#include "recast_container.h"
+#include "spell.h"
+#include "utils/blueutils.h"
 #include "map_networking.h"
 #include "map_session.h"
 #include "map_session_container.h"
@@ -101,6 +106,178 @@ auto GetBotJobInfo(uint32 charId) -> std::optional<BotJobInfo>
     }
 
     return info;
+}
+
+auto GetBotMerits(uint32 charId) -> std::optional<BotMeritInfo>
+{
+    auto* PChar = liveBot(charId);
+    if (PChar == nullptr || PChar->PMeritPoints == nullptr)
+    {
+        return std::nullopt;
+    }
+
+    auto*        PMerits = PChar->PMeritPoints.get();
+    BotMeritInfo info;
+    info.points = PMerits->GetMeritPoints();
+    info.limit  = PMerits->GetLimitPoints();
+
+    for (uint16 index = 0; index < kMeritPacketSlots; ++index)
+    {
+        const auto* PMerit = PMerits->GetMeritByIndex(index);
+        if (PMerit == nullptr || PMerit->id == 0)
+        {
+            continue;
+        }
+
+        const auto merit = static_cast<xi::Merit>(PMerit->id);
+        info.merits.push_back({
+            .id           = PMerit->id,
+            .category     = static_cast<uint16>(PMerit->id & 0xFFC0),
+            .count        = PMerit->count,
+            .upgrade      = PMerit->upgrade,
+            .next         = PMerit->next,
+            .jobs         = PMerit->jobs,
+            .value        = PMerit->value,
+            .categoryUsed = PMerits->GetMeritCountInSameCategory(merit),
+            .categoryMax  = PMerits->GetCategoryMaxUpgrades(merit),
+        });
+    }
+
+    return info;
+}
+
+auto GetBotBlueSpells(uint32 charId) -> std::optional<BotBlueInfo>
+{
+    auto* PChar = liveBot(charId);
+    if (PChar == nullptr || (PChar->GetMJob() != xi::Job::BLU && PChar->GetSJob() != xi::Job::BLU))
+    {
+        return std::nullopt;
+    }
+
+    BotBlueInfo info;
+    info.slots  = blueutils::GetTotalSlots(PChar);
+    info.points = blueutils::GetTotalBlueMagicPoints(PChar);
+
+    // Blue spells are ids 0x200 (512) and up.
+    for (uint16 id = 0x200; id < 0x400; ++id)
+    {
+        if (!PChar->m_SpellList[id])
+        {
+            continue;
+        }
+
+        auto* PSpell = dynamic_cast<CBlueSpell*>(spell::GetSpell(static_cast<SpellID>(id)));
+        if (PSpell == nullptr)
+        {
+            continue;
+        }
+
+        info.learned.push_back({ id, PSpell->getJob(xi::Job::BLU), PSpell->getSetPoints(), blueutils::IsSpellSet(PChar, PSpell) });
+    }
+
+    return info;
+}
+
+auto SetBotBlueSpells(uint32 charId, const std::vector<uint16>& spellIds) -> uint8
+{
+    auto* PChar = liveBot(charId);
+    if (PChar == nullptr || PChar->isDead() || PChar->PAI->IsEngaged() ||
+        (PChar->GetMJob() != xi::Job::BLU && PChar->GetSJob() != xi::Job::BLU))
+    {
+        return 0;
+    }
+
+    // Clear the current set (each slot's modifiers come off with it).
+    for (uint8 slot = 0; slot < 20; ++slot)
+    {
+        if (PChar->m_SetBlueSpells[slot] != 0)
+        {
+            auto* POld = dynamic_cast<CBlueSpell*>(spell::GetSpell(static_cast<SpellID>(PChar->m_SetBlueSpells[slot] + 0x200)));
+            if (POld != nullptr)
+            {
+                blueutils::SetBlueSpell(PChar, POld, slot, false);
+            }
+        }
+    }
+
+    const uint8 mLevel = PChar->m_LevelRestriction != 0 && PChar->m_LevelRestriction < PChar->GetMLevel() ? PChar->m_LevelRestriction : PChar->GetMLevel();
+    const uint8 sLevel = mLevel / 2;
+    const uint8 slots  = blueutils::GetTotalSlots(PChar);
+
+    uint8 slot = 0;
+    for (const uint16 id : spellIds)
+    {
+        if (slot >= slots)
+        {
+            break;
+        }
+
+        auto* PSpell = dynamic_cast<CBlueSpell*>(spell::GetSpell(static_cast<SpellID>(id)));
+        if (PSpell == nullptr || !PChar->m_SpellList[id] ||
+            (mLevel < PSpell->getJob(PChar->GetMJob()) && sLevel < PSpell->getJob(PChar->GetSJob())))
+        {
+            continue;
+        }
+
+        blueutils::SetBlueSpell(PChar, PSpell, slot, true);
+        if (PChar->m_SetBlueSpells[slot] != 0)
+        {
+            ++slot;
+        }
+    }
+
+    blueutils::SaveSetSpells(PChar);
+    charutils::BuildingCharTraitsTable(PChar);
+    PChar->UpdateHealth();
+
+    // As the menu: changing the set puts every set spell on a 60s recast.
+    for (uint8 i = 0; i < 20; ++i)
+    {
+        if (PChar->m_SetBlueSpells[i] != 0)
+        {
+            PChar->PRecastContainer->Add(RECAST_MAGIC, static_cast<Recast>(PChar->m_SetBlueSpells[i] + 0x200), 60s);
+        }
+    }
+
+    return slot;
+}
+
+auto RaiseBotMerit(uint32 charId, uint16 meritId) -> bool
+{
+    auto* PChar = liveBot(charId);
+    if (PChar == nullptr || PChar->PMeritPoints == nullptr || PChar->isDead())
+    {
+        return false;
+    }
+
+    const auto merit = static_cast<xi::Merit>(meritId);
+    if (!PChar->PMeritPoints->IsMeritExist(merit))
+    {
+        return false;
+    }
+
+    const auto* PMerit = PChar->PMeritPoints->GetMerit(merit);
+    const auto  before = PMerit->count;
+    // Bots aren't held to the category caps: in time they max every merit,
+    // so an early pick is never a wrong one (worldbots_merits.lua orders them).
+    PChar->PMeritPoints->RaiseMerit(merit, true);
+    if (PMerit->count == before)
+    {
+        return false; // too dear, or at the merit's own cap
+    }
+
+    // As the merit menu (0x0be_merits.cpp), less the client packets.
+    charutils::SaveCharExp(PChar, PChar->GetMJob());
+    PChar->PMeritPoints->SaveMeritPoints(PChar->id);
+
+    charutils::BuildingCharSkillsTable(PChar);
+    charutils::CalculateStats(PChar);
+    charutils::CheckValidEquipment(PChar);
+    charutils::BuildingCharAbilityTable(PChar);
+    charutils::BuildingCharTraitsTable(PChar);
+    PChar->UpdateHealth();
+
+    return true;
 }
 
 auto UnlockBotJob(uint32 charId, uint8 job) -> bool

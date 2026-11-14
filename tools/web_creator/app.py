@@ -13,13 +13,25 @@ from functools import wraps
 import bcrypt
 from flask import Flask, flash, jsonify, redirect, render_template, request, send_from_directory, session, url_for
 
-from db import get_connection
+from db import get_connection, TRUE_LEVEL, TRUE_LEVEL_JOIN
 from bots import bots as bots_blueprint
 from maps import maps as maps_blueprint
+from console import console as console_blueprint
+from sponsors import sponsors as sponsors_blueprint
+from linkshells import linkshells as linkshells_blueprint
+from sponsor_gear import sponsor_gear as sponsor_gear_blueprint
+from hall_of_fame import hall as hall_of_fame_blueprint
+from chronicle import chronicle as chronicle_blueprint
 
 app = Flask(__name__)
 app.register_blueprint(bots_blueprint)  # /bots, /api/bots - world bots and their activity log
 app.register_blueprint(maps_blueprint)  # /api/maps - zone map images (e.g. Remapster) and their calibration
+app.register_blueprint(console_blueprint)  # /api/console - GM console: !worldbot commands run by the map server
+app.register_blueprint(sponsors_blueprint)  # sponsors directing bots, and admin assignment (sponsors.py)
+app.register_blueprint(linkshells_blueprint)  # /api/linkshells - bots' social circles (linkshells.py)
+app.register_blueprint(sponsor_gear_blueprint)  # sponsors' item tags and gear sets (sponsor_gear.py)
+app.register_blueprint(hall_of_fame_blueprint)  # /api/bots/hall-of-fame - the first bots to each milestone (hall_of_fame.py)
+app.register_blueprint(chronicle_blueprint)  # /api/chronicle - news feed, daily awards, hunt board (chronicle.py)
 
 # Persist session secret key across restarts
 _SECRET_FILE = os.path.join(os.path.dirname(__file__), '.flask_secret')
@@ -437,6 +449,7 @@ import hashlib
 import urllib.request as _urllib_req
 
 _FACE_CACHE = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'face-cache')
+_FACE_FAILED = {}  # face icon file -> when fetching it last failed
 os.makedirs(_FACE_CACHE, exist_ok=True)
 
 _FACE_PREFIX = {1: 'Hm', 2: 'Hf', 3: 'Em', 4: 'Ef', 5: 'Tm', 6: 'Tf', 7: 'M', 8: 'G'}
@@ -458,23 +471,13 @@ def _face_icon_filename(race: int, face: int) -> str | None:
 
 @app.route('/face-icon/<int:race>/<int:face>')
 def face_icon_route(race, face):
-    filename = _face_icon_filename(race, face)
-    if not filename:
-        from flask import abort; abort(404)
-    cached = os.path.join(_FACE_CACHE, filename)
-    if not os.path.exists(cached):
-        h = hashlib.md5(filename.encode()).hexdigest()
-        wiki_url = f'https://static.wikia.nocookie.net/ffxi/images/{h[0]}/{h[0:2]}/{filename}'
-        try:
-            req = _urllib_req.Request(wiki_url, headers={'User-Agent': 'Mozilla/5.0'})
-            with _urllib_req.urlopen(req, timeout=8) as resp:
-                data = resp.read()
-            with open(cached, 'wb') as f:
-                f.write(data)
-        except Exception as e:
-            app.logger.warning("face icon fetch failed %s: %s", filename, e)
-            from flask import abort; abort(404)
-    return send_from_directory(_FACE_CACHE, filename)
+    """A character's avatar: a race emblem drawn here (race_emblems.py) - the
+    wiki the portraits came from no longer allows downloads, and the game
+    files have no 2D portraits."""
+    import race_emblems
+    from flask import Response
+    return Response(race_emblems.svg(race, face), mimetype='image/svg+xml',
+                    headers={'Cache-Control': 'public, max-age=86400'})
 
 
 # ── Auth helper ───────────────────────────────────────────────────────────────
@@ -829,6 +832,17 @@ def api_register():
 def api_session():
     if 'accid' not in session:
         return jsonify(authenticated=False), 200
+    # Re-read admin rights so a priv change applies without signing in again.
+    conn = get_connection()
+    cur  = conn.cursor()
+    try:
+        cur.execute("SELECT priv FROM accounts WHERE id = ?", (session['accid'],))
+        row = cur.fetchone()
+    finally:
+        cur.close()
+        conn.close()
+    if row:
+        session['is_admin'] = row[0] >= _ADMIN_PRIV
     return jsonify(
         authenticated=True,
         accid=session['accid'],
@@ -843,10 +857,10 @@ def api_online():
     cur  = conn.cursor()
     try:
         cur.execute(
-            "SELECT c.charid, c.charname, cs.mjob, cs.mlvl, z.name"
+            "SELECT c.charid, c.charname, cs.mjob, " + TRUE_LEVEL + ", z.name"
             " FROM accounts_sessions s"
             " INNER JOIN chars c ON c.charid = s.charid"
-            " INNER JOIN char_stats cs ON cs.charid = s.charid"
+            " INNER JOIN char_stats cs ON cs.charid = s.charid" + TRUE_LEVEL_JOIN +
             " LEFT JOIN zone_settings z ON z.zoneid = c.pos_zone"
             " ORDER BY c.charname",
         )
@@ -879,10 +893,10 @@ def api_server_status():
         conn = get_connection()
         cur  = conn.cursor()
         cur.execute(
-            "SELECT c.charid, c.charname, cs.mjob, cs.mlvl, z.name"
+            "SELECT c.charid, c.charname, cs.mjob, " + TRUE_LEVEL + ", z.name"
             " FROM accounts_sessions s"
             " INNER JOIN chars c ON c.charid = s.charid"
-            " INNER JOIN char_stats cs ON cs.charid = s.charid"
+            " INNER JOIN char_stats cs ON cs.charid = s.charid" + TRUE_LEVEL_JOIN +
             " LEFT JOIN zone_settings z ON z.zoneid = c.pos_zone"
             " ORDER BY c.charname",
         )
@@ -1054,11 +1068,11 @@ def api_character(charid):
     try:
         cur.execute(
             "SELECT c.charid, c.accid, c.charname, c.nation, c.playtime,"
-            "  cs.mjob, cs.sjob, cs.mlvl, cs.slvl,"
+            "  cs.mjob, cs.sjob, " + TRUE_LEVEL + ", cs.slvl,"
             "  cl.race, cl.face, cl.size"
             " FROM chars c"
             " INNER JOIN char_stats cs USING(charid)"
-            " INNER JOIN char_look  cl USING(charid)"
+            " INNER JOIN char_look  cl USING(charid)" + TRUE_LEVEL_JOIN +
             " WHERE c.charid = ?",
             (charid,),
         )
@@ -1716,7 +1730,23 @@ def _augment_stat_dict(pairs, aug_mods) -> dict:
                 mod_value *= mult
             key = _MOD_NAMES.get(mod_id, f'Mod{mod_id}')
             combined[key] = combined.get(key, 0) + mod_value
-    return {k: ('+' if v >= 0 else '') + str(v) for k, v in combined.items()}
+    return _format_augment_stats(combined)
+
+
+# Mods the server keeps in hundredths of a percent (Haste+1% is 100).
+_HUNDREDTHS_PERCENT_MODS = {'Haste'}
+
+
+def _format_augment_stats(combined: dict) -> dict:
+    out = {}
+    for k, v in combined.items():
+        sign = '+' if v >= 0 else ''
+        if k in _HUNDREDTHS_PERCENT_MODS:
+            pct = v / 100
+            out[k] = f"{sign}{pct:g}%"
+        else:
+            out[k] = f"{sign}{v}"
+    return out
 
 
 def _gear_card(item_id, name, req_level, ilevel, su_level, slot_name, aug_stats) -> dict:
@@ -1856,7 +1886,7 @@ def api_equipment(charid):
                     mod_value *= mult
                 key = _MOD_NAMES.get(mod_id, f'Mod{mod_id}')
                 combined[key] = combined.get(key, 0) + mod_value
-        return {k: ('+' if v >= 0 else '') + str(v) for k, v in combined.items()}
+        return _format_augment_stats(combined)
 
     equipped = {
         r[0]: {
@@ -2033,4 +2063,10 @@ def item_debug(item_id):
 if __name__ == '__main__':
     port = int(sys.argv[1]) if len(sys.argv) > 1 else 5000
     print(f'[mimic] ShiningFantasia path: {_SF_DIR} (exists: {os.path.isdir(_SF_DIR)})')
+    # The bots' activity log: lifetime tallies kept current, old rows archived
+    # (bot_log_store.py) - every minute, in the background.
+    import bot_log_store
+    bot_log_store.start_background(get_connection)
+    import linkshells as linkshells_module
+    linkshells_module.start_publisher(get_connection)  # linkshell scores -> the game (bots weigh them)
     app.run(debug=False, host='0.0.0.0', port=port)

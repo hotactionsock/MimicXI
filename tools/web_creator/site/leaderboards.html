@@ -19,6 +19,7 @@
       <span class="eyebrow">The living world</span>
       <h1>Leaderboards</h1>
       <p class="lede">Who's furthest along, who hunts hardest, who has seen the most of Vana'diel. Worked out from every adventurer's story, and updated as it happens.</p>
+      <p class="bots-hero-links"><a class="btn btn-ghost" href="hall-of-fame.html">Hall of Fame →</a></p>
     </div>
   </section>
 
@@ -44,7 +45,12 @@
       const REFRESH_MS = 60000;
       let period = "all";
 
-      function entry(e, unit) {
+      // Craft levels read with their tenths ("12.3"); everything else is a whole number.
+      function shown(value, b) {
+        return b.group === "crafting" && (b.unit === "level" || b.unit === "levels") ? value.toFixed(1) : value.toLocaleString();
+      }
+
+      function entry(e, unit, b) {
         const medal = e.rank <= 3 ? ` is-top rank-${e.rank}` : "";
         return `
           <li class="board-row${medal}">
@@ -52,9 +58,9 @@
             ${B.avatar(e, "board-avatar")}
             <span class="board-who">
               <a class="board-name" href="bot.html?id=${e.charid}">${B.esc(e.name)}</a>
-              <span class="board-sub">${B.esc(e.main_abbr || "?")} ${e.main_level}${e.title ? ` · ${B.titleHtml(e.title, e.title_rarity)}` : ""}</span>
+              <span class="board-sub">${e.detail ? `${B.esc(e.detail)} · ` : ""}${B.esc(e.main_abbr || "?")} ${e.main_level}${e.title ? ` · ${B.titleHtml(e.title, e.title_rarity)}` : ""}</span>
             </span>
-            <span class="board-value" title="${B.esc(`${e.value.toLocaleString()} ${unit}`)}">${e.value.toLocaleString()}</span>
+            <span class="board-value" title="${B.esc(`${shown(e.value, b)} ${unit}${e.exp != null ? ` · ${e.exp.toLocaleString()} EXP into it` : ""}${e.jobs != null ? ` across ${e.jobs} job${e.jobs === 1 ? "" : "s"}` : ""}`)}">${shown(e.value, b)}</span>
           </li>`;
       }
 
@@ -63,7 +69,7 @@
           <section class="board-card">
             <h2 class="board-title">${B.esc(b.label)}</h2>
             ${b.entries.length
-              ? `<ol class="board-list">${b.entries.map(e => entry(e, b.unit)).join("")}</ol>`
+              ? `<ol class="board-list">${b.entries.map(e => entry(e, b.unit, b)).join("")}</ol>`
               : `<p class="feed-empty">Nobody on this board yet.</p>`}
           </section>`;
       }
@@ -72,7 +78,11 @@
         const root = document.getElementById("boards");
         try {
           const d = await B.getJson(`/api/bots/leaderboards?period=${period}`);
-          root.innerHTML = (d.boards || []).map(board).join("");
+          const boards   = d.boards || [];
+          const general  = boards.filter(b => b.group !== "crafting");
+          const crafting = boards.filter(b => b.group === "crafting");
+          root.innerHTML = general.map(board).join("") +
+            (crafting.length ? `<h2 class="boards-section">Crafting</h2>${crafting.map(board).join("")}` : "");
         } catch (e) {
           root.innerHTML = `<div class="bots-loading">The leaderboards are unavailable right now.</div>`;
         }

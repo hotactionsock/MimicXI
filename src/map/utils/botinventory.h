@@ -112,6 +112,24 @@ struct BotGearWeights
 {
     std::unordered_map<uint16, float> mods;      // xi::Mod id -> weight per point
     float                             weaponDps{}; // weight on weapon damage x 240 / delay
+
+    // Physical damage model (melee sets; worldbots_gear.lua dpsPerPercent):
+    // the weight of +1% damage per second. With it, the weapon and STR are
+    // weighed against the bot's current weapon, as in the Maximizing Physical
+    // Damage guide (ffxiclopedia): a weapon by its damage/delay relative to
+    // the current one, plus half that again by damage (weapon skills); STR by
+    // 1/(4 x weapon damage) - worth far more with a low-damage weapon.
+    float dpsPerPercent{};
+    float weaponDamage{}; // weight per point of weapon damage (set from dpsPerPercent)
+
+    // HP's weight once the bot hits an even-level monster ~90% of the time
+    // (a tank: staying up is worth more than hitting, once it hits). Little
+    // below that - a tenth at 80% or less - accuracy and DEX come first.
+    float hpAtHitCap{};
+
+    // Only pieces that add something (a precast set: Fast Cast pieces only;
+    // every other slot keeps whatever is worn).
+    bool sparse{};
 };
 
 // Works out each set's best armour from what the bot carries, and equips the
@@ -165,6 +183,51 @@ auto BuyBotShopItem(uint32 charId, uint8 index, uint32 quantity) -> bool;
 // (PlanBotGear) - 0 without them.
 auto EvaluateBotGearItem(uint32 charId, uint16 itemId) -> float;
 
+// Would one of the bot's hand-to-hand weapons out-damage its best other
+// weapon if it subbed MNK for Martial Arts? (False for MNK/PUP mains, and for
+// jobs with no hand-to-hand skill.)
+auto IsBotHandToHandFavoured(uint32 charId) -> bool;
+
+// Is the bot without a weapon of its job's own types (DRK: scythe or great
+// sword, SAM: great katana...) that it can wear now, where it can equip from?
+// Never for MNK/PUP (fists).
+auto BotNeedsJobWeapon(uint32 charId) -> bool;
+
+// How good itemId is as the bot's main weapon: its job weapon set's score
+// (damage per delay, weighed by how well its job uses that weapon type, plus
+// stats). 0 if it can't wear it or has no gear plans yet.
+auto GetBotWeaponScore(uint32 charId, uint16 itemId) -> float;
+
+// Its ranged set-up as worn: the ranged weapon and ammo (0 = none, or one its
+// job can't use), ammo on hand (equipped + spares of the same kind where it
+// can equip from), whether the weapon needs ammo, and whether it can shoot now.
+struct BotRanged
+{
+    uint16 rangedId{};
+    uint16 ammoId{};
+    uint32 ammoCount{};
+    bool   needsAmmo{};
+    bool   canShoot{};
+};
+auto GetBotRanged(uint32 charId) -> BotRanged;
+
+// Is two weapons its style (NIN, DNC, THF/NIN, BLU, some WAR/NIN)? Then gear
+// planning takes a one-handed main over a slightly better two-handed one and
+// always a weapon over a shield in the off hand (when it has Dual Wield).
+void SetBotDualWieldFocus(uint32 charId, bool on);
+
+// Is itemId ammo for its ranged weapon (or thrown ammo it can use, with none)?
+auto IsBotAmmoFor(uint32 charId, uint16 itemId) -> bool;
+
+// item id -> quantity in its inventory (where items are used from).
+auto GetBotInventoryCounts(uint32 charId) -> std::unordered_map<uint16, uint32>;
+
+// Moves its best wearable job-type weapon out of the bags it carries (Case,
+// Satchel, Sack) - and the Safe, Storage and Locker when insideMogHouse - into
+// its inventory, if it beats every job weapon it can already equip. True if
+// one was moved.
+auto RetrieveBotJobWeapon(uint32 charId, bool insideMogHouse) -> bool;
+
 struct BotGearReadiness
 {
     float weapon; // main weapon: 1 if no more than kGearLagOk levels old, falling to 0 at kGearLagBad
@@ -194,6 +257,18 @@ auto IsBotKeeperLoot(CCharEntity* PChar, uint16 itemId) -> bool;
 // opens the Safe and Storage. Returns how many stacks it moved.
 auto StowBotKeepers(uint32 charId, uint8 wantFree, bool insideMogHouse) -> uint8;
 
+// Clears out what it has no more use for: gear it has outgrown or can't wear
+// (Rare/Ex, augmented, and Auction House gear past what it holds back to
+// list), quest items. Valuable things go into the inventory for a vendor;
+// the rest is thrown away. insideMogHouse: the Safe and Storage too.
+struct BotClearOutResult
+{
+    uint8 tossed{};
+    uint8 toSell{};
+};
+
+auto ClearOutBotStorage(uint32 charId, bool insideMogHouse) -> BotClearOutResult;
+
 // One thing a bot could put up on the Auction House (see GetBotAuctionCandidates).
 struct BotAuctionCandidate
 {
@@ -207,7 +282,20 @@ struct BotAuctionCandidate
     bool        scroll;      // a spell scroll (it won't use - those it might are kept)
     uint32      vendorPrice; // what a vendor would pay for it all (0 = can't vendor)
     std::string name;
+    bool        junk{ false }; // its sponsor called it junk (worldbots_ah.lua: AH or vendor, whichever pays)
 };
+
+struct BotMissingScroll
+{
+    uint16 itemId;
+    uint16 spellId;
+    uint8  level; // the level its main (or sub) job learns it at - higher = a better spell, as a rule
+};
+
+// Spells the bot's main or sub job can cast at its level but it doesn't know,
+// that come as a scroll: what a caster should be shopping for. Highest level
+// first.
+auto GetBotMissingScrolls(uint32 charId) -> std::vector<BotMissingScroll>;
 
 struct BotAuctionScroll
 {
@@ -232,6 +320,9 @@ auto GetBotAuctionCandidates(uint32 charId) -> std::vector<BotAuctionCandidate>;
 // it stops being kept loot, so it can be vendored or tossed. Rare/Ex items
 // are never given up. In memory only.
 void ReleaseBotKeptItem(uint32 charId, uint16 itemId);
+
+// Its sponsor changed its item tags or gear sets: read them afresh next time.
+void ForgetBotSponsorPrefs(uint32 charId);
 void ForgetBotAuctionItems(uint32 charId);
 
 // True if itemId is equipment or a spell scroll at all.

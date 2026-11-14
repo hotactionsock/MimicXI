@@ -24,22 +24,29 @@
 #include "botutils.h"
 
 #include "common/database.h"
+#include "common/utils.h"
 #include "common/earth_time.h"
 #include "common/tracy.h"
 
 #include "ai/ai_container.h"
 #include "entities/char_entity.h"
 #include "entities/mob_entity.h"
+#include "entities/pet_entity.h"
 #include "map_engine.h"
 #include "map_networking.h"
 #include "map_session.h"
 #include "map_session_container.h"
+#include "packets/basic.h"
+#include "utils/zoneutils.h"
+#include "alliance.h"
 #include "party.h"
+#include "status_effect.h"
 #include "status_effect_container.h"
 #include "zone.h"
 #include "zone_entities.h"
 
 #include <algorithm>
+#include <deque>
 #include <format>
 #include <string>
 #include <unordered_map>
@@ -60,6 +67,236 @@ constexpr size_t kMaxChars       = 40;
 constexpr float  kMovingYalms    = 0.3f;  // moved this far since the last snapshot = walking
 
 std::unordered_map<uint32, position_t> g_lastPos; // per watched bot, for "moving"
+std::unordered_set<uint32>              g_watched; // as of the last update
+std::unordered_map<uint32, std::string> g_notes;   // SetBotWatchNote
+
+// SetBotWatchCamp: where its party is camping (or heading to camp) for EXP.
+struct BotWatchCamp
+{
+    uint16 zoneId{ 0 };
+    bool   hasSpot{ false };
+    float  x{ 0 }, y{ 0 }, z{ 0 };
+};
+std::unordered_map<uint32, BotWatchCamp> g_camps;
+
+// Battle log (CaptureBotBattlePacket): per watched bot, the latest combat
+// records as JSON, oldest first. seq is global and only grows, so the
+// website can tell which records it has already shown.
+constexpr size_t kMaxBattleRecords = 80;
+std::unordered_map<uint32, std::deque<std::string>> g_battle;
+uint64                                              g_battleSeq = 0;
+
+// A name for an entity id as the bot's client would show it ("" if unknown).
+auto entityName(CCharEntity* PChar, uint32 id) -> std::string
+{
+    if (id == 0)
+    {
+        return {};
+    }
+
+    if (id < 0x1000000)
+    {
+        if (auto* POther = zoneutils::GetChar(id))
+        {
+            return POther->getName();
+        }
+    }
+
+    if (PChar->loc.zone != nullptr)
+    {
+        if (auto* PEntity = PChar->loc.zone->GetEntity(static_cast<uint16>(id & 0xFFF)); PEntity != nullptr && PEntity->id == id)
+        {
+            return HumanName(PEntity->getName());
+        }
+    }
+
+    return {};
+}
+
+// The bot, its pet, and its party members and their pets: whose fights its
+// battle log follows (as the in-game log does with default filters).
+auto battleCircle(CCharEntity* PChar) -> std::unordered_set<uint32>
+{
+    std::unordered_set<uint32> ids = { PChar->id };
+    if (PChar->PPet != nullptr)
+    {
+        ids.insert(PChar->PPet->id);
+    }
+
+    if (PChar->PParty != nullptr)
+    {
+        for (auto* PMember : PChar->PParty->members)
+        {
+            if (PMember != nullptr)
+            {
+                ids.insert(PMember->id);
+                if (PMember->PPet != nullptr)
+                {
+                    ids.insert(PMember->PPet->id);
+                }
+            }
+        }
+    }
+
+    return ids;
+}
+
+// HP / MP / TP of everyone in its party (and alliance) this process hosts,
+// for the live view's party card: [{"id","hp","max_hp","mp","max_mp","tp"}].
+// Its status effects, for the live view's effect badges: [[id, seconds
+// left (-1 = no timer)], ...] - only those with an icon (the client shows).
+auto fxJson(CBattleEntity* PEntity) -> std::string
+{
+    std::string out;
+    if (PEntity == nullptr || PEntity->StatusEffectContainer == nullptr)
+    {
+        return out;
+    }
+
+    const auto now = timer::now();
+    PEntity->StatusEffectContainer->ForEachEffect([&](const CStatusEffect& effect)
+    {
+        if (effect.GetIcon() == 0)
+        {
+            return;
+        }
+
+        int64 left = -1;
+        if (effect.GetDuration() > timer::duration::zero())
+        {
+            left = std::max<int64>(0, std::chrono::duration_cast<std::chrono::seconds>(effect.GetStartTime() + effect.GetDuration() - now).count());
+        }
+
+        out += std::format("{}[{},{}]", out.empty() ? "" : ",", static_cast<uint16>(effect.GetStatusID()), left);
+    });
+
+    return out;
+}
+
+// Its pet, for the live view (vitals card, party card, Pet tab): null when it
+// has none. type: avatar, wyvern, jug, charmed, automaton, ... (PET_TYPE).
+auto petJson(CBattleEntity* PMaster) -> std::string
+{
+    auto* PPet = PMaster != nullptr ? PMaster->PPet : nullptr;
+    if (PPet == nullptr || PPet->isDead())
+    {
+        return "null";
+    }
+
+    std::string type = "charmed";
+    if (auto* PPetEntity = dynamic_cast<CPetEntity*>(PPet))
+    {
+        switch (PPetEntity->getPetType())
+        {
+            case PET_TYPE::AVATAR: type = "avatar"; break;
+            case PET_TYPE::WYVERN: type = "wyvern"; break;
+            case PET_TYPE::JUG_PET: type = "jug"; break;
+            case PET_TYPE::AUTOMATON: type = "automaton"; break;
+            case PET_TYPE::LUOPAN: type = "luopan"; break;
+            default: type = "other"; break;
+        }
+    }
+
+    return std::format(R"({{"id":{},"name":"{}","type":"{}","level":{},"hp":{},"max_hp":{},"mp":{},"max_mp":{},"tp":{},"fx":[{}]}})", PPet->id,
+                       JsonEscape(HumanName(PPet->getName())), type, PPet->GetMLevel(), PPet->health.hp, PPet->GetMaxHP(), PPet->health.mp,
+                       PPet->GetMaxMP(), PPet->health.tp, fxJson(PPet));
+}
+
+// A Puppetmaster's automaton set-up (whether or not it's activated): head and
+// frame as item ids, the 12 attachment slots as item ids (0 = empty), and the
+// elemental capacity used / available per element (fire .. dark).
+auto automatonJson(CCharEntity* PChar) -> std::string
+{
+    if (PChar->GetMJob() != xi::Job::PUP && PChar->GetSJob() != xi::Job::PUP)
+    {
+        return "null";
+    }
+
+    std::string attachments;
+    for (uint8 i = 0; i < 12; ++i)
+    {
+        const auto id = PChar->getAutomatonAttachment(i);
+        attachments += std::format("{}{}", i ? "," : "", id ? 8448 + id : 0);
+    }
+
+    std::string used;
+    std::string max;
+    for (uint8 e = 0; e < 8; ++e)
+    {
+        used += std::format("{}{}", e ? "," : "", PChar->getAutomatonElementCapacity(e));
+        max += std::format("{}{}", e ? "," : "", PChar->getAutomatonElementMax(e));
+    }
+
+    return std::format(R"({{"name":"{}","head":{},"frame":{},"attachments":[{}],"used":[{}],"max":[{}]}})",
+                       JsonEscape(PChar->automatonInfo_.automatonName), 8192 + static_cast<uint16>(PChar->getAutomatonHead()),
+                       8192 + static_cast<uint16>(PChar->getAutomatonFrame()), attachments, used, max);
+}
+
+// A Summoner's pacts (summon spell ids it knows: Fire Spirit .. Cait Sith).
+auto pactsJson(CCharEntity* PChar) -> std::string
+{
+    if (PChar->GetMJob() != xi::Job::SMN && PChar->GetSJob() != xi::Job::SMN)
+    {
+        return {};
+    }
+
+    std::string out;
+    for (uint16 id = 288; id <= 307; ++id)
+    {
+        if (PChar->m_SpellList[id])
+        {
+            out += std::format("{}{}", out.empty() ? "" : ",", id);
+        }
+    }
+
+    return out;
+}
+
+auto partyJson(CCharEntity* PChar) -> std::string
+{
+    if (PChar->PParty == nullptr)
+    {
+        return {};
+    }
+
+    std::vector<CParty*> parties = { PChar->PParty };
+    if (PChar->PParty->m_PAlliance != nullptr)
+    {
+        parties = PChar->PParty->m_PAlliance->partyList;
+    }
+
+    std::string out;
+    for (auto* PParty : parties)
+    {
+        if (PParty == nullptr)
+        {
+            continue;
+        }
+        for (auto* PMember : PParty->members)
+        {
+            if (PMember == nullptr)
+            {
+                continue;
+            }
+            out += std::format(R"({}{{"id":{},"hp":{},"max_hp":{},"mp":{},"max_mp":{},"tp":{},"fx":[{}],"pet":{}}})", out.empty() ? "" : ",", PMember->id,
+                               PMember->health.hp, PMember->GetMaxHP(), PMember->health.mp, PMember->GetMaxMP(), PMember->health.tp, fxJson(PMember), petJson(PMember));
+        }
+    }
+    return out;
+}
+
+auto battleJson(uint32 charId) -> std::string
+{
+    std::string out;
+    if (const auto it = g_battle.find(charId); it != g_battle.end())
+    {
+        for (const auto& record : it->second)
+        {
+            out += (out.empty() ? "" : ",") + record;
+        }
+    }
+    return out;
+}
 
 auto liveBot(uint32 charId) -> CCharEntity*
 {
@@ -76,6 +313,25 @@ auto liveBot(uint32 charId) -> CCharEntity*
 auto pos(const position_t& p) -> std::string
 {
     return std::format(R"("x":{:.1f},"y":{:.1f},"z":{:.1f})", p.x, p.y, p.z);
+}
+
+// The party camp, for the live view's map pin: {"zone_id","x","y","z"} (no
+// x/y/z before the leader has picked a spot), or null.
+auto campJson(uint32 charId) -> std::string
+{
+    const auto it = g_camps.find(charId);
+    if (it == g_camps.end() || it->second.zoneId == 0)
+    {
+        return "null";
+    }
+
+    const auto& c = it->second;
+    if (!c.hasSpot)
+    {
+        return std::format(R"({{"zone_id":{}}})", c.zoneId);
+    }
+
+    return std::format(R"({{"zone_id":{},"x":{:.1f},"y":{:.1f},"z":{:.1f}}})", c.zoneId, c.x, c.y, c.z);
 }
 
 auto snapshot(CCharEntity* PChar) -> std::string
@@ -116,8 +372,8 @@ auto snapshot(CCharEntity* PChar) -> std::string
     std::string target = "null";
     if (auto* PTarget = PChar->GetBattleTarget(); PTarget != nullptr && !PTarget->isDead())
     {
-        target = std::format(R"({{"id":{},"name":"{}","hpp":{},{}}})", PTarget->id, JsonEscape(HumanName(PTarget->getName())), PTarget->GetHPP(),
-                             pos(PTarget->loc.p));
+        target = std::format(R"({{"id":{},"name":"{}","hpp":{},{},"fx":[{}]}})", PTarget->id, JsonEscape(HumanName(PTarget->getName())), PTarget->GetHPP(),
+                             pos(PTarget->loc.p), fxJson(PTarget));
     }
 
     // Mobs around it, nearest first.
@@ -198,14 +454,16 @@ auto snapshot(CCharEntity* PChar) -> std::string
     std::string lines;
     for (const auto& line : GetBotZoneLines(static_cast<xi::ZoneId>(PChar->getZone())))
     {
-        lines += std::format(R"({}{{"to":{},{}}})", lines.empty() ? "" : ",", line.destinationZoneId, pos(line.origin));
+        lines += std::format(R"({}{{"id":{},"to":{},{}}})", lines.empty() ? "" : ",", line.zoneLineId, line.destinationZoneId, pos(line.origin));
     }
 
     return std::format(R"({{"online":true,"zone_id":{},{},"rot":{},"level":{},"job":{},"sub":{},"sub_level":{},"hp":{},"max_hp":{},)"
-                       R"("mp":{},"max_mp":{},"tp":{},"state":"{}","target":{},"mobs":[{}],"chars":[{}],"lines":[{}]}})",
+                       R"("mp":{},"max_mp":{},"tp":{},"state":"{}","target":{},"mobs":[{}],"chars":[{}],"lines":[{}],"ai":"{}","battle":[{}],"party":[{}],"camp":{},"fx":[{}],"pet":{},"automaton":{},"pacts":[{}]}})",
                        static_cast<uint16>(PChar->getZone()), pos(PChar->loc.p), PChar->loc.p.rotation, PChar->GetMLevel(),
                        static_cast<uint8>(PChar->GetMJob()), static_cast<uint8>(PChar->GetSJob()), PChar->GetSLevel(), PChar->health.hp, PChar->GetMaxHP(), PChar->health.mp, PChar->GetMaxMP(),
-                       PChar->health.tp, state, target, join(mobs, kMaxMobs), join(chars, kMaxChars), lines);
+                       PChar->health.tp, state, target, join(mobs, kMaxMobs), join(chars, kMaxChars), lines,
+                       JsonEscape(g_notes.contains(PChar->id) ? g_notes[PChar->id] : std::string()), battleJson(PChar->id), partyJson(PChar),
+                       campJson(PChar->id), fxJson(PChar), petJson(PChar), automatonJson(PChar), pactsJson(PChar));
 }
 
 } // namespace
@@ -251,6 +509,170 @@ void UpdateBotWatch()
                   {
                       return !stillWatched.contains(entry.first);
                   });
+    std::erase_if(g_notes,
+                  [&](const auto& entry)
+                  {
+                      return !stillWatched.contains(entry.first);
+                  });
+    std::erase_if(g_camps,
+                  [&](const auto& entry)
+                  {
+                      return !stillWatched.contains(entry.first);
+                  });
+    std::erase_if(g_battle,
+                  [&](const auto& entry)
+                  {
+                      return !stillWatched.contains(entry.first);
+                  });
+
+    g_watched = std::move(stillWatched);
+}
+
+void CaptureBotBattlePacket(CCharEntity* PChar, CBasicPacket& packet)
+{
+    const auto type = packet.getType();
+    if (type != 0x028 && type != 0x029 && type != 0x02D)
+    {
+        return;
+    }
+
+    uint8*      raw    = packet;
+    const auto  circle = battleCircle(PChar);
+    const auto  now    = earth_time::timestamp();
+    std::string record;
+
+    if (type == 0x028)
+    {
+        // GP_SERV_COMMAND_BATTLE2::pack in reverse (as its unpack does).
+        uint32_t   bitOffset = 8 * 5;
+        const auto bits      = [&](uint8 n) -> uint64
+        {
+            const auto value = unpackBitsBE(raw, bitOffset, n);
+            bitOffset += n;
+            return value;
+        };
+
+        const auto actor   = static_cast<uint32>(bits(32));
+        const auto targets = static_cast<uint8>(bits(6));
+        bits(4); // res_sum
+        const auto category = static_cast<uint8>(bits(4));
+        const auto arg      = static_cast<uint32>(bits(32));
+        bits(32); // recast
+
+        bool        relevant = circle.contains(actor);
+        std::string targetJson;
+        for (uint8 t = 0; t < targets && t < 15; ++t)
+        {
+            const auto  id      = static_cast<uint32>(bits(32));
+            const auto  results = static_cast<uint8>(bits(4));
+            std::string resultJson;
+            relevant = relevant || circle.contains(id);
+
+            for (uint8 r = 0; r < results && r < 8; ++r)
+            {
+                const auto miss = bits(3);
+                bits(2);  // kind
+                bits(12); // animation
+                bits(5);  // info
+                bits(5);  // distortion, knockback
+                const auto value   = bits(17);
+                const auto message = bits(10);
+                bits(31); // modifier
+
+                uint64 procMessage = 0, procValue = 0, reactMessage = 0, reactValue = 0;
+                if (bits(1))
+                {
+                    bits(6);
+                    bits(4);
+                    procValue   = bits(17);
+                    procMessage = bits(10);
+                }
+                if (bits(1))
+                {
+                    bits(6);
+                    bits(4);
+                    reactValue   = bits(14);
+                    reactMessage = bits(10);
+                }
+
+                resultJson += std::format("{}[{},{},{},{},{},{},{}]", resultJson.empty() ? "" : ",", message, value, miss, procMessage, procValue,
+                                          reactMessage, reactValue);
+            }
+
+            targetJson += std::format(R"({}{{"id":{},"n":"{}","r":[{}]}})", targetJson.empty() ? "" : ",", id, JsonEscape(entityName(PChar, id)),
+                                      resultJson);
+        }
+
+        if (!relevant)
+        {
+            return;
+        }
+
+        record = std::format(R"({{"s":{},"t":{},"k":"a","cmd":{},"arg":{},"a":{},"an":"{}","tg":[{}]}})", ++g_battleSeq, now, category, arg, actor,
+                             JsonEscape(entityName(PChar, actor)), targetJson);
+    }
+    else
+    {
+        // 0x029: cas, tar, data, data2, idx, idx, message
+        // 0x02D: cas, tar, idx, idx, data, data2, message
+        uint8*     body    = raw + 4;
+        const auto caster  = ::ref<uint32>(body, 0);
+        const auto target  = ::ref<uint32>(body, 4);
+        const auto data    = ::ref<uint32>(body, type == 0x029 ? 8 : 12);
+        const auto data2   = ::ref<uint32>(body, type == 0x029 ? 12 : 16);
+        const auto message = ::ref<uint16>(body, 20);
+        if (!circle.contains(caster) && !circle.contains(target))
+        {
+            return;
+        }
+
+        record = std::format(R"({{"s":{},"t":{},"k":"m","msg":{},"a":{},"an":"{}","tid":{},"tn":"{}","d":{},"d2":{}}})", ++g_battleSeq, now, message,
+                             caster, JsonEscape(entityName(PChar, caster)), target, JsonEscape(entityName(PChar, target)), data, data2);
+    }
+
+    auto& log = g_battle[PChar->id];
+    log.push_back(std::move(record));
+    while (log.size() > kMaxBattleRecords)
+    {
+        log.pop_front();
+    }
+}
+
+auto IsBotWatched(uint32 charId) -> bool
+{
+    return g_watched.contains(charId);
+}
+
+void SetBotWatchNote(uint32 charId, const std::string& note)
+{
+    if (g_watched.contains(charId))
+    {
+        g_notes[charId] = note.size() > 4000 ? note.substr(0, 4000) : note;
+    }
+}
+
+void SetBotWatchCamp(uint32 charId, uint16 zoneId, std::optional<position_t> spot)
+{
+    if (!g_watched.contains(charId))
+    {
+        return;
+    }
+
+    if (zoneId == 0)
+    {
+        g_camps.erase(charId);
+        return;
+    }
+
+    auto& camp   = g_camps[charId];
+    camp.zoneId  = zoneId;
+    camp.hasSpot = spot.has_value();
+    if (spot)
+    {
+        camp.x = spot->x;
+        camp.y = spot->y;
+        camp.z = spot->z;
+    }
 }
 
 } // namespace botutils

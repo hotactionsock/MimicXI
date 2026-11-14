@@ -64,8 +64,9 @@ static constexpr auto kSessionCleanupInterval = 5s;
 static constexpr auto kBotAwakeZonesInterval  = 5s; // botutils::UpdateBotAwakeZones
 static constexpr auto kBotLogFlushInterval    = 5s; // botutils::FlushBotLog
 static constexpr auto kBotLogPruneInterval    = 6h; // botutils::PruneBotLog
-static constexpr auto kBotLoginInterval       = 30s; // botutils::UpdateBotLogins
+static constexpr auto kBotLoginInterval       = 3s;  // botutils::UpdateBotLogins (a few bots per run - map.WORLDBOTS_LOGINS_PER_TICK)
 static constexpr auto kBotWatchInterval       = 2s;  // botutils::UpdateBotWatch (website live view)
+static constexpr auto kBotConsoleInterval     = 2s;  // botutils::PollBotConsole (website GM console)
 
 // The rate at which we force Lua garbage collections
 static constexpr auto kGarbageCollectionInterval = 15min;

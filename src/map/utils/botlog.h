@@ -89,4 +89,8 @@ struct BotHuntProgress
 
 auto TakeBotHuntProgress(uint32 charId) -> BotHuntProgress;
 
+// Running totals since the map server started (never reset - Take doesn't
+// touch them): for measuring EXP/hour over a stretch, e.g. a party's.
+auto GetBotHuntTotal(uint32 charId) -> BotHuntProgress;
+
 } // namespace botutils

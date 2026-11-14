@@ -4,8 +4,9 @@
 -- Every bot has one CAREER job: the main job it works towards for life
 -- (world_bots.career_job). Other jobs are only played in service of it:
 --   * A new character can only start on a basic job (WAR, MNK, WHM, BLM, RDM,
---     THF). A bot whose career is an advanced job first levels a FEEDER basic
---     job to 30, then unlocks its career job and switches to it at level 1.
+--     THF). A bot whose career is an advanced job first levels one of its
+--     FEEDERS (a basic job) to 30, then unlocks its career job and switches
+--     to it at level 1.
 --   * At 18 it unlocks subjobs, then uses the best subjob for its career by
 --     widely used metas (SUBJOB_META). Advanced subjobs get unlocked once it
 --     has any job at 30.
@@ -32,24 +33,80 @@ local SUB_MIN_MAIN_LEVEL    = 20 -- don't detour to level a subjob before the ma
 
 local BASIC_JOBS = { 'WAR', 'MNK', 'WHM', 'BLM', 'RDM', 'THF' }
 
--- Careers new bots are given, by weight. 0 = not handed out yet (later scope).
--- Personalities will skew this later (see the design doc).
+-- Careers bots are given, by weight - a playerbase where damage dealers are
+-- the most common, then healers and support, and tanks the rarest. Basic
+-- jobs are every bit as strong as advanced ones and stay as popular (7-10%
+-- each); advanced jobs make up about half of all careers:
+--   damage  WAR MNK THF BLM DRK SAM DRG DNC BLU RNG  60  (55%)
+--   healer  WHM SCH                              17  (16%)
+--   support RDM BRD COR                          17  (16%)
+--   tank    PLD NIN RUN                          15  (14%)
+-- 0 = not handed out: jobs whose core the bot AI can't play yet (GEO's
+-- bubbles) - they'd be dead weight in a party. Pet jobs play through
+-- worldbots_pets.lua (wyvern, avatars, jug pets/Charm, automaton).
 local CAREER_WEIGHTS =
 {
-    WAR = 10, MNK = 8, THF = 7, PLD = 8, NIN = 6, DRK = 8, SAM = 7, DRG = 6,
-    WHM = 9, RDM = 8, BRD = 5, RUN = 5, BLM = 8,
-    SCH = 0, SMN = 0, RNG = 0, COR = 0, DNC = 0, GEO = 0,
-    BLU = 0, PUP = 0, BST = 0,
+    WAR = 8, MNK = 8, THF = 7, BLM = 8, DRK = 6, SAM = 6, DRG = 5, DNC = 4, BLU = 4,
+    WHM = 11, SCH = 6,
+    RDM = 8, BRD = 5, COR = 4,
+    PLD = 6, NIN = 5, RUN = 4,
+    RNG = 4,
+    SMN = 4, GEO = 0, BST = 4, PUP = 3,
 }
 
--- The basic job levelled to 30 before an advanced career unlocks. Chosen as a
--- job the career will want as a subjob, so the levels aren't wasted.
-local FEEDER =
+-- The basic jobs that can be levelled to 30 before an advanced career
+-- unlocks, best first: jobs the career will want as a subjob, so the levels
+-- aren't wasted. Every basic job feeds some advanced careers, so a bot can
+-- take one up from whatever it's already playing.
+local FEEDERS =
 {
-    PLD = 'WAR', NIN = 'WAR', DRK = 'WAR', SAM = 'WAR', DRG = 'WAR', RUN = 'WAR',
-    RNG = 'WAR', DNC = 'WAR', COR = 'WAR', BST = 'WAR', BLU = 'WAR', PUP = 'WAR',
-    BRD = 'WHM', SMN = 'WHM',
-    SCH = 'RDM', GEO = 'RDM',
+    PLD = { 'WAR', 'WHM' },        NIN = { 'WAR', 'THF' },        DRK = { 'WAR', 'BLM' },
+    SAM = { 'WAR', 'MNK' },        DRG = { 'WAR', 'MNK' },        RUN = { 'WAR', 'RDM' },
+    DNC = { 'THF' },               BLU = { 'BLM', 'RDM' },        COR = { 'THF', 'RDM' },
+    BRD = { 'WHM', 'RDM' },        SCH = { 'RDM', 'WHM', 'BLM' },
+    SMN = { 'WHM', 'BLM' },        GEO = { 'RDM', 'BLM', 'WHM' }, RNG = { 'WAR', 'THF' },
+    BST = { 'WAR', 'THF', 'WHM' }, PUP = { 'WAR', 'MNK', 'THF' },
+}
+
+-- A new bot (highest job below this) picks from every career - few levels
+-- are lost changing feeder. Past it, only careers its current job feeds.
+local OPEN_CAREER_LEVEL = 10
+
+-- Once per bot: a career chosen under the old weights (almost always a basic
+-- job) is re-rolled under these, if the bot hasn't reached 30 on any job yet -
+-- from careers its current job feeds, so no levels are lost.
+local CAREER_REROLL_VAR     = '[WB]CareerRoll'
+local CAREER_REROLL_VERSION = 1
+
+-- A second main job. Once its career reaches SECOND_CAREER_LEVEL, a bot may
+-- (SECOND_CAREER_CHANCE, decided once) take up a second main job that wears
+-- most of the same gear (GEAR_SHARE, from the item data), so one set of gear
+-- serves both. It levels it alongside the career: once the second job
+-- trails by more than SECOND_LAG levels it plays it until it's within
+-- SECOND_CATCH_UP, then goes back. Its basic feeder often qualifies, so
+-- those 30 levels count.
+local SECOND_CAREER_LEVEL  = 30
+local SECOND_CAREER_CHANCE = 0.6
+local SECOND_LAG           = 10
+local SECOND_CATCH_UP      = 4
+local SECOND_CAREER_VAR    = '[WB]Career2' -- 0 undecided, a job id, or NO_SECOND
+local NO_SECOND            = 99
+
+-- The jobs that can wear most of a job's armour, with the share (%) of its
+-- armour they can wear: from item_equipment (head/body/hands/legs/feet,
+-- levels 1-75, worn by 2-12 jobs - leaving out job-only pieces like
+-- artifact armour and near-universal ones). Top three handed-out jobs each.
+local GEAR_SHARE =
+{
+    WAR = { DRK = 83, PLD = 78, SAM = 48 }, PLD = { WAR = 86, DRK = 86, SAM = 46 },
+    DRK = { WAR = 89, PLD = 83, SAM = 51 }, DRG = { DRK = 76, WAR = 72, PLD = 68 },
+    SAM = { NIN = 59, WAR = 52, DRK = 52 }, NIN = { SAM = 83, MNK = 61, WAR = 35 },
+    MNK = { SAM = 77, NIN = 74, RUN = 32 }, RUN = { RDM = 55, DRG = 53, BLU = 52 },
+    THF = { DNC = 66, RUN = 62, COR = 55 }, DNC = { THF = 96, RUN = 82, NIN = 56 },
+    COR = { THF = 73, RUN = 45, DNC = 44 }, BLU = { RDM = 88, RUN = 64, PLD = 47 },
+    RDM = { BLU = 68, RUN = 52, BLM = 44 }, WHM = { BLM = 72, BRD = 67, RDM = 60 },
+    BLM = { RDM = 73, WHM = 70, SCH = 70 }, SCH = { BLM = 96, WHM = 77, RDM = 69 },
+    BRD = { RDM = 69, WHM = 63, BLM = 51 },
 }
 
 -- Preferred subjobs per main job, best first (the first one available is used).
@@ -103,23 +160,70 @@ local function jobName(job)
     return nil
 end
 
-local function feederOf(career)
+-- The basic job ids that feed career (just itself for a basic job).
+local function feedersOf(career)
     if isBasic(career) then
-        return career
+        return { career }
     end
 
-    local name = FEEDER[jobName(career)]
-    return name and jobId(name) or jobId('WAR')
+    local result = {}
+    for _, name in ipairs(FEEDERS[jobName(career)] or { 'WAR' }) do
+        table.insert(result, jobId(name))
+    end
+
+    return result
 end
 
--- Weighted pick among careers - those whose feeder is the job the bot is
--- already playing, so an existing bot's levels count towards its career.
-local function pickCareer(currentMain)
+-- The feeder this bot levels for career: the one it's playing if it's one,
+-- else the one it has most levels in, else the best fit.
+local function feederFor(career, info)
+    local options = feedersOf(career)
+    if info then
+        local best, bestLevel = nil, 0
+        for _, id in ipairs(options) do
+            if id == info.mainJob then
+                return id
+            end
+
+            local level = info.levels[id] or 0
+            if level > bestLevel then
+                best, bestLevel = id, level
+            end
+        end
+
+        if best then
+            return best
+        end
+    end
+
+    return options[1]
+end
+
+local function feeds(career, job)
+    for _, id in ipairs(feedersOf(career)) do
+        if id == job then
+            return true
+        end
+    end
+
+    return false
+end
+
+-- Weighted pick among careers: all of them (open), or only those the job the
+-- bot is already playing feeds, so its levels count towards the career. In
+-- the second case an advanced career's weight is shared among its feeders -
+-- it can be reached from each of them - so a basic job that feeds many
+-- careers doesn't lose most of its own players to them.
+local function pickCareer(currentMain, open)
     local total, choices = 0, {}
 
     for name, weight in pairs(CAREER_WEIGHTS) do
         local id = jobId(name)
-        if id and weight > 0 and feederOf(id) == currentMain then
+        if id and weight > 0 and (open or feeds(id, currentMain)) then
+            if not open then
+                weight = weight / #feedersOf(id)
+            end
+
             total = total + weight
             table.insert(choices, { id = id, weight = weight })
         end
@@ -140,23 +244,6 @@ local function pickCareer(currentMain)
     return choices[#choices].id
 end
 
--- The bot's career job, chosen (and saved) the first time it's asked for.
-function jobs.career(bot, charId, state)
-    if state.careerJob then
-        return state.careerJob
-    end
-
-    local career = GetBotCareerJob(charId)
-    if career == 0 then
-        career = pickCareer(bot:getMainJob())
-        SetBotCareerJob(charId, career)
-        xi.worldbots.log.career(bot, career)
-    end
-
-    state.careerJob = career
-    return career
-end
-
 local function highestLevel(info)
     local best = 0
     for _, level in pairs(info.levels) do
@@ -164,6 +251,37 @@ local function highestLevel(info)
     end
 
     return best
+end
+
+-- The bot's career job, chosen (and saved) the first time it's asked for.
+function jobs.career(bot, charId, state)
+    if state.careerJob then
+        return state.careerJob
+    end
+
+    local career = GetBotCareerJob(charId)
+    local info   = GetBotJobInfo(charId)
+    local high   = info and highestLevel(info) or 0
+
+    if career == 0 then
+        career = pickCareer(bot:getMainJob(), high < OPEN_CAREER_LEVEL)
+        SetBotCareerJob(charId, career)
+        xi.worldbots.log.career(bot, career)
+        bot:setCharVar(CAREER_REROLL_VAR, CAREER_REROLL_VERSION)
+    elseif bot:getCharVar(CAREER_REROLL_VAR) < CAREER_REROLL_VERSION then
+        bot:setCharVar(CAREER_REROLL_VAR, CAREER_REROLL_VERSION)
+        if isBasic(career) and info and high < ADVANCED_UNLOCK_LEVEL then
+            local rolled = pickCareer(bot:getMainJob(), high < OPEN_CAREER_LEVEL)
+            if rolled ~= career then
+                career = rolled
+                SetBotCareerJob(charId, career)
+                xi.worldbots.log.career(bot, career)
+            end
+        end
+    end
+
+    state.careerJob = career
+    return career
 end
 
 -- Unlocks job if it's locked and the bot qualifies (any job at 30 for an
@@ -184,9 +302,91 @@ local function ensureUnlocked(charId, info, job)
     return false
 end
 
+-- The bot's second main job (0 = none), decided once its career reaches
+-- SECOND_CAREER_LEVEL: a gear-sharing job, weighted by how much gear they
+-- share and career popularity, and up to double for one it has already
+-- levelled (often its feeder).
+local function secondCareer(bot, charId, state, info, career)
+    if state.secondJob then
+        return state.secondJob
+    end
+
+    local saved = bot:getCharVar(SECOND_CAREER_VAR)
+    if saved == NO_SECOND then
+        state.secondJob = 0
+        return 0
+    elseif saved > 0 then
+        state.secondJob = saved
+        return saved
+    end
+
+    if (info.levels[career] or 0) < SECOND_CAREER_LEVEL then
+        return 0 -- not yet: ask again later
+    end
+
+    local choice = 0
+    if math.random() < SECOND_CAREER_CHANCE then
+        local total, options = 0, {}
+        for name, share in pairs(GEAR_SHARE[jobName(career)] or {}) do
+            local id     = jobId(name)
+            local weight = CAREER_WEIGHTS[name] or 0
+            if id and id ~= career and weight > 0 then
+                weight = weight * share / 100 * (1 + math.min(info.levels[id] or 0, 30) / 30) -- up to x2 if levelled
+                total  = total + weight
+                table.insert(options, { id = id, weight = weight })
+            end
+        end
+
+        local roll = math.randomFloat(0, total)
+        for _, option in ipairs(options) do
+            roll = roll - option.weight
+            if roll <= 0 then
+                choice = option.id
+                break
+            end
+        end
+
+        if choice == 0 and #options > 0 then
+            choice = options[#options].id
+        end
+    end
+
+    bot:setCharVar(SECOND_CAREER_VAR, choice ~= 0 and choice or NO_SECOND)
+    if choice ~= 0 then
+        xi.worldbots.log.secondCareer(bot, choice, career)
+    end
+
+    state.secondJob = choice
+    return choice
+end
+
 -- Best usable subjob for main from the meta list (unlocking it if allowed).
 local function bestSubjob(charId, info, main)
-    for _, name in ipairs(SUBJOB_META[jobName(main)] or {}) do
+    -- A hand-to-hand weapon in the bag that would out-damage its usual
+    -- weapons with Martial Arts behind it: /MNK. (Judged for the job it's
+    -- playing now - the engine weighs its actual weapons.)
+    local mnk = jobId('MNK')
+    if
+        main ~= mnk and
+        main == info.mainJob and
+        IsBotHandToHandFavoured(charId) and
+        ensureUnlocked(charId, info, mnk)
+    then
+        return mnk
+    end
+
+    -- Dual wielders without the trait of their own sub a job that has it
+    -- (worldbots_gear.lua): Ninja (Dual Wield at sub level 10), Thief (15 -
+    -- this server gives THF Dual Wield at 15, sql/traits.sql) or Dancer (20).
+    local meta = SUBJOB_META[jobName(main)] or {}
+    local bot  = GetPlayerByID(charId)
+    if main == jobId('WAR') and bot and xi.worldbots.gear.dualWieldWarrior(bot) then
+        meta = { 'NIN', 'THF', 'DNC', 'SAM', 'MNK' }
+    elseif main == jobId('BLU') then
+        meta = { 'NIN', 'THF', 'WAR', 'DNC' }
+    end
+
+    for _, name in ipairs(meta) do
         local id = jobId(name)
         if id and id ~= main and ensureUnlocked(charId, info, id) then
             return id
@@ -205,10 +405,60 @@ local function desiredJobs(bot, charId, state)
 
     local career = jobs.career(bot, charId, state)
 
+    -- 0. Jobs its sponsor or campaign insists on (worldbots_campaign.lua) -
+    -- if it can play them: an advanced job needs any job at 30 first.
+    local override = xi.worldbots.campaign and xi.worldbots.campaign.jobOverride(bot)
+    if override and ensureUnlocked(charId, info, override.main) then
+        if not info.subjobUnlocked and (info.levels[override.main] or 0) >= SUBJOB_UNLOCK_LEVEL and UnlockBotJob(charId, 0) then
+            info.subjobUnlocked = true
+        end
+
+        local sub = 0
+        if info.subjobUnlocked then
+            sub = override.sub ~= 0 and override.sub or bestSubjob(charId, info, override.main)
+            if sub ~= 0 and not ensureUnlocked(charId, info, sub) then
+                sub = bestSubjob(charId, info, override.main)
+            end
+        end
+
+        return { main = override.main, sub = sub, info = info }
+    end
+
     -- 1. Main: the career once unlocked, otherwise its feeder basic job.
     local main = career
     if not ensureUnlocked(charId, info, career) then
-        main = feederOf(career)
+        main = feederFor(career, info)
+    end
+
+    -- 1b. A second main job: play it while it trails the career too far
+    -- (keep going once started, until it's caught up). Only decided from the
+    -- career or the second job itself - a subjob being levelled finishes first.
+    if main == career then
+        local second = secondCareer(bot, charId, state, info, career)
+        if
+            second ~= 0 and
+            (info.mainJob == career or info.mainJob == second) and
+            ensureUnlocked(charId, info, second)
+        then
+            local careerLevel = info.levels[career] or 0
+            local secondLevel = info.levels[second] or 0
+            local catchingUp  = info.mainJob == second and secondLevel < careerLevel - SECOND_CATCH_UP
+            if catchingUp or secondLevel < careerLevel - SECOND_LAG then
+                -- With the best subjob it already has: no detour to level one
+                -- for a job it's only catching up.
+                local sub, subLevel = 0, 0
+                if info.subjobUnlocked then
+                    for _, name in ipairs(SUBJOB_META[jobName(second)] or {}) do
+                        local id = jobId(name)
+                        if id and id ~= second and info.unlocked[id] and (info.levels[id] or 0) > subLevel then
+                            sub, subLevel = id, info.levels[id]
+                        end
+                    end
+                end
+
+                return { main = second, sub = sub, info = info, levellingSecond = true }
+            end
+        end
     end
 
     -- 2. Subjobs unlock at 18 on the main.
@@ -288,6 +538,7 @@ function jobs.describe(bot, charId, state)
     end
 
     local career = jobs.career(bot, charId, state)
+    local second = secondCareer(bot, charId, state, info, career)
     local levels = {}
     for job, level in pairs(info.levels) do
         if level > 0 then
@@ -297,8 +548,9 @@ function jobs.describe(bot, charId, state)
 
     table.sort(levels)
 
-    return string.format('career %s - playing %s/%s - subjob %s - %s',
+    return string.format('career %s%s - playing %s/%s - subjob %s - %s',
         jobName(career) or '?',
+        second ~= 0 and (' + ' .. (jobName(second) or '?')) or '',
         jobName(info.mainJob) or '?',
         jobName(info.subJob) or '-',
         info.subjobUnlocked and 'unlocked' or 'locked',
