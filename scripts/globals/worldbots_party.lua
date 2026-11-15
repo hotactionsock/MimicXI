@@ -71,10 +71,15 @@ local FOLLOW_NEAR_YALMS    = 6       -- members idle within this of the leader
 local FOLLOW_FAR_YALMS     = 12      -- ...and walk back once further than this
 local ASSIST_RANGE_YALMS   = 60      -- notice (and go help with) a fight this far away: a member under attack, or the leader's pull
 local READY_RANGE_YALMS    = 20      -- everyone this close to the leader before a pull
-local READY_HPP            = 70      -- with a healer: everyone this healthy before a pull
+local READY_HPP            = 50      -- with a healer (incl. a /DNC, a healing automaton): this healthy before a pull, and
+                                     -- resting below it - the healer cures the rest mid-fight (70 had parties standing about)
 local READY_HPP_NO_HEALER  = 95      -- without one: back to (near) full first - nobody can cure mid-fight
 local READY_MPP            = 50      -- for members who use MP
-local READY_WAIT_MAX_SEC   = 3 * 60  -- a leader waits this long for stragglers, then pulls anyway
+local READY_WAIT_MAX_SEC   = 3 * 60  -- a leader waits this long for members not ready (low HP/MP), then pulls anyway
+local ABSENT_WAIT_MAX_SEC  = 15 * 60 -- ...and up to this long for members still on their way to it
+local ABSENT_STALL_SEC     = 5 * 60  -- ...unless one has made no progress (zone, distance) in this long
+local TROUBLE_HPP          = 50      -- a member this low: a resting member gets up and helps
+local LOW_BUT_FIGHTING_HPP = 50      -- no tank: a member above this (but below ready) doesn't hold the pull up
 local REGROUP_YALMS        = 15      -- moving as a unit: everyone this close to the leader before it walks on
 local REGROUP_WAIT_MAX_SEC = 2 * 60  -- ...but a leader waits at most this long for someone stuck
 local GATHER_WAIT_MAX_SEC  = 5 * 60  -- gathering in the camp zone: wait at most this long for everyone to arrive
@@ -102,9 +107,15 @@ local HEALING_SUBS  = { WHM = true, RDM = true, SCH = true, DNC = true }
 local TANK_STANDINS   = { 'WAR', 'NIN', 'RUN', 'PLD', 'DRK', 'SAM', 'MNK', 'DRG' }
 local HEALER_STANDINS = { 'RDM', 'SCH', 'PLD', 'DNC', 'BRD' }
 
-local parties  = {} -- leaderId -> party record
-local memberOf = {} -- charId -> leaderId
-local seekers  = {} -- charId -> { charId, level, job, zoneId, since, wantSize }
+-- Kept on the module table so a script reload (FileWatcher) doesn't wipe
+-- every party: rebuilt records counted as brand new parties, which the
+-- job/spell checks then broke up on the spot.
+party._parties  = party._parties or {}
+party._memberOf = party._memberOf or {}
+party._seekers  = party._seekers or {}
+local parties  = party._parties  -- leaderId -> party record
+local memberOf = party._memberOf -- charId -> leaderId
+local seekers  = party._seekers  -- charId -> { charId, level, job, zoneId, since, wantSize }
 local nextMatchAt = 0
 
 local function jobName(job)
@@ -125,10 +136,54 @@ local function canHeal(mainJob, subJob)
     return HEALING_MAINS[jobName(mainJob) or ''] == true or (subJob ~= nil and HEALING_SUBS[jobName(subJob) or ''] == true)
 end
 
+-- Pets that cure count too: a Summoner's Carbuncle (Healing Ruby), and a
+-- Puppetmaster's automaton with a Soulsoother or Stormwaker head. (A party
+-- with Viridescent's healing automaton was treated as having no healer:
+-- everyone rested to 95% before every pull.)
+local HEALING_HEADS = { [xi.automaton.head.SOULSOOTHER] = true, [xi.automaton.head.STORMWAKER] = true }
+
+local function petHeals(m)
+    if m.mainJob == xi.job.SMN then
+        return true
+    end
+
+    if m.mainJob == xi.job.PUP then
+        local member = GetPlayerByID(m.charId)
+        local head   = member and member:getAutomatonHead()
+        return head ~= nil and HEALING_HEADS[head] == true
+    end
+
+    return false
+end
+
 -- Is anyone alive in the party able to cure? engine = GetBotParty(...)
 local function partyHasHealer(engine)
     for _, m in ipairs(engine or {}) do
-        if not m.dead and canHeal(m.mainJob, m.subJob) then
+        if not m.dead and (canHeal(m.mainJob, m.subJob) or petHeals(m)) then
+            return true
+        end
+    end
+
+    return false
+end
+
+-- Can anyone in the party other than charId cure (a healer, a /WHM, a /DNC,
+-- a healing automaton, Carbuncle)? (worldbots_dancer.lua: a Dancer who's
+-- the only one keeps its TP for waltzes.)
+function party.otherHealer(charId)
+    for _, m in ipairs(GetBotParty(charId) or {}) do
+        if m.charId ~= charId and not m.dead and (canHeal(m.mainJob, m.subJob) or petHeals(m)) then
+            return true
+        end
+    end
+
+    return false
+end
+
+-- A real tank in the party (a tank job, not a stand-in)?
+local function partyHasTank(engine)
+    for _, m in ipairs(engine or {}) do
+        if not m.dead and roleOfJob(m.mainJob) == 'tank' then
             return true
         end
     end
@@ -274,6 +329,29 @@ end
 -- How many fight together (1 solo) - widens prey (IsBotPrey).
 function party.huntSize(bot)
     return math.max(1, bot:getPartySize())
+end
+
+-- Members actually with it (alive, in its zone, close): what a pull is sized
+-- for - two bots at camp pulled for three while the third was still lost.
+local PRESENT_YALMS = 40
+
+function party.presentSize(bot)
+    local engine = GetBotParty(bot:getID())
+    if engine == nil then
+        return 1
+    end
+
+    local n = 0
+    for _, m in ipairs(engine) do
+        if not m.dead and m.zoneId == bot:getZoneID() then
+            local dx, dz = m.x - bot:getXPos(), m.z - bot:getZPos()
+            if math.sqrt(dx * dx + dz * dz) <= PRESENT_YALMS then
+                n = n + 1
+            end
+        end
+    end
+
+    return math.max(1, n)
 end
 
 -- The lowest true (unsynced) level in the party led by leaderId, and whose it
@@ -425,6 +503,8 @@ function party.maybeSeek(bot, charId, now)
     local state = xi.worldbots.internal and xi.worldbots.internal.getState(charId, now)
     if
         (state and now < (state.noPartyUntil or 0)) or -- its sponsor took it out of one
+        (state and state.bcnmPlan) or -- on its way to buy a battlefield orb (worldbots_bcnm.lua)
+        (xi.worldbots.bcnm and xi.worldbots.bcnm.busy(charId)) or
         (xi.worldbots.campaign and not xi.worldbots.campaign.allowsParty(bot)) or
         bot:getPartySize() > 1 or
         seekers[charId] or
@@ -650,6 +730,51 @@ local function formParty(chosen, now, keepFirstAsLeader)
     return record
 end
 
+local CAMP_OPTIONS = 8 -- the leader's best few, re-scored for everyone's trip
+
+-- The camp that suits the whole party best, or nil.
+local function campForEveryone(record, leaderBot)
+    local api     = xi.worldbots.internal
+    local options = api.levelingOptions and api.levelingOptions(leaderBot, leaderBot:getZoneID()) or {}
+    if #options == 0 then
+        return nil
+    end
+
+    local zones = {}
+    for _, id in ipairs(record.members) do
+        local member = GetPlayerByID(id)
+        if member then
+            table.insert(zones, member:getZoneID())
+        end
+    end
+
+    local decay = api.partyHopDecay(leaderBot)
+    local best, bestScore = nil, -1
+    for i = 1, math.min(CAMP_OPTIONS, #options) do
+        local option = options[i]
+        local hops, counted = 0, 0
+        for _, zoneId in ipairs(zones) do
+            if zoneId == option.zoneId then
+                counted = counted + 1
+            else
+                local route = GetBotRouteNextLine(zoneId, option.zoneId)
+                if route and route.hops then
+                    hops    = hops + route.hops
+                    counted = counted + 1
+                end
+            end
+        end
+
+        local meanHops = counted > 0 and hops / counted or option.hops
+        local score    = option.quality * decay ^ meanHops
+        if option.safe and score > bestScore then
+            best, bestScore = option.zoneId, score
+        end
+    end
+
+    return best or options[1].zoneId
+end
+
 -- Picks the party's camp from the leader's zone, then points everyone at it.
 local function sendToCamp(record, now)
     local leaderBot = GetPlayerByID(record.leaderId)
@@ -661,9 +786,11 @@ local function sendToCamp(record, now)
     -- they've all met up the party moves as one (party.holdForParty).
     record.assembled = false
 
-    -- The leader's pick, scored as a party (worldbots.lua levelingOptions):
-    -- bolder and further afield than solo, more so when everyone's well geared.
-    local camp = xi.worldbots.internal.pickLevelingZone(leaderBot, leaderBot:getZoneID())
+    -- Scored as a party (worldbots.lua levelingOptions), and from where
+    -- everyone is: a camp next to the leader but four zones from the rest
+    -- costs the rest the walk. Each option's quality, discounted for the
+    -- average trip there over all members.
+    local camp = campForEveryone(record, leaderBot)
     if camp == nil then
         local zones = GetBotLevelingZones(record.level, leaderBot:getZoneID(), PARTY_GOAL_HOPS, record.size, leaderBot:getID())
         camp = zones[1] and zones[1].zoneId or leaderBot:getZoneID()
@@ -894,14 +1021,14 @@ function party.disbandAll(now, zoneId)
     end
 
     for _, record in ipairs(list) do
-        party.disband(record, now)
+        party.disband(record, now, 'a GM broke it up')
     end
 
     return #list
 end
 
 -- Breaks the party up and sends everyone back to their own goals.
-function party.disband(record, now)
+function party.disband(record, now, reason)
     local api     = xi.worldbots.internal
 
     -- How the session went changes how they feel about each other (worldbots_relations.lua).
@@ -912,7 +1039,7 @@ function party.disband(record, now)
     for _, id in ipairs(record.members) do
         local member = GetPlayerByID(id)
         if member and member:getPartySize() > 1 then
-            xi.worldbots.log.leftParty(member, 'the party broke up', minutes)
+            xi.worldbots.log.leftParty(member, reason and ('the party broke up: ' .. reason) or 'the party broke up', minutes)
             xi.worldbots.social.onLeftParty(member, id, api.getState(id, now), now)
         end
 
@@ -974,9 +1101,24 @@ local function everyoneReady(bot, charId, record)
         readyHpp = math.max(40, math.min(100, readyHpp + math.floor((0.5 - reckless) * 30)))
     end
 
-    -- The leader too: with nobody to cure it, it rests to full before pulling.
+    -- A member only a little low (here, alive, MP fine) doesn't hold the
+    -- pull up - up to a third of the party (at least one) - when there's
+    -- someone to cure it mid-fight (a healer: a /DNC, a healing automaton,
+    -- Carbuncle...), or no real tank whose hate it would be guarding. (Two
+    -- DRGs, a Soulsoother automaton and a /DNC stood about because the
+    -- leader was at 68%.)
+    local absent      = {}
+    local noTank      = not partyHasTank(engine)
+    local lowAllowed  = (noTank or partyHasHealer(engine)) and math.max(1, math.floor(#engine / 3)) or 0
+    local restingLow  = {}
+
+    -- The leader too: a little low counts as above; lower, it rests first.
     if bot:getHPP() < readyHpp then
-        table.insert(waiting, charId)
+        if lowAllowed > 0 and bot:getHPP() >= LOW_BUT_FIGHTING_HPP then
+            table.insert(restingLow, charId)
+        else
+            table.insert(waiting, charId)
+        end
     end
 
     for _, m in ipairs(engine) do
@@ -986,18 +1128,26 @@ local function everyoneReady(bot, charId, record)
                 record.excused[m.charId] = nil -- back with the group
             end
 
+            if not close and not isExcused(record, m.charId) then
+                table.insert(absent, m)
+            end
+
             if not isExcused(record, m.charId) then
-                local role  = record.roles[m.charId]
-                local ready = close and m.hpp >= readyHpp and
-                              not ((role == 'healer' or role == 'support') and m.mpp < READY_MPP)
+                local role   = record.roles[m.charId]
+                local mpOk   = not ((role == 'healer' or role == 'support') and m.mpp < READY_MPP)
+                local ready  = close and m.hpp >= readyHpp and mpOk
                 if not ready then
-                    table.insert(waiting, m.charId)
+                    if close and mpOk and #restingLow < lowAllowed and m.hpp >= LOW_BUT_FIGHTING_HPP then
+                        table.insert(restingLow, m.charId)
+                    else
+                        table.insert(waiting, m.charId)
+                    end
                 end
             end
         end
     end
 
-    return #waiting == 0, waiting
+    return #waiting == 0, waiting, absent
 end
 
 -- The leader's pull check. A straggler (stuck, lost, or dead far away) only
@@ -1008,13 +1158,43 @@ function party.readyToPull(bot, charId, now)
         return true
     end
 
-    local ready, waiting = everyoneReady(bot, charId, record)
+    local ready, waiting, absent = everyoneReady(bot, charId, record)
     if ready then
         record.waitSince = nil
         return true
     end
 
     record.waitSince = record.waitSince or now
+
+    -- Members not here yet but still on their way (changing zones, or
+    -- getting closer): no pulling without them - a camp starts with the whole
+    -- party. Up to ABSENT_WAIT_MAX_SEC; one that's dead, or has made no
+    -- progress in ABSENT_STALL_SEC, doesn't hold it up.
+    if #absent > 0 and now < record.waitSince + ABSENT_WAIT_MAX_SEC then
+        record.travelWatch = record.travelWatch or {}
+        local coming = false
+        for _, m in ipairs(absent) do
+            local d = -1
+            if m.zoneId == bot:getZoneID() then
+                local dx, dz = m.x - bot:getXPos(), m.z - bot:getZPos()
+                d = math.sqrt(dx * dx + dz * dz)
+            end
+
+            local w = record.travelWatch[m.charId]
+            if w == nil or w.zoneId ~= m.zoneId or (d >= 0 and w.dist >= 0 and d < w.dist - 10) then
+                w = { zoneId = m.zoneId, dist = d, at = now }
+                record.travelWatch[m.charId] = w
+            end
+
+            if not m.dead and now < w.at + ABSENT_STALL_SEC then
+                coming = true
+            end
+        end
+
+        if coming then
+            return false
+        end
+    end
     if now >= record.waitSince + READY_WAIT_MAX_SEC then
         -- Waited long enough: carry on, and stop waiting on these ones until
         -- they're back (else every pull would wait the full time again).
@@ -1037,6 +1217,7 @@ end
 -- the normal rules apply again.
 -----------------------------------
 local GOOD_JUDGED_AFTER_SEC = 10 * 60
+local PARTY_GRACE_SEC       = 30 * 60 -- a new party holds together this long, whatever (party.holdsTogether)
 local GOOD_EXP_PER_LEVEL    = 120     -- per member per hour, per level of the party (16: 1,920/hour)
 local HOLD_MIN_SEC          = 60 * 60
 local HOLD_EXTEND_SEC       = 30 * 60
@@ -1114,10 +1295,65 @@ local function goingWell(record, now)
     return party.expRate(record, now) >= GOOD_EXP_PER_LEVEL * (record.level or 1) and not brokenByDeaths(record, now)
 end
 
--- Should the bot's party hold together right now (nobody leaves)?
+-- Should the bot's party hold together right now (nobody leaves for an
+-- errand - a job change, a spell trip)? While it's young (PARTY_GRACE_SEC:
+-- it hasn't had the chance to show how it's going), and after that while
+-- it's going well.
 function party.holdsTogether(bot, charId, now)
     local record = party.get(bot, charId, now)
+    return record ~= nil and (now - (record.formedAt or now) < PARTY_GRACE_SEC or goingWell(record, now))
+end
+
+-- Is the party's camp paying - good EXP/hour, not broken by deaths?
+function party.campPaying(bot, charId, now)
+    local record = party.get(bot, charId, now)
     return record ~= nil and goingWell(record, now)
+end
+
+-- The leader is leaving (an errand, logging off): the party carries on under
+-- the next member - same camp, same plans - unless that leaves one. reason
+-- goes in the leader's log line.
+function party.leaderLeaves(record, now, reason)
+    local leaderId = record.leaderId
+    local rest     = {}
+    for _, id in ipairs(record.members) do
+        if id ~= leaderId and GetPlayerByID(id) then
+            table.insert(rest, id)
+        end
+    end
+
+    if #rest < 2 then
+        party.disband(record, now, reason)
+        return
+    end
+
+    local leader = GetPlayerByID(leaderId)
+    if leader then
+        xi.worldbots.log.leftParty(leader, reason, math.floor((now - (record.formedAt or now)) / 60))
+    end
+
+    forgetParty(record)
+    LeaveBotParty(leaderId) -- the engine hands the lead to the next member
+
+    local engine = GetBotParty(rest[1]) or {}
+    local newLeader
+    for _, m in ipairs(engine) do
+        if m.isLeader then
+            newLeader = m.charId
+        end
+    end
+
+    local carried = newLeader and adoptEngineParty(newLeader, now)
+    if carried then
+        for _, key in ipairs({ 'formedAt', 'untilTime', 'zoneId', 'spot', 'rally', 'assembled', 'wantSize', 'expBase', 'expSince', 'deaths' }) do
+            carried[key] = record[key]
+        end
+
+        local state = xi.worldbots.internal.getState(newLeader, now)
+        if record.zoneId then
+            xi.worldbots.internal.setGoal(newLeader, state, 'level', record.zoneId)
+        end
+    end
 end
 
 -- Leader housekeeping: session over, or levels drifted too far apart.
@@ -1132,7 +1368,7 @@ local function leaderCheck(record, now)
     end
 
     if now >= record.untilTime then
-        party.disband(record, now)
+        party.disband(record, now, 'its time together was up')
         return
     end
 
@@ -1150,7 +1386,7 @@ local function leaderCheck(record, now)
     -- party, and not while it's going well.
     local low, high = trueRange(record.leaderId)
     if low and high and high - low > PARTY_BREAK_RANGE and not good then
-        party.disband(record, now)
+        party.disband(record, now, 'their levels drifted too far apart')
     elseif low and low ~= record.level then
         record.level = low
     end
@@ -1201,7 +1437,10 @@ function party.campToReturnTo(bot, charId, now)
 end
 
 -- Points the bot's goal at the leader's zone (if it isn't already).
-local function followGoal(charId, state, zoneId)
+-- spot (optional): where in zoneId the party is - the route goes to the part
+-- of the zone that's on (worldbots.lua plan: goal.reachSpot), not the nearest
+-- entrance: Rain came in on the wrong side and never reached the party.
+local function followGoal(charId, state, zoneId, spot)
     local goal = state.goal
     if
         goal == nil or
@@ -1210,6 +1449,20 @@ local function followGoal(charId, state, zoneId)
     then
         xi.worldbots.internal.setGoal(charId, state, 'party', zoneId)
     end
+
+    if spot then
+        state.goal.reachSpot = { x = spot.x, y = spot.y, z = spot.z }
+    end
+end
+
+-- Where the party is in its camp zone: the leader if it's there, else the
+-- camp spot or the rally point.
+local function partySpot(record, leader)
+    if leader and leader.zoneId == record.zoneId then
+        return { x = leader.x, y = leader.y, z = leader.z }
+    end
+
+    return record.spot or record.rally
 end
 
 -- Member step, run each tick for a bot in a party that isn't its leader.
@@ -1239,7 +1492,7 @@ local function memberStep(bot, charId, state, now, moving, record)
         now >= (state.nextPartyCheckAt or 0)
     then
         state.nextPartyCheckAt = now + CHECK_INTERVAL_SEC
-        if not goingWell(record, now) and xi.worldbots.jobs.plan(bot, charId, state) then
+        if not party.holdsTogether(bot, charId, now) and xi.worldbots.jobs.plan(bot, charId, state) then
             xi.worldbots.log.leftParty(bot, 'to change jobs', math.floor((now - record.formedAt) / 60))
             LeaveBotParty(charId)
             memberOf[charId] = nil
@@ -1272,7 +1525,7 @@ local function memberStep(bot, charId, state, now, moving, record)
     -- The party heads in together once everyone's there (party.holdForParty).
     if not record.assembled and record.zoneId and leader.zoneId ~= bot:getZoneID() then
         if bot:getZoneID() ~= record.zoneId then
-            followGoal(charId, state, record.zoneId)
+            followGoal(charId, state, record.zoneId, partySpot(record, leader))
             return false
         end
 
@@ -1322,11 +1575,33 @@ local function memberStep(bot, charId, state, now, moving, record)
 
     state.waitSpot = nil
 
-    -- Leader in another zone: travel there (the normal goal routing does it).
-    -- Moving as a unit, it's only a step behind.
+    -- Leader in another zone: head for the party's camp, where the leader is
+    -- going too (or coming back to, after a death or a stuck warp home) -
+    -- not after the leader into town and back out. With no camp (a player's
+    -- party), after the leader.
     if leader.zoneId ~= bot:getZoneID() then
-        followGoal(charId, state, leader.zoneId)
+        -- To the camp's side of its zone - or, with no camp chosen (between
+        -- camps, after a warp), to wherever the leader stands.
+        local spot = record.zoneId and partySpot(record, leader) or { x = leader.x, y = leader.y, z = leader.z }
+        followGoal(charId, state, record.zoneId or leader.zoneId, spot)
 
+        return false
+    end
+
+    -- Same zone, but on a piece of it that doesn't reach the leader (it came
+    -- in by the wrong entrance): out and back in the right way - the route
+    -- planner follows the goal's reachSpot.
+    if GetBotRouteToSpot and now >= (state.sideCheckAt or 0) then
+        state.sideCheckAt = now + 10
+        -- nil = no walking way at all (the party came in by a home point
+        -- warp to a part you can't walk to from here): a warp, then.
+        local side = GetBotRouteToSpot(bot:getZoneID(), leader.zoneId, leader.x, leader.y, leader.z, charId)
+        state.wrongSide = side == nil or not side.here
+    end
+
+    if state.wrongSide then
+        followGoal(charId, state, leader.zoneId, { x = leader.x, y = leader.y, z = leader.z })
+        state.goal.settled = false
         return false
     end
 
@@ -1388,7 +1663,11 @@ local function memberStep(bot, charId, state, now, moving, record)
         if
             not state.healing and
             not moving and
-            (bot:getHPP() < party.restBelowHpp(bot, charId, now) or (bot:getMaxMP() > 0 and bot:getMPP() < MEMBER_REST_MPP))
+            (bot:getHPP() < party.restBelowHpp(bot, charId, now) or
+             -- MP only matters with spells to spend it on (magic.restedMP): a
+             -- PUP/DNC with 26 MP from gear rested at 0 MP for ever - the
+             -- resting branch got it up (no spells), and this sat it down again.
+             (bot:getMaxMP() > 0 and bot:getMPP() < MEMBER_REST_MPP and not xi.worldbots.magic.restedMP(bot, state)))
         then
             xi.worldbots.startResting(bot, charId)
             state.healing = true
@@ -1790,6 +2069,24 @@ function party.assistStep(bot, charId, state, now)
         end
     end
 
+    -- Resting because it's low: carry on resting while the others fight -
+    -- unless it's the one attacked, or someone's in real trouble.
+    if state.healing and FindBotAttacker(charId) == nil then
+        local restBelow = party.restBelowHpp(bot, charId, now)
+        if restBelow and bot:getHPP() < restBelow then
+            local trouble = false
+            for _, m in ipairs(GetBotParty(charId) or {}) do
+                if not m.dead and m.hpp < TROUBLE_HPP then
+                    trouble = true
+                end
+            end
+
+            if not trouble then
+                return false
+            end
+        end
+    end
+
     if state.healing then
         SetBotHealing(charId, false)
         state.healing = false
@@ -1826,6 +2123,11 @@ end
 -- Per-tick entry point from xi.worldbots.onZoneTick (after combat handling).
 -- True = the party logic handled the bot this tick.
 function party.step(bot, charId, state, now, moving)
+    -- A battlefield run moves the party itself (worldbots_bcnm.lua).
+    if xi.worldbots.bcnm and xi.worldbots.bcnm.busy(charId) then
+        return false
+    end
+
     local record = party.get(bot, charId, now)
     if record == nil then
         return false

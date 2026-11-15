@@ -323,6 +323,7 @@ auto MapEngine::init() -> Task<void>
             []() -> Task<void>
             {
                 botutils::PollBotConsole();
+                botutils::MeasureBotRouteLegs(); // a few more zone walking legs (route costs)
                 co_return;
             });
 

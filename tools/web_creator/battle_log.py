@@ -200,12 +200,13 @@ def _action_kind(cmd):
     return None
 
 
-def _who(name, entity_id=0):
-    """As the game names it: monsters (and pets - same id range) get 'the'
-    ('the Goblin Thug'), adventurers don't."""
+def _who(name, entity_id=0, friendly=False):
+    """As the game names it: monsters get 'the' ('the Goblin Thug');
+    adventurers and their pets - an automaton, a wyvern (friendly: the
+    record's af/tf/f flag) - don't."""
     if not name:
         return 'someone'
-    return 'the ' + name if (entity_id or 0) >= 0x1000000 else name
+    return 'the ' + name if (entity_id or 0) >= 0x1000000 and not friendly else name
 
 
 def _fill(template, actor, target, amount, action, status, amount2=None, status_id=None):
@@ -263,8 +264,9 @@ def render(cur, records, bot_id):
     for rec in records:
         seq, ts = rec.get('s'), rec.get('t')
         actor_id = rec.get('a') or 0
-        actor = _who(rec.get('an'), actor_id)
-        cls = 'battle-self' if actor_id == bot_id else ('battle-ally' if 0 < actor_id < 0x1000000 else 'battle-foe')
+        friendly = bool(rec.get('af'))
+        actor = _who(rec.get('an'), actor_id, friendly)
+        cls = 'battle-self' if actor_id == bot_id else ('battle-ally' if (0 < actor_id < 0x1000000 or friendly) else 'battle-foe')
 
         # Skill-ups: data = the skill's id, data2 = the gain in tenths
         # ("Tidus's Great Sword skill rises 0.3 points.") or the new level.
@@ -272,7 +274,7 @@ def render(cur, records, bot_id):
             skill = SKILL_NAMES.get(int(rec.get('d') or 0), 'combat')
             amount = int(rec.get('d2') or 0)
             fmt = SKILL_MESSAGES[rec.get('msg')]
-            text = fmt.format(who=_who(rec.get('tn'), rec.get('tid')), skill=skill,
+            text = fmt.format(who=_who(rec.get('tn'), rec.get('tid'), bool(rec.get('tf'))), skill=skill,
                               tenths='{:.1f}'.format(amount / 10.0), level=amount)
             out.append({'s': str(seq), 'ts': ts, 'cls': cls, 'text': text[:1].upper() + text[1:]})
             continue
@@ -286,7 +288,7 @@ def render(cur, records, bot_id):
             if kind:
                 action = names[kind].get(int(value or 0)) or (names['mobskill'].get(int(value or 0)) if kind == 'ws' else None)
                 value, value2 = value2, None
-            text = _line(rec.get('msg'), actor, _who(rec.get('tn'), rec.get('tid')), value, action, names, value2)
+            text = _line(rec.get('msg'), actor, _who(rec.get('tn'), rec.get('tid'), bool(rec.get('tf'))), value, action, names, value2)
             if text:
                 out.append({'s': str(seq), 'ts': ts, 'cls': cls, 'text': text})
             continue
@@ -305,7 +307,7 @@ def render(cur, records, bot_id):
 
         n = 0
         for target in targets:
-            target_name = _who(target.get('n'), target.get('id'))
+            target_name = _who(target.get('n'), target.get('id'), bool(target.get('f')))
             for res in target.get('r') or []:
                 # [message, value, miss, proc message, proc value, reaction message, reaction value]
                 for message, value in ((res[0], res[1]), (res[3], res[4]), (res[5], res[6])):

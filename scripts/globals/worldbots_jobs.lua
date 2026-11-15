@@ -380,8 +380,10 @@ local function bestSubjob(charId, info, main)
     -- this server gives THF Dual Wield at 15, sql/traits.sql) or Dancer (20).
     local meta = SUBJOB_META[jobName(main)] or {}
     local bot  = GetPlayerByID(charId)
-    if main == jobId('WAR') and bot and xi.worldbots.gear.dualWieldWarrior(bot) then
+    if main == jobId('WAR') then
         meta = { 'NIN', 'THF', 'DNC', 'SAM', 'MNK' }
+    elseif main == jobId('RNG') then
+        meta = { 'NIN', 'DNC', 'WAR', 'SAM' }
     elseif main == jobId('BLU') then
         meta = { 'NIN', 'THF', 'WAR', 'DNC' }
     end

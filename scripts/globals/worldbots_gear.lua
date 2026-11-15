@@ -50,7 +50,10 @@ local WEIGHTS =
     {
         dpsPerPercent = 1.2,
         ACC = 1.5, DEX = 1.3, STR = 0.4, ATT = 0.4, AGI = 0.4, VIT = 0.3, EVA = 0.3, CRITHITRATE = 1.5,
-        DOUBLE_ATTACK = 1.8, HASTE_GEAR = 0.015, DEF = 0.1, HP = 0.05, MP = 0.02,
+        DOUBLE_ATTACK = 1.8, TRIPLE_ATTACK = 3.6, QUAD_ATTACK = 5.4, -- (3/4 of melee's, as Double Attack: Ryu's
+                                                                     -- Triple+Quad Attack Battle Jupon lost to his AF's ACC+5)
+        DUAL_WIELD = 1.65, -- (3/4 of melee's; only for a bot that dual wields - see buildSets)
+        HASTE_GEAR = 0.015, DEF = 0.1, HP = 0.05, MP = 0.02,
         REFRESH = 15, REGEN = 10, DMG = -3, DMGPHYS = -3, DMGMAGIC = -2,
     },
 
@@ -59,6 +62,7 @@ local WEIGHTS =
     {
         MP = 0.3, INT = 1, MND = 1, VIT = 0.3, HP = 0.1, DEF = 0.1, CONSERVE_MP = 0.5, MPHEAL = 2,
         REFRESH = 20, REGEN = 8, DMG = -3, DMGPHYS = -3, DMGMAGIC = -2,
+        DUAL_WIELD = 0.45,
     },
 
     -- In a fight, casters: what their spells run on - MND for a healer, INT
@@ -68,12 +72,14 @@ local WEIGHTS =
     {
         MND = 2, MP = 0.3, CURE_POTENCY = 4, HEALING = 1, CONSERVE_MP = 1, REFRESH = 20,
         VIT = 0.5, INT = 0.3, HP = 0.15, DEF = 0.1, STR = 0.3, DEX = 0.3, ACC = 0.2, DMG = -3, DMGPHYS = -3,
+        DUAL_WIELD = 0.6, -- a caster with the trait swinging two clubs between casts
     },
 
     nukerEngaged =
     {
         INT = 2, MATT = 2, MACC = 1.5, ELEM = 1, MAGIC_DAMAGE = 1, MP = 0.3, CONSERVE_MP = 1,
         REFRESH = 20, MND = 0.3, VIT = 0.3, HP = 0.15, DEF = 0.1, DMG = -3, DMGPHYS = -3,
+        DUAL_WIELD = 0.6,
     },
 
     -- Meleeing: weighed by how much damage per second each point adds, after
@@ -109,6 +115,7 @@ local WEIGHTS =
         dpsPerPercent = 0.8, hpAtHitCap = 0.4,
         VIT = 1, EVA = 1, AGI = 0.8, DEX = 0.8, STR = 0.3, ACC = 0.8, ATT = 0.25, ENMITY = 3, DEF = 0.4,
         CRITHITRATE = 0.9, DOUBLE_ATTACK = 1.2, DMG = -4, DMGPHYS = -4, DMGMAGIC = -2, HASTE_GEAR = 0.02, SHIELDBLOCKRATE = 2,
+        DUAL_WIELD = 1.1, -- (a Ninja tanks with two weapons; a /NIN Paladin with an off-hand sword)
     },
 
     -- Shooting (RNG, COR - worldbots_ranged.lua): ranged accuracy first, as
@@ -273,7 +280,7 @@ end
 
 -- Builds the PlanBotGear argument for a main job: { [set] = { mods, weaponDps } }.
 -- A Dancer (main or sub) also gets a waltz set.
-local function buildSets(jobId, subJobId)
+local function buildSets(jobId, subJobId, dualWields)
     local job       = jobName(jobId)
     local archetype = ARCHETYPES[JOB_ARCHETYPE[job] or 'melee']
     local sets      = {}
@@ -301,6 +308,11 @@ local function buildSets(jobId, subJobId)
             for k, v in pairs(WS_STATS[job]) do
                 merged[k] = v
             end
+        end
+
+        -- Dual Wield+ only does anything with two weapons: nothing without the trait.
+        if not dualWields then
+            merged.DUAL_WIELD = nil
         end
 
         for k, v in pairs(merged) do
@@ -465,6 +477,43 @@ local ARTIFACT =
 }
 local ARTIFACT_VAR = '[WB]Artifact' -- per job: bit 0 = weapon, bits 1-5 = armour (in level order)
 
+-- Every artifact piece, job gift and Monk belt: never junk to the
+-- inventory clear-out (botinventory.cpp isStockedKeeper).
+local function registerProtected()
+    if SetBotProtectedItems == nil then
+        return
+    end
+
+    local ids = {}
+    for _, set in pairs(ARTIFACT) do
+        for _, itemId in ipairs(set.weapon or {}) do
+            table.insert(ids, itemId)
+        end
+
+        for _, piece in ipairs(set.armour) do
+            for _, itemId in ipairs(type(piece) == 'table' and piece or { piece }) do
+                table.insert(ids, itemId)
+            end
+        end
+    end
+
+    for _, name in pairs(UNLOCK_GIFTS) do
+        if xi.item[name] then
+            table.insert(ids, xi.item[name])
+        end
+    end
+
+    for _, belt in ipairs(MNK_BELTS) do
+        if xi.item[belt.name] then
+            table.insert(ids, xi.item[belt.name])
+        end
+    end
+
+    SetBotProtectedItems(ids)
+end
+
+registerProtected()
+
 local function giveArtifact(bot)
     local job = bot:getMainJob()
     local set = ARTIFACT[job]
@@ -477,23 +526,34 @@ local function giveArtifact(bot)
     local level = bot:getMainLvl()
     local male  = bot:getGender() == 1
 
+    -- By what it holds, not the flag alone: pieces the clear-out threw out
+    -- (before AF was protected) are handed out again. The flag just marks
+    -- what it was given, for the log.
     local function give(flag, items, needed)
-        if level < needed or bit.band(given, flag) ~= 0 then
+        if level < needed then
             return
         end
 
         for _, itemId in ipairs(items) do
-            if not bot:hasItem(itemId) and not bot:addItem(itemId) then
-                return -- no room: try again at the next upkeep
+            if not bot:hasItem(itemId) then
+                -- A full inventory: room first (bags, wardrobes).
+                if bot:getFreeSlotsCount() == 0 and StowBotKeepers then
+                    StowBotKeepers(bot:getID(), 2, false)
+                end
+
+                if not bot:addItem(itemId) then
+                    return -- still no room: try again at the next upkeep
+                end
+
+                xi.worldbots.log.event(bot, xi.worldbots.log.NOTABLE, 'item', 'artifact',
+                    string.format('%s received artifact gear: %s', bot:getName(), GetItemByID(itemId) and (GetItemByID(itemId):getName():gsub('_', ' ')) or tostring(itemId)),
+                    { item_id = itemId, again = bit.band(given, flag) ~= 0 and 1 or 0 })
             end
         end
 
-        given = bit.bor(given, flag)
-        bot:setCharVar(var, given)
-        for _, itemId in ipairs(items) do
-            xi.worldbots.log.event(bot, xi.worldbots.log.NOTABLE, 'item', 'artifact',
-                string.format('%s received artifact gear: %s', bot:getName(), GetItemByID(itemId) and (GetItemByID(itemId):getName():gsub('_', ' ')) or tostring(itemId)),
-                { item_id = itemId })
+        if bit.band(given, flag) == 0 then
+            given = bit.bor(given, flag)
+            bot:setCharVar(var, given)
         end
     end
 
@@ -606,7 +666,8 @@ end
 -- (botinventory.cpp equipDualWield); anyone else with the trait takes one
 -- only when it beats their shield.
 -----------------------------------
-local DUAL_WIELD_JOBS  = { [xi.job.NIN] = true, [xi.job.DNC] = true, [xi.job.THF] = true, [xi.job.BLU] = true }
+local DUAL_WIELD_JOBS  = { [xi.job.NIN] = true, [xi.job.DNC] = true, [xi.job.THF] = true, [xi.job.BLU] = true,
+                          [xi.job.WAR] = true, [xi.job.RNG] = true } -- (Warriors and Rangers: two weapons, /NIN or /DNC)
 local DUAL_WIELD_VAR   = '[WB]DualWieldStyle' -- 1 = a Warrior who dual wields, 2 = one who doesn't
 local WAR_DUAL_CHANCE  = 0.35
 
@@ -633,6 +694,7 @@ function gear.plan(bot, charId, state)
     giveArtifact(bot)
     if xi.worldbots.pets and xi.worldbots.pets.giftPacts then xi.worldbots.pets.giftPacts(bot) end
     if xi.worldbots.pets and xi.worldbots.pets.giftAnimator then xi.worldbots.pets.giftAnimator(bot) end
+    if xi.worldbots.pets and xi.worldbots.pets.namePets then xi.worldbots.pets.namePets(bot) end
     if xi.worldbots.corsair and xi.worldbots.corsair.learnRolls then
         xi.worldbots.corsair.learnRolls(bot) -- (no dice for bots)
     end
@@ -642,7 +704,7 @@ function gear.plan(bot, charId, state)
     end
 
     local g                = gearState(state)
-    local sets, weaponSet  = buildSets(bot:getMainJob(), bot:getSubJob())
+    local sets, weaponSet  = buildSets(bot:getMainJob(), bot:getSubJob(), bot:hasTrait(xi.trait.DUAL_WIELD))
 
     PlanBotGear(charId, sets, weaponSet)
     g.planned = true

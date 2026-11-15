@@ -102,15 +102,77 @@ auto entityName(CCharEntity* PChar, uint32 id) -> std::string
         }
     }
 
+    // Its own and its party's pets: a pet's id doesn't carry its targid in
+    // the low bits (an automaton 0x106D846 had targid 0x746), so the zone
+    // lookup below missed them - the log said "someone".
+    const auto petOf = [id](CBattleEntity* PMember) -> CBattleEntity*
+    {
+        return PMember != nullptr && PMember->PPet != nullptr && PMember->PPet->id == id ? PMember->PPet : nullptr;
+    };
+
+    if (auto* PPet = petOf(PChar))
+    {
+        return HumanName(PPet->getName());
+    }
+
+    if (PChar->PParty != nullptr)
+    {
+        for (auto* PMember : PChar->PParty->members)
+        {
+            if (auto* PPet = petOf(PMember))
+            {
+                return HumanName(PPet->getName());
+            }
+        }
+    }
+
     if (PChar->loc.zone != nullptr)
     {
         if (auto* PEntity = PChar->loc.zone->GetEntity(static_cast<uint16>(id & 0xFFF)); PEntity != nullptr && PEntity->id == id)
         {
             return HumanName(PEntity->getName());
         }
+
+        // Anyone else's pet in the zone (another party's automaton): by id.
+        std::string name;
+        // clang-format off
+        PChar->loc.zone->ForEachPet([&](CPetEntity* PPet)
+        {
+            if (name.empty() && PPet != nullptr && PPet->id == id)
+            {
+                name = HumanName(PPet->getName());
+            }
+        });
+        // clang-format on
+        if (!name.empty())
+        {
+            return name;
+        }
     }
 
     return {};
+}
+
+// Is this an adventurer's pet (an automaton, a wyvern, an avatar - anyone's)?
+// The website shows those as allies, not foes.
+auto isAdventurerPet(CCharEntity* PChar, uint32 id) -> bool
+{
+    if (id < 0x1000000 || PChar->loc.zone == nullptr)
+    {
+        return false;
+    }
+
+    bool found = false;
+    // clang-format off
+    PChar->loc.zone->ForEachPet([&](CPetEntity* PPet)
+    {
+        if (!found && PPet != nullptr && PPet->id == id && PPet->PMaster != nullptr && PPet->PMaster->objtype == TYPE_PC)
+        {
+            found = true;
+        }
+    });
+    // clang-format on
+    return found;
 }
 
 // The bot, its pet, and its party members and their pets: whose fights its
@@ -599,8 +661,8 @@ void CaptureBotBattlePacket(CCharEntity* PChar, CBasicPacket& packet)
                                           reactMessage, reactValue);
             }
 
-            targetJson += std::format(R"({}{{"id":{},"n":"{}","r":[{}]}})", targetJson.empty() ? "" : ",", id, JsonEscape(entityName(PChar, id)),
-                                      resultJson);
+            targetJson += std::format(R"({}{{"id":{},"n":"{}","f":{},"r":[{}]}})", targetJson.empty() ? "" : ",", id, JsonEscape(entityName(PChar, id)),
+                                      (circle.contains(id) || isAdventurerPet(PChar, id)) ? 1 : 0, resultJson);
         }
 
         if (!relevant)
@@ -608,8 +670,10 @@ void CaptureBotBattlePacket(CCharEntity* PChar, CBasicPacket& packet)
             return;
         }
 
-        record = std::format(R"({{"s":{},"t":{},"k":"a","cmd":{},"arg":{},"a":{},"an":"{}","tg":[{}]}})", ++g_battleSeq, now, category, arg, actor,
-                             JsonEscape(entityName(PChar, actor)), targetJson);
+        // af: the actor is on its side (it, its party, their pets) - the
+        // website shows those as allies, not foes.
+        record = std::format(R"({{"s":{},"t":{},"k":"a","cmd":{},"arg":{},"a":{},"an":"{}","af":{},"tg":[{}]}})", ++g_battleSeq, now, category, arg,
+                             actor, JsonEscape(entityName(PChar, actor)), (circle.contains(actor) || isAdventurerPet(PChar, actor)) ? 1 : 0, targetJson);
     }
     else
     {
@@ -626,8 +690,9 @@ void CaptureBotBattlePacket(CCharEntity* PChar, CBasicPacket& packet)
             return;
         }
 
-        record = std::format(R"({{"s":{},"t":{},"k":"m","msg":{},"a":{},"an":"{}","tid":{},"tn":"{}","d":{},"d2":{}}})", ++g_battleSeq, now, message,
-                             caster, JsonEscape(entityName(PChar, caster)), target, JsonEscape(entityName(PChar, target)), data, data2);
+        record = std::format(R"({{"s":{},"t":{},"k":"m","msg":{},"a":{},"an":"{}","af":{},"tid":{},"tn":"{}","tf":{},"d":{},"d2":{}}})", ++g_battleSeq, now,
+                             message, caster, JsonEscape(entityName(PChar, caster)), (circle.contains(caster) || isAdventurerPet(PChar, caster)) ? 1 : 0, target,
+                             JsonEscape(entityName(PChar, target)), (circle.contains(target) || isAdventurerPet(PChar, target)) ? 1 : 0, data, data2);
     }
 
     auto& log = g_battle[PChar->id];

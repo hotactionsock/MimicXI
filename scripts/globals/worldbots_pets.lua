@@ -565,6 +565,29 @@ local MANEUVERS_MAX  = 2
 local ANIMATOR_VAR   = '[WB]Animator' -- bit per animator gifted
 
 -- Gifts the Animator(s) it needs and puts the best one on (from gear.plan).
+-- Named pets: a wyvern or automaton without a name showed in the chat log
+-- as "someone". A player picks one from the game's list when the job is
+-- unlocked (The Holy Crest, No Strings Attached); a bot gets one at random
+-- from the same list (pet_name: wyverns 1-117, automatons 118-295), once -
+-- it's stored on the character (char_pet) like a player's.
+local PET_NAMED_VAR = '[WB]PetNamed' -- bit 1: wyvern named, bit 2: automaton named
+local PET_NAMES =
+{
+    { job = xi.job.DRG, petType = xi.petType.WYVERN,    flag = 1, first = 1,   last = 117 },
+    { job = xi.job.PUP, petType = xi.petType.AUTOMATON, flag = 2, first = 118, last = 295 },
+}
+
+function pets.namePets(bot)
+    local named = bot:getCharVar(PET_NAMED_VAR)
+    for _, p in ipairs(PET_NAMES) do
+        if bot:getMainJob() == p.job and named % (p.flag * 2) < p.flag then
+            bot:setPetName(p.petType, math.random(p.first, p.last))
+            named = named + p.flag
+            bot:setCharVar(PET_NAMED_VAR, named)
+        end
+    end
+end
+
 function pets.giftAnimator(bot)
     if bot:getMainJob() ~= xi.job.PUP then
         return

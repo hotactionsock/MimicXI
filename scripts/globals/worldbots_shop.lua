@@ -84,8 +84,15 @@ local function budget(bot)
 end
 
 -- What a bot may spend on a shopping trip (keeps a reserve). Shared with the
--- Auction House, which a trip visits first (worldbots_ah.lua).
-shop.budget = budget
+-- Auction House, which a trip visits first (worldbots_ah.lua) - less what's
+-- set aside for the spells this town's vendors sell (shop.setAsideForScrolls):
+-- an AH stop that spent it all on boots left a spell trip nothing for the
+-- scrolls it came for.
+local scrollSetAside = {} -- charId -> gil
+
+shop.budget = function(bot)
+    return budget(bot) - (scrollSetAside[bot:getID()] or 0)
+end
 
 -- The cheapest price any vendor is known to sell an item for, learned from
 -- every shop that opens - bots browsing, and players' shop visits too (the
@@ -152,19 +159,198 @@ function shop.missingScrolls(charId)
     return GetBotMissingScrolls(charId) or {}
 end
 
+-- Which towns sell which scrolls (worldbots_scroll_vendors.lua, generated
+-- from the vendor scripts by tools/gen_scroll_vendors.py). A nation's magic
+-- shop has a third of the spells at most: a San d'Oria White Mage can't buy
+-- Raise or Cure III at home, nobody can buy Utsusemi: Ichi outside Jeuno. So
+-- a spell trip goes to whichever town it can reach sells the most of what
+-- it's missing, nearer towns first.
+local SCROLL_HOP_DECAY    = 0.6  -- each zone hop multiplies a town's appeal by this
+local SCROLL_HOME_BONUS   = 1.25 -- its own nation's magic shop, all else equal
+local SCROLL_FUTILE_ZONES = 3    -- towns remembered (char var) as no use at this level
+
+local scrollIndex = nil -- itemId -> zoneId -> { lower-case vendor name = true }
+
+local function vendorIndex()
+    if scrollIndex == nil then
+        scrollIndex = {}
+        for zoneKey, npcs in pairs(xi.worldbots.scrollVendors or {}) do
+            local zoneId = xi.zone[zoneKey]
+            for npcName, items in pairs(zoneId and npcs or {}) do
+                for _, key in ipairs(items) do
+                    local itemId = xi.item[key]
+                    if itemId then
+                        scrollIndex[itemId]         = scrollIndex[itemId] or {}
+                        scrollIndex[itemId][zoneId] = scrollIndex[itemId][zoneId] or {}
+                        scrollIndex[itemId][zoneId][string.lower(npcName)] = true
+                    end
+                end
+            end
+        end
+    end
+
+    return scrollIndex
+end
+
+-- Is this scroll sold by a vendor somewhere (worldbots_bcnm.lua: a battlefield
+-- drop it could just buy is worth less)?
+function shop.soldInShops(itemId)
+    return vendorIndex()[itemId] ~= nil
+end
+
+-- The vendors in this zone that sell scrolls it's missing (lower-case names).
+function shop.scrollVendorsHere(charId, zoneId)
+    local index, names = vendorIndex(), {}
+    for _, scroll in ipairs(shop.missingScrolls(charId)) do
+        for name in pairs((index[scroll.itemId] or {})[zoneId] or {}) do
+            names[name] = true
+        end
+    end
+
+    return names
+end
+
+-- Towns that let it down at this level (rank-locked stock, or too dear):
+-- { level, zones = { zoneId = true } }, kept in char vars across sessions.
+local function futileZones(bot, state)
+    local level  = bot:getMainLvl()
+    local futile = state.scrollFutileZones
+    if futile == nil or futile.level ~= level then
+        futile = { level = level, zones = {} }
+        if bot:getCharVar('[WB]ScrollFutileZLv') == level then
+            local packed = bot:getCharVar('[WB]ScrollFutileZ')
+            for i = 0, SCROLL_FUTILE_ZONES - 1 do
+                local zoneId = bit.band(bit.rshift(packed, i * 9), 0x1FF)
+                if zoneId > 0 then
+                    futile.zones[zoneId] = true
+                end
+            end
+        end
+
+        state.scrollFutileZones = futile
+    end
+
+    return futile
+end
+
+local function markFutileZone(bot, state, zoneId)
+    local futile = futileZones(bot, state)
+    futile.zones[zoneId] = true
+
+    local packed, n = 0, 0
+    for id in pairs(futile.zones) do
+        if n < SCROLL_FUTILE_ZONES then
+            packed = bit.bor(packed, bit.lshift(id, n * 9))
+            n      = n + 1
+        end
+    end
+
+    bot:setCharVar('[WB]ScrollFutileZLv', futile.level)
+    bot:setCharVar('[WB]ScrollFutileZ', packed)
+end
+
+local UNKNOWN_SCROLL_PRICE = 3000 -- a scroll no shop visit has priced yet
+
+-- On arriving to shop: keep back what the missing spells sold here cost.
+function shop.setAsideForScrolls(bot, charId, zoneId)
+    local index, total = vendorIndex(), 0
+    for _, scroll in ipairs(shop.missingScrolls(charId)) do
+        if (index[scroll.itemId] or {})[zoneId] then
+            total = total + (shopPrices[scroll.itemId] or UNKNOWN_SCROLL_PRICE)
+        end
+    end
+
+    scrollSetAside[charId] = total > 0 and math.min(total, math.max(0, budget(bot))) or nil
+end
+
+-- How far a spell trip may go: a fresh caster stays near home. From 50 there's
+-- no limit - if its spells are only sold in one town, it goes there.
+local function scrollTripHops(level)
+    if level < 20 then
+        return 3
+    elseif level < 30 then
+        return 5
+    elseif level < 50 then
+        return 8
+    end
+
+    return math.huge
+end
+
+-- The town to buy its missing spells in, or nil: the most (and highest
+-- level) of them it can buy there, discounted for the trip.
+function shop.scrollZone(bot, charId, state, missing)
+    local index  = vendorIndex()
+    local futile = futileZones(bot, state).zones
+    local value  = {}
+    for _, scroll in ipairs(missing) do
+        for zoneId in pairs(index[scroll.itemId] or {}) do
+            if not futile[zoneId] then
+                value[zoneId] = (value[zoneId] or 0) + 1 + (scroll.level or 0) / 10
+            end
+        end
+    end
+
+    local here    = bot:getZoneID()
+    local home    = shop.magicZone(bot)
+    local maxHops = scrollTripHops(bot:getMainLvl())
+    local best, bestScore = nil, 0
+    for zoneId, worth in pairs(value) do
+        local hops = 0
+        if zoneId ~= here then
+            local route = GetBotRouteNextLine(here, zoneId, charId)
+            hops = route and route.hops
+        end
+
+        if hops and hops <= maxHops then
+            local score = worth * SCROLL_HOP_DECAY ^ hops * (zoneId == home and SCROLL_HOME_BONUS or 1)
+            if score > bestScore then
+                best, bestScore = zoneId, score
+            end
+        end
+    end
+
+    return best
+end
+
 -- Should a caster go spell shopping now? Returns the zone to go to, or nil.
 -- Once per level - or again after SCROLL_TRIP_RETRY if a trip left spells it
 -- couldn't find or afford.
+-- What it learned from its last trips outlives the play session (char vars):
+-- a bot logs off and on all the time, and each fresh session used to head
+-- straight back for the scrolls the shop didn't have (95% of spell trips
+-- learned nothing).
+local function recallScrollTrips(bot, state)
+    if state.scrollTripsRecalled then
+        return
+    end
+
+    state.scrollTripsRecalled = true
+    local tripLevel = bot:getCharVar('[WB]ScrollTripLv')
+    if state.scrollTripLevel == nil and tripLevel > 0 then
+        state.scrollTripLevel  = tripLevel
+        state.lastScrollTripAt = bot:getCharVar('[WB]ScrollTripAt')
+    end
+
+    local futileLevel = bot:getCharVar('[WB]ScrollFutileLv')
+    if state.scrollTripFutile == nil and futileLevel > 0 then
+        state.scrollTripFutile = { level = futileLevel, missing = bot:getCharVar('[WB]ScrollFutileN') }
+    end
+end
+
 function shop.wantsScrollTrip(bot, charId, state, now)
     if bot:getGil() < SCROLL_TRIP_MIN_GIL or now < (state.nextScrollTripAt or 0) then
         return nil
     end
 
+    recallScrollTrips(bot, state)
+
     if state.scrollTripLevel == bot:getMainLvl() and now < (state.lastScrollTripAt or 0) + SCROLL_TRIP_RETRY then
         return nil
     end
 
-    local missing = #shop.missingScrolls(charId)
+    local missingList = shop.missingScrolls(charId)
+    local missing     = #missingList
     if missing == 0 then
         state.nextScrollTripAt = now + 10 * 60 -- nothing to buy: look again in a while
         return nil
@@ -178,7 +364,16 @@ function shop.wantsScrollTrip(bot, charId, state, now)
         return nil
     end
 
-    return shop.magicZone(bot)
+    -- Nowhere it can reach sells them (or every town that does let it down
+    -- at this level): not again until it levels or is missing more.
+    local zoneId = shop.scrollZone(bot, charId, state, missingList)
+    if zoneId == nil then
+        state.scrollTripFutile = { level = bot:getMainLvl(), missing = missing }
+        bot:setCharVar('[WB]ScrollFutileLv', bot:getMainLvl())
+        bot:setCharVar('[WB]ScrollFutileN', missing)
+    end
+
+    return zoneId
 end
 
 -- A scroll trip is under way (set on leaving): noted so it isn't planned twice.
@@ -186,6 +381,8 @@ function shop.startScrollTrip(bot, state, now)
     state.scrollTripLevel  = bot:getMainLvl()
     state.lastScrollTripAt = now
     state.nextScrollTripAt = now + 30 * 60
+    bot:setCharVar('[WB]ScrollTripLv', state.scrollTripLevel)
+    bot:setCharVar('[WB]ScrollTripAt', now)
 end
 
 -- Should the bot plan a shopping trip now? Levels are counted in the job it
@@ -329,6 +526,34 @@ function shop.begin(bot, charId, state, now, zoneId)
 
     for _, target in ipairs(unknown) do
         table.insert(queue, target)
+    end
+
+    -- Unvisited scroll vendors with spells it's missing (the vendor index)
+    -- before other unvisited shops: a town can have more shops than a trip
+    -- visits.
+    local scrollVendors = shop.scrollVendorsHere(charId, zoneId)
+
+    -- The Tenshodo's Jeuno counter (Amalasanda: ninjutsu, Warp, Teleports)
+    -- serves members only. A bot with spells to buy there has joined (the
+    -- Tenshodo Membership quest, done off screen).
+    if scrollVendors['amalasanda'] and not bot:hasKeyItem(xi.ki.TENSHODO_MEMBERS_CARD) then
+        bot:addKeyItem(xi.ki.TENSHODO_MEMBERS_CARD)
+        xi.worldbots.log.event(bot, xi.worldbots.log.NOTABLE, 'shop', 'tenshodo',
+            string.format('%s joined the Tenshodo', bot:getName()), { zone_id = zoneId })
+    end
+
+    if next(scrollVendors) ~= nil then
+        local first, rest = {}, {}
+        for _, target in ipairs(queue) do
+            local npc  = stock[target.npcId] == nil and GetNPCByID(target.npcId)
+            local name = npc and string.lower(npc:getName()) or ''
+            table.insert(scrollVendors[name] and first or rest, target)
+        end
+
+        queue = first
+        for _, target in ipairs(rest) do
+            table.insert(queue, target)
+        end
     end
 
     while #queue > MAX_SHOPS_PER_TRIP do
@@ -484,6 +709,7 @@ end
 function shop.finish(bot, charId, state, now)
     local trip     = state.shopping
     state.shopping = nil
+    scrollSetAside[charId] = nil
 
     state.lastShopLevel  = bot:getMainLvl()
     state.lastShopJob    = bot:getMainJob()
@@ -514,11 +740,11 @@ function shop.finish(bot, charId, state, now)
         xi.worldbots.gear.base(bot, charId, state)
     end
 
-    -- Shopped in its magic-shop zone and still missing spells: they aren't
-    -- sold there (or cost too much). Don't come back for them this level.
-    if bot:getZoneID() == shop.magicZone(bot) then
-        local missing = #shop.missingScrolls(charId)
-        state.scrollTripFutile = missing > 0 and { level = bot:getMainLvl(), missing = missing } or nil
+    -- Still missing scrolls this town is meant to sell: rank-locked stock, or
+    -- too dear for now. Don't come back here for them this level (the next
+    -- spell trip goes to the next best town, if any).
+    if next(shop.scrollVendorsHere(charId, bot:getZoneID())) ~= nil then
+        markFutileZone(bot, state, bot:getZoneID())
     end
 end
 

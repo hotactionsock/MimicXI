@@ -677,8 +677,19 @@ auto isCurrency(uint16 itemId) -> bool;
 // Things it stocks up on and uses itself (worldbots_shop.lua CONSUMABLES,
 // worldbots_warp.lua): ninja tools, Silent Oil / Prism Powder, warp items,
 // Quick Draw cards. Never loot.
+// Items the bot scripts say are never junk (SetBotProtectedItems): artifact
+// gear, job-unlock gifts, Monk belts. The clear-out threw out AF it judged
+// outgrown - 32 bots had lost pieces they'd been given, which were never
+// given again.
+std::unordered_set<uint16> g_protectedItems;
+
 auto isStockedKeeper(uint16 itemId) -> bool
 {
+    if (g_protectedItems.contains(itemId))
+    {
+        return true;
+    }
+
     switch (itemId)
     {
         case 1179:  // Shihei
@@ -3746,6 +3757,12 @@ auto ClearOutBotStorage(uint32 charId, bool insideMogHouse) -> BotClearOutResult
     }
 
     return result;
+}
+
+void SetBotProtectedItems(const std::vector<uint16>& itemIds)
+{
+    g_protectedItems = std::unordered_set<uint16>(itemIds.begin(), itemIds.end());
+    g_disposables.clear(); // re-judge with the new list
 }
 
 void ReleaseBotKeptItem(uint32 charId, uint16 itemId)

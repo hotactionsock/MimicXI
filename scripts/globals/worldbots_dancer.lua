@@ -295,6 +295,24 @@ function dancer.holdsForWaltz(bot, charId, now)
         return false
     end
 
+    -- The party's only cure, with more than one monster on it (an add, or
+    -- members on different targets): the waltzes come first - no weapon
+    -- skill at 1000 TP into a fight that's about to need Curing Waltz II.
+    local engine = bot:getPartySize() > 1 and GetBotParty(charId)
+    if engine and xi.worldbots.party.otherHealer and not xi.worldbots.party.otherHealer(charId) then
+        local targets, distinct = {}, 0
+        for _, m in ipairs(engine) do
+            if m.engaged and m.targetId and m.targetId ~= 0 and not targets[m.targetId] then
+                targets[m.targetId] = true
+                distinct = distinct + 1
+            end
+        end
+
+        if distinct > 1 or #(GetBotPartyAdds(charId, WALTZ_RANGE + 5) or {}) > 0 then
+            return true
+        end
+    end
+
     for _, t in ipairs(waltzTargets(bot, charId)) do
         if t.hpp < DANGER_HPP then
             return true

@@ -294,6 +294,13 @@ local function sponsorCommand(player, rest)
             state.nextInventoryCheckAt = 0
         end
 
+        -- Now, not at its next idle upkeep (a bot in a busy party might not
+        -- have one for a long while): re-plan and wear the set for what it's
+        -- doing.
+        if xi.worldbots.replanGear(charId) and state and bot:isEngaged() then
+            xi.worldbots.gear.wear(charId, state, 'engaged')
+        end
+
         player:printToPlayer(string.format('%s will look over their gear now.', name))
     elseif action == 'hold' then
         local on = tokens[3] == 'on'
@@ -1104,6 +1111,87 @@ commandObj.onTrigger = function(player, args)
             end
 
             player:printToPlayer(xi.worldbots.party.describe(charId, now) or 'That bot is not spawned.')
+        end
+    elseif sub == 'bcnm' then
+        -- Battlefield runs (worldbots_bcnm.lua).
+        local bcnm         = xi.worldbots.bcnm
+        local action, args2 = rest:match('^(%S*)%s*(.*)$')
+        local now          = GetSystemTime()
+        if bcnm == nil then
+            player:printToPlayer('Battlefield runs are not loaded.')
+        elseif action == 'list' then
+            local list = {}
+            for _, entry in pairs(bcnm.catalogue()) do
+                table.insert(list, entry)
+            end
+
+            table.sort(list, function(a, b)
+                return a.seals < b.seals or (a.seals == b.seals and a.id < b.id)
+            end)
+
+            for _, entry in ipairs(list) do
+                player:printToPlayer(string.format('%d %s - %s, cap %d, %d players, %d seals',
+                    entry.id, bcnm.idName(entry.id), GetBotZoneName(entry.zoneId), entry.levelCap, entry.size, entry.seals))
+            end
+        elseif action == '' or action == 'status' then
+            local lines = bcnm.describe()
+            player:printToPlayer(#lines == 0 and 'No bot battlefield runs.' or table.concat(lines, '\n'))
+        elseif action == 'autorun' then
+            -- !worldbot bcnm autorun on|off: bots organising battlefield runs themselves.
+            if args2 == 'on' or args2 == 'off' then
+                SetServerVariable('[WB]BcnmAutoOff', args2 == 'off' and 1 or 0)
+            end
+
+            player:printToPlayer('Bots organising battlefield runs themselves: ' .. (bcnm.autoEnabled() and 'on' or 'off') .. '.')
+        elseif action == 'watch' then
+            -- !worldbot bcnm watch on|off: battlefield start/end messages for this GM.
+            if player:getID() == 0 or IsBotCharacter(player:getID()) then
+                player:printToPlayer('In game only.')
+                return
+            end
+
+            local off = (args2 or '') == 'off'
+            player:setCharVar('[WB]BcnmWatchOff', off and 1 or 0)
+            player:printToPlayer(off and 'Battlefield messages off.' or 'Battlefield messages on: you hear when bot teams start and finish.')
+        elseif action == 'auto' then
+            -- !worldbot bcnm auto <battlefield> [size] [min level]: a team from the bots online.
+            local key, sizeArg, levelArg = (args2 or ''):match('^(%S*)%s*(%S*)%s*(%S*)$')
+            local entry = bcnm.find(key)
+            if entry == nil then
+                player:printToPlayer('Usage: !worldbot bcnm auto <battlefield id or name> [size] [min level]')
+                return
+            end
+
+            local team = bcnm.pickTeam(entry, tonumber(sizeArg), tonumber(levelArg))
+            if #team == 0 then
+                player:printToPlayer('No bots free for ' .. bcnm.idName(entry.id) .. '.')
+                return
+            end
+
+            local run, err = bcnm.start(entry, team, now, true)
+            player:printToPlayer(run and string.format('%s is taking %d to %s (%s).', run.leaderName, #team, bcnm.idName(entry.id), table.concat(team, ' ')) or ('Could not start: ' .. tostring(err)))
+        elseif action == 'stop' then
+            local run = bcnm.runOf(tonumber(args2) or 0)
+            if run then
+                bcnm.endRun(run, 'abandoned', 'a GM called it off')
+                player:printToPlayer('Run called off.')
+            else
+                player:printToPlayer('That bot is not on a battlefield run.')
+            end
+        else
+            local entry = bcnm.find(action)
+            local ids   = {}
+            for id in (args2 or ''):gmatch('%d+') do
+                table.insert(ids, tonumber(id))
+            end
+
+            if entry == nil or #ids == 0 then
+                player:printToPlayer('Usage: !worldbot bcnm list | status | stop <leader> | <battlefield id or name> <leader id> [member ids...]')
+                return
+            end
+
+            local run, err = bcnm.start(entry, ids, now, true)
+            player:printToPlayer(run and string.format('%s is taking %d to %s.', run.leaderName, #ids, bcnm.idName(entry.id)) or ('Could not start: ' .. tostring(err)))
         end
     elseif sub == 'log' then
         local idToken, countToken = (rest or ''):match('^(%S+)%s*(%S*)$')

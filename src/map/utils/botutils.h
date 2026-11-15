@@ -237,7 +237,12 @@ struct BotRouteHop
 {
     BotZoneLine line; // the zone line to take out of the current zone
     uint8       hops; // total zone hops to the destination, including this one
+    float       walk; // yalms walked on the way (the route is the cheapest walk, not the fewest hops)
 };
+
+// Measures a few more zone walking legs (the cost of a route is how far it
+// walks); call regularly. Measured legs are cached across restarts.
+void MeasureBotRouteLegs();
 
 // Next zone line to take from fromZone toward toZone, or nullopt if toZone is
 // unreachable over bot-usable zone lines (or is fromZone itself).
@@ -245,6 +250,11 @@ struct BotRouteHop
 // island count from there (a cliff can split a zone in two). Routes through
 // later zones always respect islands: the arrival point decides.
 auto GetBotRouteNextLine(xi::ZoneId fromZone, xi::ZoneId toZone, const position_t* start = nullptr) -> std::optional<BotRouteHop>;
+
+// The next zone line toward a spot in toZone - the piece of the zone it's on,
+// not just the zone (fromZone may be toZone itself: on the wrong piece, out
+// and back in another way). hops 0 = already on the spot's side; nullopt = no way.
+auto GetBotRouteNextLineToSpot(xi::ZoneId fromZone, xi::ZoneId toZone, const position_t* start, const position_t& spot) -> std::optional<BotRouteHop>;
 
 struct BotLevelingZone
 {
@@ -334,6 +344,7 @@ enum class BotActivity : uint8
     Unknown = 0,
     Active  = 1,
     Resting = 2,
+    Urgent  = 3, // on a battlefield run: its zone must tick (a party waiting at an entrance stands still)
 };
 
 // Records a bot's activity. wakeAt is only used for Resting (0 = never wake).

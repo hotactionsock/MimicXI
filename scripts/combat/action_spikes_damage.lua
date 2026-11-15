@@ -80,37 +80,37 @@ xi.combat.action.executeSpikesDamage = function(actor, target, fedData)
     end
 
     -- Early return: Limit undead.
-    if params.limitUndead and params.aeTarget:isUndead() then
+    if params.limitUndead and target:isUndead() then
         return 0, 0, 0
     end
 
     -- Early return: Effect is nullified.
-    local nullification = xi.spells.damage.calculateNullification(params.aeTarget, params.magicalElement, params.attackType == xi.attackType.PHYSICAL, params.params.attackType == xi.attackType.MAGICAL, params.attackType == xi.attackType.RANGED, params.attackType == xi.attackType.BREATH)
+    local nullification = xi.spells.damage.calculateNullification(target, params.magicalElement, params.attackType == xi.attackType.PHYSICAL, params.attackType == xi.attackType.MAGICAL, params.attackType == xi.attackType.RANGED, params.attackType == xi.attackType.BREATH)
     if nullification == 0 then
         return 0, 0, 0
     end
 
     -- Early return: Effect is resisted.
-    local multiplierResist = params.canResist and xi.combat.magicHitRate.calculateResistRate(actor, params.aeTarget, params) or 1
+    local multiplierResist = params.canResist and xi.combat.magicHitRate.calculateResistRate(actor, target, params) or 1
     if multiplierResist < params.lowestResist then
         return 0, 0, 0
     end
 
     -- Check if we absorb, to skip steps.
-    local absorb = xi.spells.damage.calculateAbsorption(params.aeTarget, params.magicalElement, params.attackType == xi.attackType.PHYSICAL, params.attackType == xi.attackType.MAGICAL, params.attackType == xi.attackType.RANGED, params.attackType == xi.attackType.BREATH) < 0
+    local absorb = xi.spells.damage.calculateAbsorption(target, params.magicalElement, params.attackType == xi.attackType.PHYSICAL, params.attackType == xi.attackType.MAGICAL, params.attackType == xi.attackType.RANGED, params.attackType == xi.attackType.BREATH) < 0
 
     -- Calculate base power.
-    local damage = utils.clamp(params.basePower + actor:getMod(params.actorStat) - params.aeTarget:getMod(params.targetStat), 0, 99999)
+    local damage = utils.clamp(params.basePower + actor:getMod(params.actorStat) - target:getMod(params.targetStat), 0, 99999)
 
     -- Calculate mandatory multipliers.
-    local multiplierDamageTypeSDT      = not absorb and xi.combat.damage.calculateDamageAdjustment(params.aeTarget, params.attackType == xi.attackType.PHYSICAL, params.attackType == xi.attackType.MAGICAL, params.attackType == xi.attackType.RANGED, params.attackType == xi.attackType.BREATH) or 1
-    local multiplierPhysicalElementSDT = not absorb and xi.combat.damage.physicalElementSDT(params.aeTarget, params.physicalElement) or 1
-    local multiplierMagicalElementSDT  = not absorb and xi.combat.damage.magicalElementSDT(params.aeTarget, params.magicalElement) or 1
+    local multiplierDamageTypeSDT      = not absorb and xi.combat.damage.calculateDamageAdjustment(target, params.attackType == xi.attackType.PHYSICAL, params.attackType == xi.attackType.MAGICAL, params.attackType == xi.attackType.RANGED, params.attackType == xi.attackType.BREATH) or 1
+    local multiplierPhysicalElementSDT = not absorb and xi.combat.damage.physicalElementSDT(target, params.physicalElement) or 1
+    local multiplierMagicalElementSDT  = not absorb and xi.combat.damage.magicalElementSDT(target, params.magicalElement) or 1
     local multiplierDayWeather         = xi.spells.damage.calculateDayAndWeather(actor, params.magicalElement, false)
 
     -- Calculate optional multipliers.
-    local multiplierMagicDiff          = params.canMAB and xi.spells.damage.calculateMagicBonusDiff(actor, params.aeTarget, 0, 0, params.magicalElement, 0) or 1
-    local multiplierForcedResistTier   = params.canResistExtra and xi.spells.damage.calculateAdditionalResistTier(actor, params.aeTarget, params.magicalElement) or 1
+    local multiplierMagicDiff          = params.canMAB and xi.spells.damage.calculateMagicBonusDiff(actor, target, 0, 0, params.magicalElement, 0) or 1
+    local multiplierForcedResistTier   = params.canResistExtra and xi.spells.damage.calculateAdditionalResistTier(actor, target, params.magicalElement) or 1
 
     -- Calculate final damage.
     damage = math.floor(damage * multiplierDamageTypeSDT)
@@ -128,38 +128,38 @@ xi.combat.action.executeSpikesDamage = function(actor, target, fedData)
             return 0, 0, 0
         end
 
-        params.aeTarget:addHP(damage) -- Heal target.
+        target:addHP(damage) -- Heal target.
         return params.animation, params.messageHeal, damage
     end
 
     -- Phalanx, One for all, Stoneskin.
     if damage > 0 then
-        damage = utils.clamp(utils.handlePhalanx(params.aeTarget, damage), 0, 99999)
-        damage = utils.clamp(utils.handleOneForAll(params.aeTarget, damage), 0, 99999)
-        damage = utils.handleStoneskin(params.aeTarget, damage, params.attackType)
+        damage = utils.clamp(utils.handlePhalanx(target, damage), 0, 99999)
+        damage = utils.clamp(utils.handleOneForAll(target, damage), 0, 99999)
+        damage = utils.handleStoneskin(target, damage, params.attackType)
     end
 
     -- Drain HP, MP or TP
     if params.drainHP then
-        damage               = params.overDrain and damage or utils.clamp(damage, 0, params.aeTarget:getHP())
+        damage               = params.overDrain and damage or utils.clamp(damage, 0, target:getHP())
         params.messageDamage = xi.msg.basic.ADD_EFFECT_HP_DRAIN
         actor:addHP(damage)
     end
 
     if params.drainMP then
-        damage               = params.overDrain and damage or utils.clamp(damage, 0, params.aeTarget:getMP())
+        damage               = params.overDrain and damage or utils.clamp(damage, 0, target:getMP())
         params.messageDamage = xi.msg.basic.ADD_EFFECT_MP_DRAIN
         actor:addMP(damage)
     end
 
     if params.drainTP then
-        damage               = params.overDrain and damage or utils.clamp(damage, 0, params.aeTarget:getTP())
+        damage               = params.overDrain and damage or utils.clamp(damage, 0, target:getTP())
         params.messageDamage = xi.msg.basic.ADD_EFFECT_TP_DRAIN
         actor:addTP(damage)
     end
 
     local actionDamageType = params.physicalElement > 0 and params.physicalElement or xi.damageType.ELEMENTAL + params.magicalElement
-    params.aeTarget:takeDamage(damage, actor, params.attackType, actionDamageType)
+    target:takeDamage(damage, actor, params.attackType, actionDamageType)
 
     return params.animation, params.messageDamage, damage
 end

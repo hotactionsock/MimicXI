@@ -321,6 +321,10 @@ auto GetBotAuctionCandidates(uint32 charId) -> std::vector<BotAuctionCandidate>;
 // are never given up. In memory only.
 void ReleaseBotKeptItem(uint32 charId, uint16 itemId);
 
+// Items never treated as junk by the clear-out (artifact gear, job gifts) -
+// set by the bot scripts (worldbots_gear.lua).
+void SetBotProtectedItems(const std::vector<uint16>& itemIds);
+
 // Its sponsor changed its item tags or gear sets: read them afresh next time.
 void ForgetBotSponsorPrefs(uint32 charId);
 void ForgetBotAuctionItems(uint32 charId);

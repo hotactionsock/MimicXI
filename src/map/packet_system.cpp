@@ -378,7 +378,13 @@ void PacketSystem::dispatch(uint16 packetId, MapSession* PSession, CCharEntity* 
 
     if (const auto handler = packetHandlers_[packetId])
     {
-        if (rateLimiter_.isLimited(PChar, packetId))
+        // World bots buy a shopping list in one go (botinventory BuyBotShopItem,
+        // botcrafting): the purchase limit, there against packet floods from a
+        // client, dropped every buy after the first - one scroll per shop visit.
+        const bool botPurchase = PSession != nullptr && PSession->isBotSession &&
+                                 (packetId == static_cast<uint16>(GP_CLI_COMMAND_SHOP_BUY::packetId) || packetId == static_cast<uint16>(GP_CLI_COMMAND_GUILD_BUY::packetId));
+
+        if (!botPurchase && rateLimiter_.isLimited(PChar, packetId))
         {
             ShowWarningFmt("Rate-limiting packet {} ({:#05x}) from {}",
                            magic_enum::enum_name(static_cast<PacketC2S>(packetId)),

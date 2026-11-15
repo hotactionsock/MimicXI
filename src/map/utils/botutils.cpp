@@ -20,6 +20,9 @@
 */
 
 #include <filesystem>
+#include <fstream>
+#include <queue>
+#include <deque>
 #include <map>
 #include <set>
 #include <unordered_set>
@@ -1317,14 +1320,18 @@ namespace
 // cut off, a glitch): treating it as cut off would strand routes for nothing.
 struct GraphEdge
 {
-    uint32 lineId;
-    uint16 destinationZoneId;
-    uint32 island;        // in this zone
-    uint32 arrivalIsland; // in destinationZoneId
+    uint32     lineId;
+    uint16     destinationZoneId;
+    uint32     island;        // in this zone
+    uint32     arrivalIsland; // in destinationZoneId
+    uint32     index{ 0 };    // into g_edgeRefs (walking costs are keyed by it)
+    position_t approach{};    // where it's taken, in this zone
+    position_t arrival{};     // where it puts you, in destinationZoneId
 };
 
 bool                                               g_graphBuilt = false;
 std::unordered_map<uint16, std::vector<GraphEdge>> g_graph;
+std::vector<std::pair<uint16, size_t>>             g_edgeRefs; // edge index -> (zone, position in g_graph[zone])
 std::unordered_map<uint16, std::set<uint32>>       g_lineIslands; // zone -> islands with a usable zone line
 
 // ---- doors ----
@@ -1580,6 +1587,186 @@ auto routeIsland(uint16 zoneId, uint32 island) -> uint32
     return 0;
 }
 
+// ---- walking costs ----
+//
+// Routes are planned by how far a bot walks, not by how many zone lines it
+// crosses: two zone lines can hide a kilometre of mine corridors (North
+// Gustaberg -> Palborough Mines -> Waughroon Shrine), so a home point warp
+// that lands beside the exit was never "worth it" by hops.
+//
+// A leg is the walk inside a zone from where one line arrives to where the
+// next is taken. Every leg is measured once on the navmesh (the whole-zone
+// findRoute; through a door when the two ends are rooms apart), a few at a
+// time in the background (MeasureBotRouteLegs) - until then it's the straight
+// line times kUnmeasuredFactor - and kept in kLegCacheFile across restarts.
+
+constexpr float kLineCrossYalms   = 40.0f; // crossing a zone line counts as this much walking
+constexpr float kUnmeasuredFactor = 1.4f;  // a leg not measured yet: straight line x this
+constexpr float kNoRouteFactor    = 1.6f;  // a leg the navmesh couldn't route: straight line x this
+constexpr float kStartCellYalms   = 16.0f; // a bot's own first leg is cached per this-size cell of its zone
+constexpr auto  kLegMeasureBudget = std::chrono::milliseconds(12); // per MeasureBotRouteLegs call
+constexpr auto  kLegCacheFile     = "cache/bot_route_legs.txt";
+
+std::unordered_map<uint64, float> g_legCost;      // (in edge << 32 | out edge) -> yalms, measured
+std::deque<uint64>                g_legQueue;     // legs still to measure
+std::unordered_map<uint64, float> g_startLegCost; // (out edge << 32 | start cell) -> yalms
+size_t                            g_legsSinceSave = 0;
+
+auto edgeAt(uint32 index) -> const GraphEdge&
+{
+    const auto& [zoneId, at] = g_edgeRefs[index];
+    return g_graph[zoneId][at];
+}
+
+auto routeLength(const position_t& from, const std::vector<position_t>& corners, const position_t& to) -> float
+{
+    float      length = 0.0f;
+    position_t prev   = from;
+    for (const auto& p : corners)
+    {
+        length += distance(prev, p);
+        prev = p;
+    }
+
+    return length + distance(prev, to);
+}
+
+// How far a bot walks from `from` to `to` in zoneId, on the navmesh.
+auto measureWalk(uint16 zoneId, const position_t& from, const position_t& to) -> float
+{
+    const float straight = distance(from, to);
+    auto*       PZone    = zoneutils::GetZone(static_cast<xi::ZoneId>(zoneId));
+    auto*       nav      = PZone ? PZone->navMesh() : nullptr;
+    if (nav == nullptr)
+    {
+        return straight * kNoRouteFactor;
+    }
+
+    if (const auto route = nav->findRoute(from, to))
+    {
+        return routeLength(from, *route, to);
+    }
+
+    // Rooms apart: through the first door between them, if there is one.
+    if (const auto* door = firstDoor(zoneId, nav->islandOf(from), nav->islandOf(to)))
+    {
+        const auto toDoor   = nav->findRoute(from, door->from);
+        const auto fromDoor = nav->findRoute(door->to, to);
+        if (toDoor && fromDoor)
+        {
+            return routeLength(from, *toDoor, door->from) + distance(door->from, door->to) + routeLength(door->to, *fromDoor, to);
+        }
+    }
+
+    return straight * kNoRouteFactor;
+}
+
+auto legKey(uint32 inEdge, uint32 outEdge) -> uint64
+{
+    return (static_cast<uint64>(inEdge) << 32) | outEdge;
+}
+
+// The walk from where inEdge arrives to where outEdge is taken (same zone).
+auto legCost(uint32 inEdge, uint32 outEdge) -> float
+{
+    if (const auto it = g_legCost.find(legKey(inEdge, outEdge)); it != g_legCost.end())
+    {
+        return it->second;
+    }
+
+    return distance(edgeAt(inEdge).arrival, edgeAt(outEdge).approach) * kUnmeasuredFactor;
+}
+
+// The walk from where a bot stands to where outEdge is taken (cached by cell).
+auto startLegCost(uint16 zoneId, const position_t& start, const GraphEdge& out) -> float
+{
+    const auto cell = [](float v)
+    {
+        return static_cast<uint32>(static_cast<int32>(std::floor((v + 8192.0f) / kStartCellYalms)) & 0x7FF);
+    };
+
+    const uint32 cellKey = (cell(start.x) << 21) | (cell(start.z) << 10) | (cell(start.y * 2.0f) & 0x3FF);
+    const uint64 key     = (static_cast<uint64>(out.index) << 32) | cellKey;
+    if (const auto it = g_startLegCost.find(key); it != g_startLegCost.end())
+    {
+        return it->second;
+    }
+
+    const float cost = measureWalk(zoneId, start, out.approach);
+    if (g_startLegCost.size() > 200000)
+    {
+        g_startLegCost.clear(); // bounded: a cache, not a record
+    }
+
+    g_startLegCost[key] = cost;
+    return cost;
+}
+
+void saveLegCache()
+{
+    std::error_code ec;
+    std::filesystem::create_directories("cache", ec);
+    std::ofstream out(kLegCacheFile, std::ios::trunc);
+    if (!out)
+    {
+        return;
+    }
+
+    out << "# zone line walking costs for world bots (botutils): srcZone inLine zone outLine yalms\n";
+    for (const auto& [key, cost] : g_legCost)
+    {
+        const auto& in       = edgeAt(static_cast<uint32>(key >> 32));
+        const auto& outEdge  = edgeAt(static_cast<uint32>(key & 0xFFFFFFFF));
+        const auto  srcZone  = g_edgeRefs[in.index].first;
+        out << srcZone << ' ' << in.lineId << ' ' << in.destinationZoneId << ' ' << outEdge.lineId << ' ' << cost << '\n';
+    }
+
+    g_legsSinceSave = 0;
+}
+
+void loadLegCache()
+{
+    std::ifstream in(kLegCacheFile);
+    if (!in)
+    {
+        return;
+    }
+
+    // (zone, line id) -> edge index
+    std::map<std::pair<uint16, uint32>, uint32> byLine;
+    for (uint32 i = 0; i < g_edgeRefs.size(); ++i)
+    {
+        byLine[{ g_edgeRefs[i].first, edgeAt(i).lineId }] = i;
+    }
+
+    std::string line;
+    size_t      loaded = 0;
+    while (std::getline(in, line))
+    {
+        if (line.empty() || line[0] == '#')
+        {
+            continue;
+        }
+
+        uint32 srcZone = 0, inLine = 0, zone = 0, outLine = 0;
+        float  cost    = 0.0f;
+        if (std::sscanf(line.c_str(), "%u %u %u %u %f", &srcZone, &inLine, &zone, &outLine, &cost) != 5)
+        {
+            continue;
+        }
+
+        const auto a = byLine.find({ static_cast<uint16>(srcZone), inLine });
+        const auto b = byLine.find({ static_cast<uint16>(zone), outLine });
+        if (a != byLine.end() && b != byLine.end() && edgeAt(a->second).destinationZoneId == zone)
+        {
+            g_legCost[legKey(a->second, b->second)] = cost;
+            ++loaded;
+        }
+    }
+
+    ShowInfoFmt("botutils: {} zone walking leg(s) loaded from {}", loaded, kLegCacheFile);
+}
+
 void ensureGraph()
 {
     if (g_graphBuilt)
@@ -1603,7 +1790,9 @@ void ensureGraph()
         for (const auto& line : GetBotZoneLines(PZone->GetID()))
         {
             const uint32 island = islandAt(zoneId, line.approach);
-            edges.push_back({ line.zoneLineId, line.destinationZoneId, island, islandAt(line.destinationZoneId, line.arrival) });
+            const auto   index  = static_cast<uint32>(g_edgeRefs.size());
+            edges.push_back({ line.zoneLineId, line.destinationZoneId, island, islandAt(line.destinationZoneId, line.arrival), index, line.approach, line.arrival });
+            g_edgeRefs.emplace_back(zoneId, edges.size() - 1);
             if (island != 0)
             {
                 g_lineIslands[zoneId].insert(island);
@@ -1621,70 +1810,117 @@ void ensureGraph()
     }
 
     g_graphBuilt = true;
+
+    // Walking legs: what's known from last time, the rest queued for measuring.
+    loadLegCache();
+    size_t legs = 0;
+    for (uint32 in = 0; in < g_edgeRefs.size(); ++in)
+    {
+        const auto it = g_graph.find(edgeAt(in).destinationZoneId);
+        if (it == g_graph.end())
+        {
+            continue;
+        }
+
+        for (const auto& out : it->second)
+        {
+            ++legs;
+            if (!g_legCost.contains(legKey(in, out.index)))
+            {
+                g_legQueue.push_back(legKey(in, out.index));
+            }
+        }
+    }
+
+    ShowInfoFmt("botutils: {} zone walking leg(s), {} still to measure", legs, g_legQueue.size());
 }
 
 struct Reach
 {
     uint8  hops;
-    uint32 firstLineId; // zone line out of the start zone on a shortest route (0 for the start)
+    uint32 firstLineId; // zone line out of the start zone on the cheapest route (0 for the start)
     uint32 island;      // the navmesh island it arrives on by that route (0 = unknown / anywhere)
+    float  walk;        // yalms walked on that route (zone line crossings included)
 };
 
-// Breadth-first search over the zone-line graph from `from`, up to maxHops,
-// keeping to navmesh islands (see GraphEdge). start: where in `from` the bot
-// stands (nullptr = anywhere in it).
+// Cheapest-walk search over the zone-line graph from `from`, up to maxHops
+// lines, keeping to navmesh islands (see GraphEdge). A state is a zone and the
+// line it arrived by - where in the zone it stands decides each next leg.
+// start: where in `from` the bot stands (nullptr = anywhere in it: its first
+// leg costs nothing).
 auto reachableZones(uint16 from, uint8 maxHops, const position_t* start = nullptr) -> std::unordered_map<uint16, Reach>
 {
     ensureGraph();
 
-    struct State
+    struct Node
     {
+        float  walk;
+        uint8  hops;
         uint16 zoneId;
         uint32 island;
+        int64  arrivedBy; // edge index, or -1 for the start
         uint32 firstLineId;
     };
 
-    const auto key = [](uint16 zoneId, uint32 island)
+    const auto cheaper = [](const Node& a, const Node& b)
     {
-        return (static_cast<uint64>(zoneId) << 32) | island;
+        return a.walk > b.walk;
     };
 
     const uint32 startIsland = start ? routeIsland(from, islandAt(from, *start)) : 0;
 
     std::unordered_map<uint16, Reach> reached;
-    std::unordered_set<uint64>        seen{ key(from, startIsland) };
-    std::vector<State>                frontier{ { from, startIsland, 0 } };
-    reached[from] = { 0, 0, startIsland };
+    std::unordered_set<int64>         settled;
+    std::priority_queue<Node, std::vector<Node>, decltype(cheaper)> open(cheaper);
+    reached[from] = { 0, 0, startIsland, 0.0f };
+    open.push({ 0.0f, 0, from, startIsland, -1, 0 });
 
-    for (uint8 hops = 1; hops <= maxHops && !frontier.empty(); ++hops)
+    while (!open.empty())
     {
-        std::vector<State> next;
-        for (const auto& state : frontier)
+        const Node node = open.top();
+        open.pop();
+        if (!settled.insert(node.arrivedBy).second)
         {
-            const auto it = g_graph.find(state.zoneId);
-            if (it == g_graph.end())
+            continue;
+        }
+
+        reached.try_emplace(node.zoneId, Reach{ node.hops, node.firstLineId, node.island, node.walk });
+        if (node.hops >= maxHops)
+        {
+            continue;
+        }
+
+        const auto it = g_graph.find(node.zoneId);
+        if (it == g_graph.end())
+        {
+            continue;
+        }
+
+        for (const auto& edge : it->second)
+        {
+            if (!islandsJoined(node.zoneId, node.island, edge.island))
+            {
+                continue; // on another piece of this zone - can't walk there
+            }
+
+            if (settled.contains(static_cast<int64>(edge.index)))
             {
                 continue;
             }
 
-            for (const auto& edge : it->second)
+            float leg = 0.0f;
+            if (node.arrivedBy >= 0)
             {
-                if (!islandsJoined(state.zoneId, state.island, edge.island))
-                {
-                    continue; // on another piece of this zone - can't walk there
-                }
-
-                if (!seen.insert(key(edge.destinationZoneId, edge.arrivalIsland)).second)
-                {
-                    continue;
-                }
-
-                const uint32 firstLine = hops == 1 ? edge.lineId : state.firstLineId;
-                reached.try_emplace(edge.destinationZoneId, Reach{ hops, firstLine, edge.arrivalIsland });
-                next.push_back({ edge.destinationZoneId, edge.arrivalIsland, firstLine });
+                leg = legCost(static_cast<uint32>(node.arrivedBy), edge.index);
             }
+            else if (start)
+            {
+                leg = startLegCost(node.zoneId, *start, edge);
+            }
+
+            open.push({ node.walk + leg + kLineCrossYalms, static_cast<uint8>(node.hops + 1), edge.destinationZoneId, edge.arrivalIsland,
+                        static_cast<int64>(edge.index), node.hops == 0 ? edge.lineId : node.firstLineId });
         }
-        frontier = std::move(next);
     }
 
     return reached;
@@ -2062,6 +2298,104 @@ auto IsBotPrey(uint8 botLevel, int32 mobLevel, uint8 partySize) -> bool
     return con >= lowest && con <= highest;
 }
 
+// The cheapest walk to a spot - to the piece of its zone the spot is on, not
+// just the zone: Horlais Peak's two lines from Yughott Grotto land on pieces
+// that don't join, and only the upper one reaches the battlefield entrance.
+// hops 0 (no line) = it's already on the spot's side: walk there.
+auto GetBotRouteNextLineToSpot(xi::ZoneId fromZone, xi::ZoneId toZone, const position_t* start, const position_t& spot) -> std::optional<BotRouteHop>
+{
+    ensureGraph();
+
+    const auto from = static_cast<uint16>(fromZone);
+    const auto to   = static_cast<uint16>(toZone);
+
+    struct Node
+    {
+        float  walk;
+        uint8  hops;
+        uint16 zoneId;
+        uint32 island;
+        int64  arrivedBy;
+        uint32 firstLineId;
+    };
+
+    const auto cheaper = [](const Node& a, const Node& b)
+    {
+        return a.walk > b.walk;
+    };
+
+    const uint32 spotIsland  = routeIsland(to, islandAt(to, spot));
+    const uint32 startIsland = start ? routeIsland(from, islandAt(from, *start)) : 0;
+
+    std::unordered_set<int64>                                       settled;
+    std::priority_queue<Node, std::vector<Node>, decltype(cheaper)> open(cheaper);
+    open.push({ 0.0f, 0, from, startIsland, -1, 0 });
+
+    while (!open.empty())
+    {
+        const Node node = open.top();
+        open.pop();
+        if (!settled.insert(node.arrivedBy).second)
+        {
+            continue;
+        }
+
+        if (node.zoneId == to && islandsJoined(to, node.island, spotIsland))
+        {
+            if (node.arrivedBy < 0)
+            {
+                return BotRouteHop{ BotZoneLine{}, 0, 0.0f }; // already on its side
+            }
+
+            const auto& last = edgeAt(static_cast<uint32>(node.arrivedBy));
+            const float walk = node.walk + measureWalk(to, last.arrival, spot);
+            for (const auto& line : GetBotZoneLines(fromZone))
+            {
+                if (line.zoneLineId == node.firstLineId)
+                {
+                    return BotRouteHop{ line, node.hops, walk };
+                }
+            }
+
+            return std::nullopt;
+        }
+
+        if (node.hops >= kMaxRouteHops)
+        {
+            continue;
+        }
+
+        const auto it = g_graph.find(node.zoneId);
+        if (it == g_graph.end())
+        {
+            continue;
+        }
+
+        for (const auto& edge : it->second)
+        {
+            if (!islandsJoined(node.zoneId, node.island, edge.island) || settled.contains(static_cast<int64>(edge.index)))
+            {
+                continue;
+            }
+
+            float leg = 0.0f;
+            if (node.arrivedBy >= 0)
+            {
+                leg = legCost(static_cast<uint32>(node.arrivedBy), edge.index);
+            }
+            else if (start)
+            {
+                leg = startLegCost(node.zoneId, *start, edge);
+            }
+
+            open.push({ node.walk + leg + kLineCrossYalms, static_cast<uint8>(node.hops + 1), edge.destinationZoneId, edge.arrivalIsland,
+                        static_cast<int64>(edge.index), node.hops == 0 ? edge.lineId : node.firstLineId });
+        }
+    }
+
+    return std::nullopt;
+}
+
 auto GetBotRouteNextLine(xi::ZoneId fromZone, xi::ZoneId toZone, const position_t* start) -> std::optional<BotRouteHop>
 {
     const auto from = static_cast<uint16>(fromZone);
@@ -2082,11 +2416,46 @@ auto GetBotRouteNextLine(xi::ZoneId fromZone, xi::ZoneId toZone, const position_
     {
         if (line.zoneLineId == it->second.firstLineId)
         {
-            return BotRouteHop{ line, it->second.hops };
+            return BotRouteHop{ line, it->second.hops, it->second.walk };
         }
     }
 
     return std::nullopt;
+}
+
+void MeasureBotRouteLegs()
+{
+    if (!g_graphBuilt)
+    {
+        return;
+    }
+
+    const auto until = timer::now() + kLegMeasureBudget;
+    size_t     done  = 0;
+    while (!g_legQueue.empty() && timer::now() < until)
+    {
+        const uint64 key = g_legQueue.front();
+        g_legQueue.pop_front();
+        if (g_legCost.contains(key))
+        {
+            continue;
+        }
+
+        const auto& in  = edgeAt(static_cast<uint32>(key >> 32));
+        const auto& out = edgeAt(static_cast<uint32>(key & 0xFFFFFFFF));
+        g_legCost[key]  = measureWalk(in.destinationZoneId, in.arrival, out.approach);
+        ++done;
+    }
+
+    g_legsSinceSave += done;
+    if (g_legsSinceSave > 0 && (g_legsSinceSave >= 500 || g_legQueue.empty()))
+    {
+        saveLegCache();
+        if (g_legQueue.empty())
+        {
+            ShowInfoFmt("botutils: every zone walking leg measured ({})", g_legCost.size());
+        }
+    }
 }
 
 auto GetBotLevelingZones(uint8 level, xi::ZoneId fromZone, uint8 maxHops, uint8 partySize, const position_t* start) -> std::vector<BotLevelingZone>
@@ -2521,6 +2890,7 @@ namespace
 // How the budget weighs each bot (see UpdateBotAwakeZones).
 constexpr auto  kStallAfter         = 10min; // an Active bot with no movement or EXP for this long is "stalled"
 constexpr float kStalledWeight      = 0.25f; // ...and counts for this much instead of 1
+constexpr float kUrgentWeight       = 8.0f;  // a bot on a battlefield run counts as this many (BotActivity::Urgent)
 constexpr auto  kMinHold            = 2min;  // once held, a zone keeps its slot at least this long (no thrashing)
 constexpr float kWaitingPerMinute   = 0.5f;  // a zone kept waiting for a slot gains this much priority per minute
 constexpr float kProgressMoveYalms  = 1.0f;  // movement that counts as progress between two updates
@@ -2580,6 +2950,13 @@ auto botDemand(CCharEntity* PChar, timer::time_point now, uint32 unixNow) -> flo
             // Asleep until its next decision is due; then it needs one tick of
             // the zone to pick a new goal (after which it reports again).
             return state.wakeAt != 0 && unixNow >= state.wakeAt ? 1.0f : 0.0f;
+
+        case BotActivity::Urgent:
+            // On a battlefield run (worldbots_bcnm.lua): a party gathered at an
+            // entrance, standing still, counted half each and lost its zone's
+            // slot to busier camps - frozen there for 40 minutes. Recorded per
+            // bot, so it carries into a zone that was asleep when it arrived.
+            return kUrgentWeight;
     }
 
     return 0.0f;

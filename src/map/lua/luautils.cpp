@@ -320,6 +320,7 @@ void init(IPP mapIPP, bool isRunningInCI)
     lua.set_function("GetItemByID", &luautils::GetItemByID);
     lua.set_function("GetItemFlagsByID", &luautils::GetItemFlagsByID);
     lua.set_function("GetItemLevelRequirementsByID", &luautils::GetItemLevelRequirementsByID);
+    lua.set_function("GetItemJobsByID", &luautils::GetItemJobsByID);
     lua.set_function("GetNPCByID", &luautils::GetNPCByID);
     lua.set_function("GetMobByID", &luautils::GetMobByID);
     lua.set_function("GetEntityByID", &luautils::GetEntityByID);
@@ -354,6 +355,8 @@ void init(IPP mapIPP, bool isRunningInCI)
     lua.set_function("GetBotFriendIds", &luautils::GetBotFriendIds);
     lua.set_function("GetBotRouteNextLine", &luautils::GetBotRouteNextLine);
     lua.set_function("GetBotRouteNextLineFrom", &luautils::GetBotRouteNextLineFrom);
+    lua.set_function("GetBotRouteWalkFrom", &luautils::GetBotRouteWalkFrom);
+    lua.set_function("GetBotRouteToSpot", &luautils::GetBotRouteToSpot);
     lua.set_function("GetBotNavRoute", &luautils::GetBotNavRoute);
     lua.set_function("GetBotLevelingZones", &luautils::GetBotLevelingZones);
     lua.set_function("GetBotHuntSpot", &luautils::GetBotHuntSpot);
@@ -392,6 +395,7 @@ void init(IPP mapIPP, bool isRunningInCI)
     lua.set_function("NoteBotAuctionFail", &luautils::NoteBotAuctionFail);
     lua.set_function("ClearBotAuctionFail", &luautils::ClearBotAuctionFail);
     lua.set_function("ReleaseBotKeptItem", &luautils::ReleaseBotKeptItem);
+    lua.set_function("SetBotProtectedItems", &luautils::SetBotProtectedItems);
     lua.set_function("ForgetBotSponsorPrefs", &luautils::ForgetBotSponsorPrefs);
     lua.set_function("GetBotAuctionStartPrice", &luautils::GetBotAuctionStartPrice);
     lua.set_function("SetBotAuctionPrice", &luautils::SetBotAuctionPrice);
@@ -1747,6 +1751,18 @@ auto GetItemLevelRequirementsByID(uint32 itemId) -> uint8
     return 0;
 }
 
+// The jobs that can wear this equipment (bit job-1), 0 if it isn't equipment.
+auto GetItemJobsByID(uint32 itemId) -> uint32
+{
+    const auto* item = xi::items::lookup<CItemEquipment>(itemId);
+    if (item)
+    {
+        return item->getJobs();
+    }
+
+    return 0;
+}
+
 CBaseEntity* GetNPCByID(uint32 npcid, const sol::object& instanceObj)
 {
     TracyZoneScoped;
@@ -2724,8 +2740,66 @@ sol::object GetBotRouteNextLine(uint16 fromZone, uint16 toZone, sol::optional<ui
     row["z"]      = hop->line.approach.z;
     row["radius"] = hop->line.radius;
     row["hops"]   = hop->hops;
+    row["walk"]   = hop->walk; // yalms walked to get there (routes are the cheapest walk)
 
     return row;
+}
+
+// The next zone line toward a spot (x, y, z) in toZone, from where charId
+// stands: { here = true } when it's already on the spot's side of the zone,
+// else a row like GetBotRouteNextLine's; nil = no way there.
+sol::object GetBotRouteToSpot(uint16 fromZone, uint16 toZone, float x, float y, float z, sol::optional<uint32> charId)
+{
+    TracyZoneScoped;
+
+    position_t spot{};
+    spot.x = x;
+    spot.y = y;
+    spot.z = z;
+
+    const auto hop = botutils::GetBotRouteNextLineToSpot(static_cast<xi::ZoneId>(fromZone), static_cast<xi::ZoneId>(toZone), botStart(charId, fromZone), spot);
+    if (!hop)
+    {
+        return sol::lua_nil;
+    }
+
+    auto row = lua.create_table();
+    if (hop->hops == 0)
+    {
+        row["here"] = true;
+        return row;
+    }
+
+    row["id"]     = hop->line.zoneLineId;
+    row["zoneId"] = hop->line.destinationZoneId;
+    row["x"]      = hop->line.approach.x;
+    row["y"]      = hop->line.approach.y;
+    row["z"]      = hop->line.approach.z;
+    row["radius"] = hop->line.radius;
+    row["hops"]   = hop->hops;
+    row["walk"]   = hop->walk;
+    return row;
+}
+
+// How far a bot would walk from a spot in fromZone to toZone (yalms; 0 when
+// it's already there), or nil = no way. For warps: where one lands decides
+// what's left to walk (worldbots_warp.lua).
+sol::object GetBotRouteWalkFrom(uint16 fromZone, uint16 toZone, float x, float y, float z)
+{
+    TracyZoneScoped;
+
+    if (fromZone == toZone)
+    {
+        return sol::make_object(lua, 0.0f);
+    }
+
+    position_t start{};
+    start.x = x;
+    start.y = y;
+    start.z = z;
+
+    const auto hop = botutils::GetBotRouteNextLine(static_cast<xi::ZoneId>(fromZone), static_cast<xi::ZoneId>(toZone), &start);
+    return hop ? sol::make_object(lua, hop->walk) : sol::lua_nil;
 }
 
 // GetBotRouteNextLine from a given spot in fromZone instead of where a bot
@@ -3210,6 +3284,22 @@ void ClearBotAuctionFail(uint32 charId, uint16 itemId)
     TracyZoneScoped;
 
     botutils::ClearBotAuctionFail(charId, itemId);
+}
+
+// Items the clear-out never treats as junk (worldbots_gear.lua: artifact
+// gear, job-unlock gifts, Monk belts).
+void SetBotProtectedItems(sol::table itemIds)
+{
+    std::vector<uint16> ids;
+    for (const auto& [_, value] : itemIds)
+    {
+        if (value.get_type() == sol::type::number)
+        {
+            ids.push_back(value.as<uint16>());
+        }
+    }
+
+    botutils::SetBotProtectedItems(ids);
 }
 
 void ReleaseBotKeptItem(uint32 charId, uint16 itemId)
@@ -4503,7 +4593,7 @@ void SetBotActivity(uint32 charId, uint8 activity, uint32 wakeAt)
 {
     TracyZoneScoped;
 
-    if (activity > static_cast<uint8>(botutils::BotActivity::Resting))
+    if (activity > static_cast<uint8>(botutils::BotActivity::Urgent))
     {
         ShowWarning("SetBotActivity: unknown activity %u for charid %u", activity, charId);
         return;

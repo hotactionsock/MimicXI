@@ -427,6 +427,23 @@ function campaign.huntsTreasure(bot)
     return c ~= nil and c.kind == campaign.TREASURE
 end
 
+-- Is it, or anyone in its party, on a treasure hunt? (The leader picks the
+-- party's camp - worldbots_party.lua sendToCamp - so a member's hunt counts.)
+function campaign.partyHuntsTreasure(bot)
+    if campaign.huntsTreasure(bot) then
+        return true
+    end
+
+    for _, m in ipairs(GetBotParty(bot:getID()) or {}) do
+        local member = m.isBot and m.charId ~= bot:getID() and GetPlayerByID(m.charId)
+        if member and campaign.huntsTreasure(member) then
+            return true
+        end
+    end
+
+    return false
+end
+
 -- Does this zone drop caskets? (Its casket NPCs load with the zone.)
 local casketZones = {}
 function campaign.hasCaskets(zoneId)
@@ -520,7 +537,7 @@ function campaign.enforceFocus(bot, charId, now)
 
     local record = party.get(bot, charId, now)
     if record and record.leaderId == charId then
-        party.disband(record, now)
+        party.leaderLeaves(record, now, 'to focus on its campaign')
     else
         if record then
             xi.worldbots.log.leftParty(bot, 'to focus on its campaign', math.floor((now - (record.formedAt or now)) / 60))

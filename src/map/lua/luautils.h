@@ -284,6 +284,7 @@ auto GetZone(xi::ZoneId zoneId) -> CZone*;
 auto GetItemByID(uint32 itemId) -> const CItem*;
 auto GetItemFlagsByID(uint32 itemId) -> ItemFlag;
 auto GetItemLevelRequirementsByID(uint32 itemId) -> uint8;
+auto GetItemJobsByID(uint32 itemId) -> uint32; // equipment job bitmask (bit job-1), 0 if not equipment
 auto GetNPCByID(uint32 npcid, const sol::object& instanceObj) -> CBaseEntity*;
 auto GetMobByID(uint32 mobid, const sol::object& instanceObj) -> CBaseEntity*;
 auto GetEntityByID(uint32 mobid, const sol::object& instanceObj, const sol::object& arg3) -> CBaseEntity*;
@@ -333,6 +334,8 @@ void QueueBotLogin(uint32 charId);
 sol::table GetBotFriendIds(uint32 charId, int32 minAffinity, sol::optional<uint8> limit);
 auto GetBotRouteNextLine(uint16 fromZone, uint16 toZone, sol::optional<uint32> charId) -> sol::object;
 auto GetBotRouteNextLineFrom(uint16 fromZone, uint16 toZone, float x, float y, float z) -> sol::object;
+auto GetBotRouteWalkFrom(uint16 fromZone, uint16 toZone, float x, float y, float z) -> sol::object;
+auto GetBotRouteToSpot(uint16 fromZone, uint16 toZone, float x, float y, float z, sol::optional<uint32> charId) -> sol::object; // next line toward a spot's side of a zone // yalms walked from a spot to toZone, nil = no way
 auto GetBotLevelingZones(uint8 level, uint16 fromZone, uint8 maxHops, sol::optional<uint8> partySize, sol::optional<uint32> charId) -> sol::table;
 auto GetBotHuntSpot(uint16 zoneId, uint8 level, sol::optional<uint8> partySize, sol::optional<sol::table> nearPos, sol::optional<sol::table> avoidPos) -> sol::object;
 auto GetBotHomeZone(uint8 nation, uint16 fromZone) -> uint16;
@@ -370,6 +373,7 @@ sol::table GetBotAuctionFails(uint32 charId);
 void       NoteBotAuctionFail(uint32 charId, uint16 itemId);
 void       ClearBotAuctionFail(uint32 charId, uint16 itemId);
 void       ReleaseBotKeptItem(uint32 charId, uint16 itemId);
+void SetBotProtectedItems(sol::table itemIds); // never junk to the clear-out (AF, job gifts)
 void       ForgetBotSponsorPrefs(uint32 charId);
 sol::table GetBotAuctionStartPrice(uint16 itemId);
 void       SetBotAuctionPrice(uint16 itemId, uint32 single, uint32 stacks, bool allow);

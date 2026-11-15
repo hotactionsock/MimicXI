@@ -268,9 +268,9 @@ function log.gaveUpCamp(bot, zoneName)
         { zone = zoneName })
 end
 
-function log.unstuck(bot, zoneName)
+function log.unstuck(bot, zoneName, kind)
     log.event(bot, log.NOTABLE, 'travel', 'unstuck', string.format('%s got stuck in %s and warped to their home point', bot:getName(), zoneName),
-        { zone = zoneName })
+        { zone = zoneName, kind = kind, x = math.floor(bot:getXPos()), y = math.floor(bot:getYPos()), z = math.floor(bot:getZPos()) })
 end
 
 function log.movedCamp(bot, zoneName)

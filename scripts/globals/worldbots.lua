@@ -113,7 +113,8 @@ xi.worldbots.startResting = startResting
 --   loiterRadius, nextSpotMoveAt, spotIndex,
 --   chat   = { circle, untilTime }                           -- standing in a chat circle
 -- Lazily filled on a bot's first tick; never authoritative (see header).
-local states = {}
+xi.worldbots._states = xi.worldbots._states or {} -- survives a script reload (FileWatcher)
+local states = xi.worldbots._states
 
 -- Scratch state that survives crossing a zone line (everything else is tied
 -- to the zone it was in and is dropped on arrival).
@@ -140,6 +141,8 @@ local LOITER_PAUSE_MIN_SEC       = 1  -- pause after arriving (initial test: kee
 local LOITER_PAUSE_MAX_SEC       = 2  -- longer "afk/idle" behaviour is a later phase)
 local WALK_START_GRACE_SEC       = 2  -- a walk order that hasn't moved by then is retried
 local WALK_MAX_STALLS            = 5  -- re-paths without getting closer before giving up
+local WALK_PROGRESS_YALMS        = 5  -- ...unless it covered this much ground since the last check (a long way round)
+local WALK_MAX_DETOUR_PAUSES     = 40 -- ...but no more than this many pauses without ever getting closer
 local POSITION_SAVE_INTERVAL_SEC = 30
 local INVENTORY_CHECK_SEC        = 5 * 60 -- re-check gear/scrolls this often (and on spawn)
 
@@ -226,6 +229,7 @@ local CLEAR_OUT_EVERY_SEC        = 2 * 60 * 60 -- ...at most this often
 local HOMEPOINT_REACH_YALMS      = 6      -- must get this close to a crystal to set the home point
 
 local ZONE_LINE_REACH_YALMS      = 10 -- fallback: cross explicitly if this close and stopped (C++ allows 20)
+local ZONE_LINE_REACH_HEIGHT     = 20 -- ...measured flat, if no more than this far above or below it
 local ZONE_LINE_AVOID_MARGIN     = 3  -- loiter points stay this far outside any zone-line area
 local SPOT_REACH_YALMS           = 4  -- close enough to a relocation spot to settle
 
@@ -280,11 +284,12 @@ local ZONE_GOOD_ENOUGH           = 14      -- quality (~Even Matches' worth of p
 local ZONE_SAFE_ENOUGH           = 0.6     -- safety a zone needs to count as good enough
 local ZONE_HOP_DECAY             = 0.45    -- each zone hop multiplies a zone's appeal by this...
 local ZONE_HOP_READY             = 0.15    -- ...plus this much more for a bot whose gear is up to date
-local PARTY_HOP_DECAY            = 0.65    -- a party minds the trip less...
+local PARTY_HOP_DECAY            = 0.55    -- a party minds the trip less... (0.65 had parties walking 4+ zones
+                                           -- to a camp - 10+ minutes of an hour's session - for a few more spawns)
 local PARTY_HOP_READY            = 0.15    -- ...and a well-geared one less still - but always some: at 0.75+0.25 a geared
                                            -- party's decay hit 1.0 and it crossed the map (Tahrongi -> Giddeus) past
                                            -- zones next door (Shakhrami, Buburimu) for a few more spawns
-local PARTY_MIN_HOPS             = 4       -- a party looks at least this far afield (5-6 when well geared)
+local PARTY_MIN_HOPS             = 3       -- a party looks at least this far afield (4-5 when well geared)
 local PARTY_STAY_SHARE           = 0.85    -- a party stays put only if here is at least this good, relatively
 local READY_DANGER_SOLO          = 0.25    -- well geared, outclassing aggressive mobs count this much less solo...
 local READY_DANGER_PARTY         = 0.4     -- ...and this much less in a party
@@ -311,6 +316,7 @@ local SOCIAL_MOVE_MAX_SEC        = 8 * 60
 -- Zone wakefulness: what each bot tells the engine (SetBotActivity, see botutils.h)
 local ACTIVITY_ACTIVE            = 1       -- holds its zone awake (levelling, travelling, errands)
 local ACTIVITY_RESTING           = 2       -- zone may sleep until the bot's next decision is due
+local ACTIVITY_URGENT            = 3       -- on a battlefield run: its zone gets priority to stay awake
 local ACTIVITY_REPORT_SEC        = 30      -- re-report this often even if unchanged (heals lost engine state)
 local ACTIVITY_RESTING_FALLBACK  = 60      -- wake-up delay when a resting bot has no goal end time
 
@@ -773,6 +779,10 @@ local function reportActivity(bot, charId, state, now, zoneId)
         wakeAt   = goal.untilTime or (now + ACTIVITY_RESTING_FALLBACK)
     end
 
+    if xi.worldbots.bcnm and xi.worldbots.bcnm.busy(charId) then
+        activity, wakeAt = ACTIVITY_URGENT, 0
+    end
+
     if
         state.reportedActivity ~= activity or
         state.reportedWakeAt ~= wakeAt or
@@ -906,7 +916,7 @@ local function levelingOptions(bot, zoneId, maxHops)
 
     local mem          = xi.worldbots.memory
     local byZone, list = {}, {}
-    local treasure     = xi.worldbots.campaign and xi.worldbots.campaign.huntsTreasure(bot)
+    local treasure     = xi.worldbots.campaign and xi.worldbots.campaign.partyHuntsTreasure(bot)
     for _, z in ipairs(GetBotLevelingZones(level, zoneId, maxHops, size, bot:getID())) do
         -- Experience: skip zones (or trips) that keep killing it.
         local avoided =
@@ -969,6 +979,12 @@ local function pickLevelingZone(bot, zoneId)
     -- can reach is clearly better - it came together to push on.
     local here = byZone[zoneId]
     if bot:getPartySize() > 1 then
+        -- A camp that's paying (good EXP/hour, nobody dying) is kept while it
+        -- still suits them: moving on costs the walk there and back.
+        if here and here.safe and xi.worldbots.party.campPaying(bot, bot:getID(), GetSystemTime()) then
+            return zoneId
+        end
+
         if
             here and
             here.safe and
@@ -1058,8 +1074,9 @@ local function pickGoal(bot, charId, state, zoneId)
                 -- A job change means leaving (or, as leader, ending) the party.
                 local record = xi.worldbots.party.get(bot, charId, GetSystemTime())
                 if record and record.leaderId == charId then
-                    xi.worldbots.party.disband(record, GetSystemTime())
+                    xi.worldbots.party.leaderLeaves(record, GetSystemTime(), 'to change jobs')
                 elseif record then
+                    xi.worldbots.log.leftParty(bot, 'to change jobs', math.floor((GetSystemTime() - (record.formedAt or GetSystemTime())) / 60))
                     LeaveBotParty(charId)
                 end
 
@@ -1085,6 +1102,12 @@ local function pickGoal(bot, charId, state, zoneId)
             setGoal(charId, state, 'shop', spellZone)
             return true
         end
+    end
+
+    -- Seals saved up and a fight worth having: organise a battlefield run
+    -- (worldbots_bcnm.lua).
+    if not inParty and xi.worldbots.bcnm and xi.worldbots.bcnm.consider(bot, charId, state, now) then
+        return true
     end
 
     -- Gil to spend and a few levels since the last shopping trip: go shopping
@@ -1254,7 +1277,11 @@ end
 -- count as stalls. Returns 'arrived', 'stuck', or nil (still going).
 -----------------------------------
 
-local function walkStep(charId, state, plan, now, currentPos, moving, reach)
+-- flat: judge by horizontal distance (a zone line: its trigger point can sit
+-- well above the ground - West Ronfaure's to La Theine is ~10 yalms up - and
+-- the engine's own check ignores height too), as long as the height is within
+-- ZONE_LINE_REACH_HEIGHT.
+local function walkStep(charId, state, plan, now, currentPos, moving, reach, flat)
     if moving then
         state.walking     = true
         state.walkOrderAt = nil
@@ -1262,6 +1289,10 @@ local function walkStep(charId, state, plan, now, currentPos, moving, reach)
     end
 
     local dist = distance(currentPos, plan.target)
+    if flat and math.abs(currentPos.y - plan.target.y) <= ZONE_LINE_REACH_HEIGHT then
+        dist = horizontalDistance(currentPos, plan.target)
+    end
+
     if dist <= reach then
         return 'arrived'
     end
@@ -1272,9 +1303,20 @@ local function walkStep(charId, state, plan, now, currentPos, moving, reach)
         return nil
     end
 
+    -- Progress is getting closer - or covering ground since the last check: a
+    -- route that goes the long way round (Palborough Mines' corridors run
+    -- away from the Waughroon exit for minutes) pauses at corners while no
+    -- nearer than its best, and each pause counted as a stall - three and it
+    -- was warped home, every time. Truly wedged bots (shuffling in a pocket)
+    -- are caught by wedgedCheck / strandedCheck.
+    local covered = plan.checkPos == nil or distance(currentPos, plan.checkPos) > WALK_PROGRESS_YALMS
+    plan.checkPos = { x = currentPos.x, y = currentPos.y, z = currentPos.z }
     if dist < plan.bestDist - 1 then
         plan.bestDist = dist
         plan.attempts = 0
+    elseif covered and (plan.detourPauses or 0) < WALK_MAX_DETOUR_PAUSES then
+        plan.detourPauses = (plan.detourPauses or 0) + 1
+        plan.attempts     = 0
     else
         plan.attempts = plan.attempts + 1
     end
@@ -1291,6 +1333,44 @@ end
 
 local function newPlan(target)
     return { target = { x = target.x, y = target.y, z = target.z }, attempts = 0, bestDist = math.huge }
+end
+
+-- Stuck where it can't walk out (a pocket of the navmesh it dropped or chased
+-- a monster into, wedged on scenery): back onto the path near the closest
+-- zone line in this zone - still in the zone, still with its party - rather
+-- than a home point warp and the long walk back. Twice inside
+-- LOCAL_UNSTICK_SEC: the home point after all. True = moved.
+local LOCAL_UNSTICK_SEC = 10 * 60
+local function unstickInZone(bot, charId, state, now, kind)
+    if now < (state.localUnstuckAt or 0) + LOCAL_UNSTICK_SEC then
+        return false
+    end
+
+    local here = { x = bot:getXPos(), y = bot:getYPos(), z = bot:getZPos() }
+    local best, bestDist = nil, math.huge
+    for _, line in ipairs(GetBotZoneLines(bot:getZoneID()) or {}) do
+        local d = horizontalDistance(here, line)
+        if d > 15 and d < bestDist then
+            best, bestDist = line, d
+        end
+    end
+
+    if best == nil then
+        return false
+    end
+
+    local zone = bot:getZone()
+    local spot = zone and zone:getRandomNavmeshPoint({ x = best.x, y = best.y, z = best.z }, 8) or best
+    state.localUnstuckAt = now
+    state.goal, state.travel, state.walk = nil, nil, nil
+    state.wedged, state.linger = nil, nil
+    clearMovement(state)
+    bot:setPos(spot.x, spot.y, spot.z, bot:getRotPos())
+    diag(charId, '%s - moved back to the path by zone line %d', kind, best.id)
+    xi.worldbots.log.event(bot, xi.worldbots.log.DETAIL, 'travel', 'unstuck_local',
+        string.format('%s got stuck in %s and found their way back to the path', bot:getName(), GetBotZoneName(bot:getZoneID())),
+        { zone = GetBotZoneName(bot:getZoneID()), kind = kind, x = math.floor(here.x), y = math.floor(here.y), z = math.floor(here.z) })
+    return true
 end
 
 -- A walk of any kind stalled here. Stalling again and again in the same
@@ -1313,12 +1393,16 @@ local function wedgedCheck(charId, state, now, currentPos)
     state.wedged = nil
     local home   = GetBotHomePoint(charId)
     local bot    = GetPlayerByID(charId)
+    if bot and unstickInZone(bot, charId, state, now, 'wedged') then
+        return true
+    end
+
     if home == nil or bot == nil then
         return false
     end
 
     diag(charId, 'wedged - warping to home point')
-    xi.worldbots.log.unstuck(bot, GetBotZoneName(bot:getZoneID()))
+    xi.worldbots.log.unstuck(bot, GetBotZoneName(bot:getZoneID()), 'wedged')
     state.goal, state.travel, state.walk = nil, nil, nil
     xi.worldbots.teleportBot(charId, home.x, home.y, home.z, 0, home.zoneId)
     return true
@@ -1380,8 +1464,9 @@ local function spellErrand(bot, charId, state, now)
     end
 
     if leader then
-        xi.worldbots.party.disband(record, now)
+        xi.worldbots.party.leaderLeaves(record, now, 'to buy spells')
     else
+        xi.worldbots.log.leftParty(bot, 'to buy spells', math.floor((now - (record.formedAt or now)) / 60))
         LeaveBotParty(charId)
     end
 
@@ -1414,13 +1499,17 @@ local function strandedCheck(bot, charId, state, now, currentPos)
         return false
     end
 
+    if unstickInZone(bot, charId, state, now, 'stranded') then
+        return true
+    end
+
     local home = GetBotHomePoint(charId)
     if home == nil then
         return false
     end
 
     diag(charId, 'stranded (no route to any zone line) - warping to home point')
-    xi.worldbots.log.unstuck(bot, GetBotZoneName(bot:getZoneID()))
+    xi.worldbots.log.unstuck(bot, GetBotZoneName(bot:getZoneID()), 'stranded')
     state.linger, state.wedged = nil, nil
     state.goal, state.travel, state.walk = nil, nil, nil
     xi.worldbots.teleportBot(charId, home.x, home.y, home.z, 0, home.zoneId)
@@ -1430,7 +1519,7 @@ end
 -- Returns true if the bot zoned out (its entity is gone - don't touch it).
 local function travelStep(charId, state, now, currentPos, moving)
     local travel = state.travel
-    local result = walkStep(charId, state, travel, now, currentPos, moving, ZONE_LINE_REACH_YALMS)
+    local result = walkStep(charId, state, travel, now, currentPos, moving, ZONE_LINE_REACH_YALMS, true)
 
     if result == 'arrived' then
         state.travelFails = 0
@@ -1613,6 +1702,7 @@ local function relocateStep(bot, charId, state, now, currentPos, moving)
             end
 
             local scrolls = xi.worldbots.ah.buyScrolls(bot, charId, state)
+            xi.worldbots.shop.setAsideForScrolls(bot, charId, bot:getZoneID()) -- for the vendors' spells
             local bought  = xi.worldbots.ah.buyUpgrades(bot, charId, state)
             diag(charId, 'AH: bought %d scroll(s) and %d upgrade(s) before the vendors', scrolls, bought)
 
@@ -1993,7 +2083,8 @@ local function combatStep(bot, charId, state, now, moving)
         state.nextTargetCheckAt = now + TARGET_CHECK_SEC
 
         -- Judged at the party's EXP level (its highest member), best EXP/hour first.
-        local huntSize  = xi.worldbots.party.huntSize(bot)
+        -- Sized for the members actually here, not the whole party.
+        local huntSize  = xi.worldbots.party.presentSize and xi.worldbots.party.presentSize(bot) or xi.worldbots.party.huntSize(bot)
         local huntLevel = xi.worldbots.party.huntLevel(bot, charId, now)
         local target    = FindBotTarget(charId, HUNT_RADIUS, huntSize, huntLevel)
 
@@ -2438,7 +2529,7 @@ local function plan(bot, charId, state, now, zoneId)
             local home = now >= state.noGoalSince + NO_GOAL_WARP_SEC and GetBotHomePoint(charId)
             if home and home.zoneId ~= zoneId and GetBotRouteNextLine(zoneId, home.zoneId, charId) == nil then
                 diag(charId, 'no goal for %ds and no route out - warping to home point', now - state.noGoalSince)
-                xi.worldbots.log.unstuck(bot, GetBotZoneName(zoneId))
+                xi.worldbots.log.unstuck(bot, GetBotZoneName(zoneId), 'no_route')
                 state.noGoalSince = nil
                 state.goal, state.travel, state.walk = nil, nil, nil
                 xi.worldbots.teleportBot(charId, home.x, home.y, home.z, 0, home.zoneId)
@@ -2459,9 +2550,34 @@ local function plan(bot, charId, state, now, zoneId)
         goal = state.goal
     end
 
+    -- A goal at a particular spot (a battlefield entrance) is reached on the
+    -- piece of the zone that spot is on: Horlais Peak's two lines from Yughott
+    -- Grotto land on pieces that don't join - teams sent to "Horlais Peak"
+    -- came in by the lower one and stood at the bottom for 45 minutes.
+    local spotRoute = nil
+    if goal.reachSpot and GetBotRouteToSpot then
+        spotRoute = GetBotRouteToSpot(zoneId, goal.zoneId, goal.reachSpot.x, goal.reachSpot.y, goal.reachSpot.z, charId)
+    end
+
+    -- In the right zone but no walking way to the spot (Rain walked into
+    -- Quicksand Caves from Altepa; the party had warped to a part only a home
+    -- point reaches): a warp that lands on the spot's side.
+    if goal.reachSpot and GetBotRouteToSpot and goal.zoneId == zoneId and spotRoute == nil and not state.warpChecked then
+        state.warpChecked = true
+        local w = xi.worldbots.warp.find(bot, state, now, zoneId, goal.zoneId, crystalsOf(zoneId), hopsBetween, true)
+        if w then
+            local zone = bot:getZone()
+            diag(charId, 'no walking way to its spot in zone %d - taking a %s warp', zoneId, w.kind)
+            state.walk         = newPlan(zone and zone:getRandomNavmeshPoint(w.at, 2) or w.at)
+            state.walk.purpose = 'warp'
+            state.walk.warp    = w
+            return
+        end
+    end
+
     -- Not there yet: head for the next zone line on the route.
-    if goal.zoneId ~= zoneId then
-        local line = GetBotRouteNextLine(zoneId, goal.zoneId, charId)
+    if goal.zoneId ~= zoneId or (spotRoute and not spotRoute.here) then
+        local line = (spotRoute and not spotRoute.here) and spotRoute or GetBotRouteNextLine(zoneId, goal.zoneId, charId)
         if line == nil then
             -- No walking route from where it stands (behind gates, on a ledge):
             -- a warp may still get it there - try one before giving up.
@@ -3041,6 +3157,12 @@ xi.worldbots.onZoneTick = function(zone, bots)
 
         local zoned = false
 
+        -- Out of an event it can't end itself (a battlefield's cutscene), and
+        -- tidied up after a battlefield (worldbots_bcnm.lua).
+        if xi.worldbots.bcnm and xi.worldbots.bcnm.afterStep(bot, charId, state, now) then
+            goto continue
+        end
+
         if bot:isDead() then
             deathStep(charId, state, now)
             goto continue
@@ -3048,11 +3170,16 @@ xi.worldbots.onZoneTick = function(zone, bots)
             state.deadSince, state.raiseSeenAt = nil, nil -- back on its feet (raised)
         end
 
+        local onBattlefieldRun = xi.worldbots.bcnm and xi.worldbots.bcnm.busy(charId)
+
         -- A caster in a party missing spells: off to buy them.
-        spellErrand(bot, charId, state, now)
+        if not onBattlefieldRun then
+            spellErrand(bot, charId, state, now)
+        end
 
         -- Hasn't left one small area in a while: somewhere it can't walk out of?
-        if not bot:isEngaged() and strandedCheck(bot, charId, state, now, currentPos) then
+        -- (Not in a battlefield: an arena is walled in by design.)
+        if not bot:isEngaged() and not onBattlefieldRun and strandedCheck(bot, charId, state, now, currentPos) then
             goto continue -- warped home: the entity is gone
         end
 
@@ -3094,6 +3221,8 @@ xi.worldbots.onZoneTick = function(zone, bots)
             -- a party member is under attack: everyone helps, ahead of anything else (worldbots_party.lua)
         elseif state.inCombat then
             -- fighting
+        elseif xi.worldbots.bcnm and xi.worldbots.bcnm.step(bot, charId, state, now, zoneId) then
+            -- on a battlefield run: gathering, entering, fighting, the crate (worldbots_bcnm.lua)
         elseif xi.worldbots.craft and xi.worldbots.craft.step(bot, charId, state, now) then
             -- synthesising (worldbots_craft.lua)
         elseif xi.worldbots.nm.opportunity(bot, charId, state, now, zoneId) then
@@ -3175,6 +3304,15 @@ xi.worldbots.internal =
     setGoal          = setGoal,
     pickLevelingZone = function(bot, zoneId)
         return pickLevelingZone(bot, zoneId)
+    end,
+    -- The leader's scored options ({ zoneId, quality, utility, hops, safe },
+    -- best first) - for choosing a camp that suits every member (party.lua).
+    levelingOptions = function(bot, zoneId)
+        local _, list = levelingOptions(bot, zoneId)
+        return list
+    end,
+    partyHopDecay = function(bot)
+        return PARTY_HOP_DECAY + PARTY_HOP_READY * xi.worldbots.party.readiness(bot, bot:getID(), GetSystemTime())
     end,
 }
 

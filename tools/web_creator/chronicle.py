@@ -477,7 +477,9 @@ SPOTLIGHT_POINTS = {
     'celebrated': 40, 'poached': 40, 'ls_rivalry': 40, 'artifact': 40, 'gathering': 35, 'feud': 30,
     'mentored': 30, 'second_career': 30, 'died': 25, 'unlocked_job': 25, 'casket': 20, 'level_up': 15,
     'friends_called': 15, 'formed': 12, 'joined': 12, 'new_gear': 8,
+    'bcnm_entered': 140, 'bcnm_won': 60, 'bcnm_lost': 50,
 }
+BCNM_ENDED = ('bcnm_won', 'bcnm_lost', 'bcnm_abandoned')
 WIPE_BONUS = 40
 
 
@@ -489,25 +491,30 @@ def _spotlight(cur):
     if not online:
         return {'bots': [], 'now': now}
 
-    events = tuple(SPOTLIGHT_POINTS) + ('nm_ended',)
+    events = tuple(SPOTLIGHT_POINTS) + ('nm_ended',) + BCNM_ENDED
     cur.execute('SELECT ts, charid, zone_id, event, message FROM world_bot_log WHERE ts >= ? AND event IN (%s) ORDER BY id'
                 % ','.join('?' * len(events)), (since,) + events)
     rows = [r for r in cur.fetchall() if r[1] in online]
 
     ended = {}   # charid -> last nm_ended ts
     deaths = {}  # zone -> [ts]
+    fought = {}  # charid -> last battlefield end ts (the log's charid is the run's leader)
     for ts, cid, zone, event, _ in rows:
         if event == 'nm_ended':
             ended[cid] = ts
+        elif event in BCNM_ENDED:
+            fought[cid] = ts
         elif event == 'died':
             deaths.setdefault(zone, []).append(ts)
 
     scored = {}
     for ts, cid, zone, event, message in rows:
-        if event == 'nm_ended':
+        if event == 'nm_ended' or event == 'bcnm_abandoned':
             continue
         if event in ('nm_camp', 'nm_spotted') and ended.get(cid, 0) >= ts:
             continue  # that hunt is over
+        if event == 'bcnm_entered' and fought.get(cid, 0) >= ts:
+            continue  # that fight is over
         points = SPOTLIGHT_POINTS[event]
         if event == 'died' and sum(1 for t in deaths.get(zone, []) if abs(t - ts) <= GROUP_SEC) >= WIPE_DEATHS:
             points += WIPE_BONUS
@@ -531,6 +538,88 @@ def _spotlight(cur):
                          'job': bots_module._abbr(job), 'race': race, 'face': face}
     out = [dict(info[cid], score=round(s['score']), reason=s['reason'], ts=s['ts']) for cid, s in top if cid in info]
     return {'bots': out, 'now': now}
+
+
+# ── Battlefields: bot teams in BCNMs (worldbots_bcnm.lua logs each run) ──────
+
+BCNM_WINDOW_SEC = 3 * 3600
+BCNM_RUN_MAX_SEC = 95 * 60   # a run the server lost (a restart) stops showing after this
+BCNM_RESULTS     = 12
+BCNM_EVENTS      = ('bcnm_set_off', 'bcnm_entered') + BCNM_ENDED
+SMALL_WORDS      = {'of', 'a', 'an', 'the', 'and', 'in', 'to', 'on', 'by', 'for'}
+
+
+def _bf_title(name):
+    words = (name or '').lower().split('_')
+    return ' '.join(w if (i and w in SMALL_WORDS) else w.capitalize() for i, w in enumerate(words) if w)
+
+
+def _battlefields(cur):
+    now = int(time.time())
+    cur.execute('SELECT ts, charid, event, message, data FROM world_bot_log WHERE ts >= ? AND event IN (%s) ORDER BY id'
+                % ','.join('?' * len(BCNM_EVENTS)), (now - BCNM_WINDOW_SEC,) + BCNM_EVENTS)
+    current, finished = {}, []
+    for ts, leader, event, message, raw in cur.fetchall():
+        d = _data(raw)
+        run = current.get(leader)
+        if event == 'bcnm_set_off' or run is None:
+            run = {'leader': leader, 'battlefield': d.get('battlefield'), 'title': _bf_title(d.get('name')),
+                   'zone': d.get('zone', ''), 'cap': d.get('cap'), 'size': d.get('size'), 'seals': d.get('seals'),
+                   'members': [int(x) for x in str(d.get('member_ids') or leader).split(',') if x.strip().isdigit()],
+                   'phase': 'travelling', 'since': d.get('started') or ts, 'area': None, 'entered': None}
+            current[leader] = run
+        if event == 'bcnm_entered':
+            run.update(phase='fighting', area=d.get('area'), entered=ts)
+        elif event in BCNM_ENDED:
+            run.update(phase=event[5:], ended=ts, message=message, minutes=d.get('minutes'), reason=d.get('reason'))
+            finished.append(current.pop(leader))
+
+    cur.execute('SELECT s.charid FROM accounts_sessions s INNER JOIN world_bots w ON w.charid = s.charid')
+    online = {r[0] for r in cur.fetchall()}
+    cur.execute("SELECT value FROM server_variables WHERE name = '[WB]MapStartedAt'")
+    row = cur.fetchone()
+    started = int(row[0]) if row and row[0] else 0  # runs from before the last restart are gone
+    live = [r for r in current.values()
+            if r['leader'] in online and now - (r['since'] or now) < BCNM_RUN_MAX_SEC and (r['since'] or 0) >= started]
+    results = list(reversed(finished))[:BCNM_RESULTS]
+
+    # Who's in them, and who has fallen since the fight began.
+    ids = sorted({cid for r in live + results for cid in r['members']})
+    people = {}
+    if ids:
+        import bots as bots_module
+        cur.execute('SELECT c.charid, c.charname, cs.mlvl, cs.mjob, cl.race, cl.face FROM chars c '
+                    'LEFT JOIN char_stats cs ON cs.charid = c.charid LEFT JOIN char_look cl ON cl.charid = c.charid '
+                    'WHERE c.charid IN (%s)' % ','.join('?' * len(ids)), tuple(ids))
+        for cid, name, lvl, job, race, face in cur.fetchall():
+            people[cid] = {'charid': cid, 'name': name, 'level': lvl or 0, 'job': bots_module._abbr(job), 'race': race, 'face': face}
+
+    fighting = [r for r in live if r['entered']]
+    fallen = set()
+    if fighting:
+        since = min(r['entered'] for r in fighting)
+        member_ids = sorted({cid for r in fighting for cid in r['members']})
+        cur.execute('SELECT charid, ts FROM world_bot_log WHERE event = ? AND ts >= ? AND charid IN (%s)' % ','.join('?' * len(member_ids)),
+                    ('died', since) + tuple(member_ids))
+        deaths = cur.fetchall()
+        for r in fighting:
+            for cid, ts in deaths:
+                if cid in r['members'] and ts >= r['entered']:
+                    fallen.add((r['leader'], cid))
+
+    def shape(r):
+        out = dict(r)
+        out['members'] = [dict(people.get(cid, {'charid': cid, 'name': str(cid), 'level': 0, 'job': ''}),
+                               fallen=(r['leader'], cid) in fallen, leader=cid == r['leader']) for cid in r['members']]
+        return out
+
+    live.sort(key=lambda r: (r['phase'] != 'fighting', -(r['entered'] or r['since'] or 0)))
+    return {'now': now, 'live': [shape(r) for r in live], 'results': [shape(r) for r in results]}
+
+
+@chronicle.route('/api/chronicle/battlefields')
+def api_battlefields():
+    return jsonify(_cached('battlefields', _battlefields, ttl=10))
 
 
 @chronicle.route('/api/chronicle/spotlight')

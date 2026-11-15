@@ -283,3 +283,6 @@ build_log.txt
 configure_log.txt
 mariadbcpp.dll
 tools/web_creator/.flask_secret
+
+# World bot zone walking legs (botutils route costs, regenerated)
+cache/

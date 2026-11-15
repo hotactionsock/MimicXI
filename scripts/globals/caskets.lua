@@ -245,6 +245,26 @@ local function casketHunterBonus(player, mob)
     return best
 end
 
+-- The main jobs of the killer and its party/alliance in the zone, near the
+-- fight, as a bitmask (bit job-1) - who a Gold casket's gear should suit.
+local function partyJobMask(player, mob)
+    if player == nil or not player:isPC() then
+        return 0
+    end
+
+    local mask = bit.lshift(1, player:getMainJob() - 1)
+    for _, member in pairs(player:getAlliance() or {}) do
+        if
+            member:getZoneID() == player:getZoneID() and
+            (mob == nil or member:checkDistance(mob) <= CASKET_HUNTER_RANGE)
+        then
+            mask = bit.bor(mask, bit.lshift(1, member:getMainJob() - 1))
+        end
+    end
+
+    return mask
+end
+
 -----------------------------------
 -- Desc: Sets all the base localVar's, type of chest and if locked, sets the random number.
 -----------------------------------
@@ -288,6 +308,7 @@ local function setCasketData(player, x, y, z, r, npc, partyID, mob, mobLvl)
     npc:setLocalVar('[caskets]PARTYID', partyID)
     npc:setLocalVar('[caskets]ITEMS_SET', 0)
     npc:setLocalVar('[caskets]MOBLVL', mobLvl)
+    npc:setLocalVar('[caskets]JOBMASK', partyJobMask(player, mob))
 
     -- Gold rare casket (locked, HQ loot).
     if chestStyle == 969 then
@@ -515,6 +536,39 @@ local function rarePoolForLevel(mobLvl)
     return best > 0 and filterPool(combined, best - RARE_LEVEL_BELOW, cap) or nil
 end
 
+-- Gold casket gear leans to the party that earned it: each piece is drawn
+-- from gear one of its jobs can wear GOLD_PARTY_JOB_CHANCE% of the time
+-- (when the level band has any), else from the whole band - so a melee
+-- party still sees the odd mage piece to sell or pass on.
+local GOLD_PARTY_JOB_CHANCE = 75
+
+local rareJobs = {} -- itemId -> job bitmask (cached)
+
+local function rareJobMask(itemId)
+    local jobs = rareJobs[itemId]
+    if jobs == nil then
+        jobs = GetItemJobsByID and GetItemJobsByID(itemId) or 0
+        rareJobs[itemId] = jobs
+    end
+
+    return jobs
+end
+
+local function wearableBy(pool, jobMask)
+    if jobMask == 0 or GetItemJobsByID == nil then
+        return nil
+    end
+
+    local out = {}
+    for _, entry in ipairs(pool) do
+        if bit.band(rareJobMask(entry.itemId), jobMask) ~= 0 then
+            table.insert(out, entry)
+        end
+    end
+
+    return #out > 0 and out or nil
+end
+
 -- Augment tier (casket_augment_tiers) for an item of this level.
 local function augmentTierForLevel(level)
     if level == nil or level <= 0 then
@@ -631,8 +685,13 @@ local function getDrops(npc, dropType, zoneId)
         local itemCount   = utils.randomEntry(randomTable)
         local items       = { 0, 0, 0, 0 }
 
+        local suited = wearableBy(pool, npc:getLocalVar('[caskets]JOBMASK'))
         for i = 1, itemCount do
-            items[i] = xi.itemUtils.pickItemRandom(pool)
+            if suited and math.randomInt(1, 100) <= GOLD_PARTY_JOB_CHANCE then
+                items[i] = xi.itemUtils.pickItemRandom(suited)
+            else
+                items[i] = xi.itemUtils.pickItemRandom(pool)
+            end
         end
 
         setItems(npc, items[1], items[2], items[3], items[4])

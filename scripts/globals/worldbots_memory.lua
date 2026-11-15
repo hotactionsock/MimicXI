@@ -86,6 +86,13 @@ function memory.recordDeath(bot, charId, state, now)
     local level  = bot:getMainLvl()
     local goal   = state.goal
 
+    -- A battlefield death is the fight, not the zone or the road there: it
+    -- isn't held against Waughroon Shrine (a bot gave up on its route after
+    -- dying to Macha). Battlefield results are kept on their own (worldbots_bcnm.lua).
+    if (goal and goal.kind == 'bcnm') or bot:getBattlefield() ~= nil or (xi.worldbots.bcnm and xi.worldbots.bcnm.busy(charId)) then
+        return
+    end
+
     RecordBotDeath(charId, memory.ZONE, zoneId, level)
 
     -- Died going for an NM it came across (worldbots_nm.lua opportunity):

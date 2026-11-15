@@ -39,7 +39,9 @@ xi.worldbots.warp = xi.worldbots.warp or {}
 
 local warp = xi.worldbots.warp
 
-local MIN_HOPS_SAVED     = 2   -- a warp must save at least this many zone hops
+local MIN_HOPS_SAVED     = 2   -- a warp must save at least this many zone hops (without walking costs)
+local MIN_WALK_SAVED     = 1200 -- a warp must save at least this much walking (yalms; crossing a zone is ~900)...
+local WARP_OVERHEAD_YALMS = 150 -- ...counting the warp itself (menus, loading) as this much walking
 
 -- Warp items (to the home point). Bought from the bot's own nation's overseer
 -- with conquest points (xi.conquest overseer stock: 10 / 5000 CP).
@@ -361,8 +363,23 @@ function warp.find(bot, state, now, zoneId, goalZoneId, crystals, hopsBetween, n
         return nil
     end
 
-    local walkHops = noWalk and math.huge or hopsBetween(zoneId, goalZoneId)
-    if walkHops < MIN_HOPS_SAVED + 1 then
+    -- Measured in walking (yalms), not zone lines: two lines can hide a
+    -- kilometre of mine corridors (North Gustaberg -> Palborough -> Waughroon),
+    -- and the home point at the far end of Palborough was never "worth" a warp
+    -- by hops. Without the engine's walking costs, hops as before.
+    local walkMode = GetBotRouteWalkFrom ~= nil
+    local walkHops
+    if noWalk then
+        walkHops = math.huge
+    elseif walkMode then
+        local route = GetBotRouteNextLine(zoneId, goalZoneId, bot:getID())
+        walkHops = route and route.walk or math.huge
+    else
+        walkHops = hopsBetween(zoneId, goalZoneId)
+    end
+
+    local minSaved = walkMode and MIN_WALK_SAVED or MIN_HOPS_SAVED
+    if walkHops < minSaved + (walkMode and WARP_OVERHEAD_YALMS or 1) then
         return nil
     end
 
@@ -372,13 +389,35 @@ function warp.find(bot, state, now, zoneId, goalZoneId, crystals, hopsBetween, n
     end
 
     local best     = nil
-    local bestHops = walkHops - MIN_HOPS_SAVED
+    local bestHops = walkHops - minSaved
+    local start    = posOf(bot)
 
     -- Hops onward from where the warp lands - from that spot, not the zone as
     -- a whole: Pso'Xja's home point sits behind gates a bot can't open, so
     -- the zone's exits count for nothing from there (a bot sent there to walk
     -- on to Beaucedine was stuck for hours).
-    local function landingHops(dest)
+    -- In walking mode: the walk to the warp (at), the warp, and the walk on
+    -- from where it lands.
+    local function landingHops(dest, at)
+        if walkMode then
+            -- Landing in the goal zone counts only on the goal spot's side of
+            -- it (a party in a part of Quicksand Caves only a home point reaches).
+            local reach = state.goal and state.goal.reachSpot
+            if dest[5] == goalZoneId and reach and GetBotNavRoute then
+                local r = GetBotNavRoute(dest[5], dest[1], dest[2], dest[3], reach.x, reach.y, reach.z)
+                if r.route == nil and (r.fromIsland or 0) ~= 0 and r.fromIsland ~= r.toIsland then
+                    return math.huge
+                end
+            end
+
+            local onward = dest[5] == goalZoneId and 0 or GetBotRouteWalkFrom(dest[5], goalZoneId, dest[1], dest[2], dest[3])
+            if onward == nil then
+                return math.huge
+            end
+
+            return onward + (at and distance2d(start, at) * 1.3 or 0) + WARP_OVERHEAD_YALMS
+        end
+
         if dest[5] == goalZoneId then
             return 0
         end
@@ -404,7 +443,7 @@ function warp.find(bot, state, now, zoneId, goalZoneId, crystals, hopsBetween, n
         for region = xi.region.RONFAURE, xi.region.TAVNAZIANARCH do
             local dest = xi.teleport.outpostDestination(region)
             if dest and xi.conquest.canTeleportToOutpost(bot, region) and not deadly(dest[5]) then
-                local hops = landingHops(dest)
+                local hops = landingHops(dest, posOf(guard))
                 if hops <= bestHops then
                     best, bestHops = { kind = 'outpost', dest = dest, cost = xi.conquest.outpostFee(bot, region), at = posOf(guard) }, hops
                 end
@@ -426,7 +465,7 @@ function warp.find(bot, state, now, zoneId, goalZoneId, crystals, hopsBetween, n
 
         local dest = homeNationDest(bot:getNation())
         if vendor and not deadly(dest[5]) then
-            local hops = landingHops(dest)
+            local hops = landingHops(dest, posOf(vendor))
             if hops < bestHops then
                 best, bestHops = { kind = 'nation', dest = dest, cost = xi.conquest.outpostFee(bot, region), at = posOf(vendor) }, hops
             end
@@ -451,7 +490,7 @@ function warp.find(bot, state, now, zoneId, goalZoneId, crystals, hopsBetween, n
     local origin = crystal and xi.homepoint.indexNear(zoneId, crystal)
     if origin then
         for _, option in ipairs(xi.homepoint.destinations(bot, origin)) do
-            local hops = landingHops(option.dest)
+            local hops = landingHops(option.dest, crystal)
             if hops < bestHops and not deadly(option.zoneId) then
                 best, bestHops = { kind = 'homepoint', dest = option.dest, cost = option.cost, at = crystal }, hops
             end
@@ -474,7 +513,7 @@ function warp.find(bot, state, now, zoneId, goalZoneId, crystals, hopsBetween, n
                 g.zoneId and g.zoneId ~= zoneId and g.group and g.groupIndex and
                 bot:hasTeleport(xi.teleport.type.SURVIVAL, g.groupIndex - 1, g.group - 1)
             then
-                local hops = landingHops({ g.posX, g.posY, g.posZ, g.posRot or 0, g.zoneId })
+                local hops = landingHops({ g.posX, g.posY, g.posZ, g.posRot or 0, g.zoneId }, guide)
                 if hops < bestHops and not deadly(g.zoneId) then
                     best, bestHops = { kind = 'survival', dest = { g.posX, g.posY, g.posZ, g.posRot or 0, g.zoneId }, cost = fee, at = { x = guide.x, y = guide.y, z = guide.z } }, hops
                 end

@@ -114,7 +114,7 @@ function session.restNow(bot, charId)
     if bot:getPartySize() > 1 then
         local record = xi.worldbots.party.get(bot, charId, now)
         if record and record.leaderId == charId then
-            xi.worldbots.party.disband(record, now)
+            xi.worldbots.party.leaderLeaves(record, now, 'sent to rest')
         else
             LeaveBotParty(charId)
         end
@@ -148,8 +148,11 @@ local function leaveParty(bot, charId, now)
 
     local record = xi.worldbots.party.get(bot, charId, now)
     if record and record.leaderId == charId then
-        xi.worldbots.party.disband(record, now)
+        xi.worldbots.party.leaderLeaves(record, now, 'to log off')
     else
+        if record then
+            xi.worldbots.log.leftParty(bot, 'to log off', math.floor((now - (record.formedAt or now)) / 60))
+        end
         LeaveBotParty(charId)
     end
 
@@ -206,6 +209,12 @@ function session.tick(bot, charId, state, now, zoneId, hasMogHouse)
     end
 
     if now < state.sessionEndsAt or (state.goal and state.goal.kind == 'logoff') then
+        return false
+    end
+
+    -- On a battlefield run: log off once it's over.
+    if xi.worldbots.bcnm and xi.worldbots.bcnm.busy(charId) then
+        state.sessionEndsAt = now + 5 * 60
         return false
     end
 
