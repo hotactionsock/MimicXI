@@ -41,6 +41,7 @@ local ARENA_STUCK_SEC     = 8           -- not moving this long while short of t
 local ARENA_FAR_YALMS     = 90          -- inside the battlefield but this far from its monsters: not in the arena
 local CRATE_REACH         = 4
 local LOOT_SEC            = 20          -- keep lotting this long after the crate opens
+local JOB_CHANGE_TRIES    = 3           -- a member recruited for another job sets off for a Mog House this many times
 local RUN_MAX_SEC         = 90 * 60     -- a run that's gone on this long is abandoned
 
 -- Beastmen's Seal orbs: item -> seals (Shami, Port Jeuno).
@@ -346,6 +347,17 @@ local function jobsOf(run)
     return table.concat(jobs, ', ')
 end
 
+-- The leader of the party charId is actually in (the engine's), or nil solo.
+local function engineLeader(charId)
+    for _, m in ipairs(GetBotParty(charId) or {}) do
+        if m.isLeader then
+            return m.charId
+        end
+    end
+
+    return nil
+end
+
 local function note(run, event, message, data)
     local leader = GetPlayerByID(run.leaderId)
     if leader then
@@ -354,6 +366,14 @@ local function note(run, event, message, data)
         data.name        = bcnm.idName(run.entry.id)
         data.members     = #run.members
         data.member_ids  = table.concat(run.members, ',') -- the website's battlefield panel (chronicle.py); the log's JSON takes no lists
+        -- Each member's jobs as they are now, in member_ids order ("1/13,3/4":
+        -- main/sub ids) - the website's records show which lineups win.
+        local jobs = {}
+        for _, id in ipairs(run.members) do
+            local m = GetPlayerByID(id)
+            table.insert(jobs, m and string.format('%d/%d', m:getMainJob(), m:getSubJob()) or '0/0')
+        end
+        data.jobs = table.concat(jobs, ',')
         data.zone_id     = run.entry.zoneId
         data.zone        = GetBotZoneName(run.entry.zoneId)
         data.cap         = run.entry.levelCap
@@ -465,6 +485,7 @@ function bcnm.start(entry, memberIds, now, giveOrb, opts)
     local party = xi.worldbots.party
     for _, id in ipairs(memberIds) do
         local bot    = GetPlayerByID(id)
+        party.stopSeeking(id) -- no party picks it up on the way
         local record = party.get(bot, id, now)
         if record and record.leaderId ~= memberIds[1] then
             if record.leaderId == id then
@@ -472,6 +493,14 @@ function bcnm.start(entry, memberIds, now, giveOrb, opts)
             else
                 LeaveBotParty(id)
             end
+        end
+
+        -- In some other party the scripts don't track (party.get gives nil
+        -- when it can't adopt one - its members scattered over zones): out of
+        -- it all the same. (Cindy fought Wings of Fury still in the party of
+        -- an earlier, lost Worm's Turn run; Lulu's party never got her.)
+        if bot:getPartySize() > 1 and engineLeader(id) ~= memberIds[1] then
+            LeaveBotParty(id)
         end
     end
 
@@ -485,6 +514,30 @@ function bcnm.start(entry, memberIds, now, giveOrb, opts)
             record = party.forceForm(memberIds, now)
             if record == nil then
                 return nil, 'could not form the party'
+            end
+        end
+
+        -- Everyone really in it? (An invite to a bot still in another party
+        -- is refused, though the scripts' record lists it.) Out and in again,
+        -- once.
+        local missing = {}
+        for _, id in ipairs(memberIds) do
+            if id ~= memberIds[1] and engineLeader(id) ~= memberIds[1] then
+                table.insert(missing, id)
+            end
+        end
+
+        if #missing > 0 then
+            for _, id in ipairs(missing) do
+                LeaveBotParty(id)
+            end
+
+            party.disband(record, now, 'for a battlefield')
+            record = party.forceForm(memberIds, now)
+            for _, id in ipairs(memberIds) do
+                if record == nil or (id ~= memberIds[1] and engineLeader(id) ~= memberIds[1]) then
+                    return nil, 'could not get everyone into one party'
+                end
             end
         end
 
@@ -504,12 +557,19 @@ function bcnm.start(entry, memberIds, now, giveOrb, opts)
         startedAt  = now,
         needOrb    = opts.needOrb, -- the initiator buys it from Shami on the way (bcnm.step)
         focus      = opts.focus,   -- { itemId, name, why }: what the initiator is after
+        jobChanges = opts.jobChanges or {}, -- { [charId] = { main, sub } }: members changing job on the way
         auto       = opts.auto,    -- organised by the bots themselves
     }
 
     runs[run.leaderId] = run
     for _, id in ipairs(memberIds) do
         memberOf[id] = run.leaderId
+        if run.jobChanges[id] then
+            local s = xi.worldbots.internal.getState(id, now)
+            if s then
+                s.bcnmJob, s.bcnmJobTried = run.jobChanges[id], nil
+            end
+        end
         SetBotActivity(id, 3, 0) -- urgent: whatever zone it's in (or walks into) stays awake
         local state = xi.worldbots.internal.getState(id, now)
         xi.worldbots.internal.setGoal(id, state, 'bcnm', entry.zoneId)
@@ -665,6 +725,48 @@ local function crateOf(run)
 end
 
 -- One member's tick on a run. True = it handled this tick (other plans wait).
+local PARTY_CHECK_SEC = 10
+
+function bcnm.keepTogether(run, leader, now)
+    local leaderId = run.leaderId
+    local lead     = engineLeader(leaderId)
+    if lead ~= nil and lead ~= leaderId then
+        return -- the leader is in someone else's party: nothing it can invite into
+    end
+
+    local strays = {}
+    for _, id in ipairs(run.members) do
+        if id ~= leaderId and memberOf[id] == leaderId and engineLeader(id) ~= leaderId then
+            local m = GetPlayerByID(id)
+            if m and not m:isDead() then
+                table.insert(strays, id)
+            end
+        end
+    end
+
+    if #strays == 0 then
+        return
+    end
+
+    -- What it looked like, for the log: each member's zone and party leader.
+    local seen = {}
+    for _, id in ipairs(run.members) do
+        local m = GetPlayerByID(id)
+        table.insert(seen, string.format('%d@%s>%s', id, m and tostring(m:getZoneID()) or '?', tostring(engineLeader(id))))
+    end
+
+    for _, id in ipairs(strays) do
+        LeaveBotParty(id)
+    end
+
+    local added = FormBotParty(leaderId, strays) or 0
+    run.partyRepairs = (run.partyRepairs or 0) + 1
+    xi.worldbots.log.event(leader, xi.worldbots.log.NOTABLE, 'bcnm', 'bcnm_party_repair',
+        string.format('%s brought %d of %d stray team members back into the party', leader:getName(), added, #strays),
+        { battlefield = run.entry.id, strays = table.concat(strays, ','), added = added, seen = table.concat(seen, ' '),
+          phase = run.phase, repairs = run.partyRepairs })
+end
+
 function bcnm.step(bot, charId, state, now, zoneId)
     local run = bcnm.runOf(charId)
     if run == nil then
@@ -681,6 +783,14 @@ function bcnm.step(bot, charId, state, now, zoneId)
     end
 
     local entry = run.entry
+
+    -- The leader keeps its team in its party: anyone who has dropped out of
+    -- it (the engine lost Elara's whole party on the way to Ghelsba; Cindy and
+    -- Windrunner fought outside theirs) is brought back in.
+    if charId == run.leaderId and now >= (run.partyCheckAt or 0) then
+        run.partyCheckAt = now + PARTY_CHECK_SEC
+        bcnm.keepTogether(run, bot, now)
+    end
 
     -- The initiator buys the orb from Shami in Port Jeuno on the way; the
     -- others go on and wait at the entrance.
@@ -708,6 +818,42 @@ function bcnm.step(bot, charId, state, now, zoneId)
         end
 
         return false
+    end
+
+    -- Recruited for a job it isn't on: the Mog House first (the 'jobs' goal:
+    -- worldbots.lua plan walks it there and makes the change).
+    if state.bcnmJob and run.phase == 'travel' then
+        local info = GetBotJobInfo(charId)
+        if info and info.mainJob == state.bcnmJob.main then
+            xi.worldbots.log.event(bot, xi.worldbots.log.NOTABLE, 'bcnm', 'bcnm_job_change',
+                string.format('%s changed job to fill a slot for %s', bot:getName(), bcnm.title(entry.id)),
+                { battlefield = entry.id, job = info.mainJob, sub = info.subJob })
+            state.bcnmJob, state.bcnmJobTried = nil, nil
+            if state.goal and state.goal.kind == 'jobs' then
+                state.goal = nil
+            end
+        elseif state.goal and state.goal.kind == 'jobs' then
+            return false -- on its way to the Mog House
+        elseif (state.bcnmJobTried or 0) >= JOB_CHANGE_TRIES then
+            -- The trip kept falling through (a goal dropped on the way, the
+            -- change refused): it comes as it is.
+            xi.worldbots.log.event(bot, xi.worldbots.log.NOTABLE, 'bcnm', 'bcnm_job_change_failed',
+                string.format('%s could not change job for %s and is coming as it is', bot:getName(), bcnm.title(entry.id)),
+                { battlefield = entry.id, job = info and info.mainJob or 0, wanted = state.bcnmJob.main })
+            state.bcnmJob, state.bcnmJobTried = nil, nil
+        else
+            -- (Again from wherever it is now: a Warp Ring to its home point
+            -- left Berganchan nearer a different Mog House.)
+            local home = xi.worldbots.nearestTown(bot, charId, zoneId, 'mog')
+            if home == 0 then
+                state.bcnmJob = nil
+            else
+                xi.worldbots.internal.setGoal(charId, state, 'jobs', home)
+                state.goal.jobs    = state.bcnmJob
+                state.bcnmJobTried = (state.bcnmJobTried or 0) + 1
+                return false
+            end
+        end
     end
 
     -- On the way: the route planner (plan) takes it there.
@@ -818,6 +964,12 @@ function bcnm.step(bot, charId, state, now, zoneId)
                 end
             else
                 run.crateOpened = true
+                -- The initiator spent the seals: it gets the item it came
+                -- for, the rest pass on it (botcombat.cpp LotBotTreasure).
+                if run.focus and run.focus.itemId and SetBotLootClaim then
+                    SetBotLootClaim(run.leaderId, run.focus.itemId, LOOT_SEC + 30)
+                end
+
                 entry.content:handleOpenArmouryCrate(bot, crate)
                 for _, id in ipairs(run.members) do
                     local s = xi.worldbots.internal.getState(id, now)
@@ -978,7 +1130,8 @@ function bcnm.assemble(entry, size, minLevel, leaderId)
                 not p:isEngaged() and
                 p:getBattlefield() == nil and
                 p:getCharVar('[WB]BcnmRestUntil') <= now and
-                not (state.goal and (state.goal.kind == 'logoff' or state.goal.kind == 'jobs')) and
+                not (state.goal and (state.goal.kind == 'logoff' or state.goal.kind == 'jobs' or state.goal.kind == 'craft')) and
+                not state.crafting and
                 not (xi.worldbots.hire and xi.worldbots.hire.isHired(state)) and
                 not (xi.worldbots.campaign and xi.worldbots.campaign.get(p)) and
                 not (p:getPartySize() > 1 and xi.worldbots.party.holdsTogether(p, id, now))
@@ -990,7 +1143,7 @@ function bcnm.assemble(entry, size, minLevel, leaderId)
                 end
 
                 if walk then
-                    table.insert(candidates, { id = id, job = p:getMainJob(), walk = walk })
+                    table.insert(candidates, { id = id, job = p:getMainJob(), walk = walk, zoneId = p:getZoneID() })
                 end
             end
         end
@@ -1022,22 +1175,55 @@ function bcnm.assemble(entry, size, minLevel, leaderId)
         return false
     end
 
+    -- Nobody on a job for the slot: someone with one levelled to the cap
+    -- changes to it at a Mog House on the way (bcnm.step), as a player
+    -- would to fill a party. changes: { [charId] = { main, sub } }.
+    local changes = {}
+    local function takeByChange(jobSet)
+        for _, c in ipairs(candidates) do
+            if not used[c.id] and #team < size then
+                local info = GetBotJobInfo(c.id)
+                local best, bestLevel = nil, 0
+                for job in pairs(jobSet) do
+                    local level = info and info.unlocked[job] and info.levels[job] or 0
+                    if level >= minLevel and level > bestLevel then
+                        best, bestLevel = job, level
+                    end
+                end
+
+                local p = best and GetPlayerByID(c.id)
+                if p and xi.worldbots.nearestTown(p, c.id, c.zoneId, 'mog') ~= 0 then
+                    used[c.id] = true
+                    table.insert(team, c.id)
+                    changes[c.id] = { main = best, sub = xi.worldbots.jobs.subFor and xi.worldbots.jobs.subFor(c.id, best) or 0 }
+                    return true
+                end
+            end
+        end
+
+        return false
+    end
+
+    local function fill(jobSet)
+        return take(function(c) return jobSet[c.job] end) or takeByChange(jobSet)
+    end
+
     if not have.tank then
-        take(function(c) return TANK_JOBS[c.job] end)
+        fill(TANK_JOBS)
     end
 
     if not have.healer then
-        take(function(c) return HEALER_JOBS[c.job] end)
+        fill(HEALER_JOBS)
     end
 
     if size >= 6 and not have.support then
-        take(function(c) return SUPPORT_JOBS[c.job] end)
+        fill(SUPPORT_JOBS)
     end
 
     while #team < size and take(function() return true end) do
     end
 
-    return team
+    return team, changes
 end
 
 function bcnm.pickTeam(entry, size, minLevel)
@@ -1260,7 +1446,7 @@ function bcnm.consider(bot, charId, state, now)
     end
 
     local entry = best.entry
-    local team  = bcnm.assemble(entry, entry.size, entry.levelCap, charId)
+    local team, changes = bcnm.assemble(entry, entry.size, entry.levelCap, charId)
     local need  = entry.size >= 6 and 5 or entry.size
     if #team < need then
         return false -- not enough free bots of the right level: another time (no seals spent)
@@ -1290,7 +1476,7 @@ function bcnm.consider(bot, charId, state, now)
         return true
     end
 
-    local run = bcnm.start(entry, team, now, false, { focus = best.focus, auto = true })
+    local run = bcnm.start(entry, team, now, false, { focus = best.focus, auto = true, jobChanges = changes })
     if run then
         bcnm._lastAutoStart = now
     end
@@ -1360,13 +1546,13 @@ function bcnm.planStep(bot, charId, state, now, zoneId)
 
     -- Orb in hand: the team. Not enough free right now: it keeps the orb and
     -- tries again at its next goal (consider: a usable orb counts as the seals).
-    local team = bcnm.assemble(entry, entry.size, entry.levelCap, charId)
+    local team, changes = bcnm.assemble(entry, entry.size, entry.levelCap, charId)
     if #team < (entry.size >= 6 and 5 or entry.size) or runCount() >= MAX_RUNS or botAreasIn(entry.zoneId) >= BOT_AREAS_PER_ZONE then
         state.bcnmConsiderAt = now + 10 * 60
         return false
     end
 
-    bcnm.start(entry, team, now, false, { focus = plan.focus, auto = true })
+    bcnm.start(entry, team, now, false, { focus = plan.focus, auto = true, jobChanges = changes })
     return true
 end
 

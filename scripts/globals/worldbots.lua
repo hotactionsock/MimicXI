@@ -128,6 +128,10 @@ local KEEP_ACROSS_ZONES =
     'scrollTripLevel', 'lastScrollTripAt', 'nextScrollTripAt', 'scrollTripFutile', 'spellErrandAt',
     -- Gatherings (worldbots_social.lua): the one it's travelling to, and the ones already decided on.
     'gathering', 'gatheringSeen',
+    -- Battlefields (worldbots_bcnm.lua): the orb trip planned, when it last
+    -- looked at the fights, and a job change it was recruited for (lost at the
+    -- first zone line: recruits never changed, orb trips arrived with no plan).
+    'bcnmPlan', 'bcnmConsiderAt', 'bcnmJob', 'bcnmJobTried',
 }
 
 -- Logs every decision to the map log as [lua] lines. Testing aid only - keep
@@ -1188,6 +1192,9 @@ local function pickGoal(bot, charId, state, zoneId)
         if target and target ~= 0 and (target == zoneId or GetBotRouteNextLine(zoneId, target, charId) ~= nil) then
             state.craftMovedOn = nil -- a fresh session may move on once
             setGoal(charId, state, 'craft', target)
+            -- (Off the party list for the trip: Misaki and Firebrand were
+            -- recruited on the way and never got there.)
+            xi.worldbots.party.stopSeeking(charId)
             return true
         end
     end

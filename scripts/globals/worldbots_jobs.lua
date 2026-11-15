@@ -518,6 +518,17 @@ function jobs.plan(bot, charId, state)
     return { main = want.main, sub = want.sub }
 end
 
+-- The subjob it would play under main (0 = none): for a job change it didn't
+-- plan itself (worldbots_bcnm.lua: changing job to fill a battlefield slot).
+function jobs.subFor(charId, main)
+    local info = GetBotJobInfo(charId)
+    if info == nil or not info.subjobUnlocked then
+        return 0
+    end
+
+    return bestSubjob(charId, info, main)
+end
+
 -- At the Mog House: make the change. True if anything changed.
 function jobs.apply(charId, want)
     local info = GetBotJobInfo(charId)

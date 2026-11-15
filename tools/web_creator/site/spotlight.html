@@ -32,29 +32,6 @@
     .sp-q .follow-av img, .sp-q .follow-av .avatar-initial { width: 36px; height: 36px; }
     .sp-q-name { font-weight: 600; font-size: 0.88rem; }
     .sp-q-why { color: var(--ink-faint); font-size: 0.76rem; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
-    /* Battlefields: bot teams in BCNMs (/api/chronicle/battlefields). */
-    .bf-panel { margin-bottom: 18px; }
-    .bf-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 10px; }
-    .bf-card { border: 1px solid var(--crystal-amber-deep); border-radius: var(--radius-lg); background: var(--paper); padding: 12px 14px; display: flex; flex-direction: column; gap: 8px; }
-    .bf-card.is-watching { box-shadow: 0 0 0 2px var(--crystal-amber) inset; }
-    .bf-head { display: flex; justify-content: space-between; gap: 10px; align-items: baseline; }
-    .bf-title { font-family: var(--serif); font-size: 1.3rem; line-height: 1.15; }
-    .bf-clock { font-family: var(--mono); font-size: 0.85rem; color: var(--crystal-amber); white-space: nowrap; }
-    .bf-where { color: var(--ink-faint); font-size: 0.8rem; font-family: var(--mono); }
-    .bf-team { display: flex; flex-wrap: wrap; gap: 6px; }
-    .bf-m { display: inline-flex; gap: 6px; align-items: center; border: 1px solid var(--line); border-radius: 999px; padding: 2px 9px 2px 2px; font-size: 0.78rem; color: var(--ink); text-decoration: none; background: var(--bg-2); }
-    .bf-m .follow-av img, .bf-m .follow-av .avatar-initial { width: 24px; height: 24px; border-radius: 50%; }
-    .bf-m.is-fallen { opacity: 0.45; text-decoration: line-through; }
-    .bf-m b { font-weight: 600; }
-    .bf-actions { display: flex; gap: 6px; flex-wrap: wrap; }
-    .bf-actions .btn, .bf-actions .filter-chip { min-height: 34px; display: inline-flex; align-items: center; margin: 0; padding: 5px 12px; font-size: 0.82rem; }
-    .bf-quiet { color: var(--ink-faint); font-size: 0.9rem; }
-    .bf-rows { display: grid; gap: 4px; margin-top: 8px; }
-    .bf-row { display: flex; flex-wrap: wrap; gap: 4px 10px; align-items: baseline; font-size: 0.85rem; border-bottom: 1px solid var(--line); padding: 5px 0; }
-    .bf-row .bf-tag { font-family: var(--mono); font-size: 0.72rem; text-transform: uppercase; letter-spacing: 0.08em; }
-    .bf-tag.won { color: #6fae6a; } .bf-tag.lost { color: #c7655a; } .bf-tag.abandoned, .bf-tag.travelling { color: var(--ink-faint); }
-    .bf-cols { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 0 24px; }
-    .bf-cols h3 { font-size: 0.75rem; letter-spacing: 0.14em; text-transform: uppercase; color: var(--ink-faint); margin: 14px 0 0; font-weight: 500; }
     @media (max-width: 700px) {
       .sp-frame { height: 75vh; min-height: 420px; }
       .sp-name { font-size: 1.3rem; }
@@ -69,20 +46,13 @@
       <a class="back-link" href="chronicle.html">&larr; Chronicle</a>
       <span class="eyebrow">The living world</span>
       <h1>Spotlight</h1>
-      <p class="lede">Sit back and watch. The spotlight follows whoever has the most going on right now - a battlefield fight, a notorious monster, a gathering, a rivalry flaring up - and moves on every couple of minutes. Teams in a battlefield are listed first: pick one to watch.</p>
+      <p class="lede">Sit back and watch. The spotlight follows whoever has the most going on right now - a battlefield fight, a notorious monster, a gathering, a rivalry flaring up - and moves on every couple of minutes.</p>
+      <p class="bots-hero-links"><a class="btn btn-ghost" href="battlefields.html">Battlefields &rarr;</a></p>
     </div>
   </section>
 
   <section class="bots-shell">
     <div class="container">
-      <div class="bf-panel" id="bf-panel">
-        <h2 class="section-label">In the arena</h2>
-        <div class="bf-list" id="bf-live"><p class="bf-quiet">Checking the battlefields...</p></div>
-        <div class="bf-cols">
-          <div><h3>On the way</h3><div class="bf-rows" id="bf-way"></div></div>
-          <div><h3>Recent results</h3><div class="bf-rows" id="bf-results"></div></div>
-        </div>
-      </div>
       <div id="sp-bar" class="sp-bar"><div class="bots-loading">Finding the action...</div></div>
       <div class="sp-timer"><i id="sp-timer"></i></div>
       <iframe id="sp-frame" class="sp-frame" title="Live view" hidden></iframe>
@@ -154,63 +124,7 @@
           </button>`).join("") || `<p class="feed-empty">Nobody else is up to much.</p>`;
       }
 
-      // ── Battlefields ────────────────────────────────────────────────────
-      let fights = { live: [], results: [] };
-      const clock = sec => { sec = Math.max(0, Math.floor(sec)); return `${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, "0")}`; };
-      const teamHtml = run => run.members.map(m => `
-        <a class="bf-m${m.fallen ? " is-fallen" : ""}" href="bot.html?id=${m.charid}" title="${m.fallen ? "Fallen" : ""}">
-          ${B.avatar(m, "follow-av")}<span><b>${B.esc(m.name)}</b> ${B.esc(m.job || "")}${m.level ? m.level : ""}${m.leader ? " &#9733;" : ""}</span></a>`).join("");
-      const where = run => [run.zone, run.area ? `arena ${run.area}` : "", run.cap ? `cap ${run.cap}` : "", run.size ? `${run.members.length}/${run.size}` : ""].filter(Boolean).join(" · ");
-
-      async function fetchFights() {
-        try { fights = await B.getJson("/api/chronicle/battlefields"); } catch (_) { return; }
-        drawFights();
-      }
-
-      function drawFights() {
-        const fighting = fights.live.filter(r => r.phase === "fighting");
-        const way = fights.live.filter(r => r.phase !== "fighting");
-        document.getElementById("bf-live").innerHTML = fighting.map(r => `
-          <div class="bf-card${current && r.members.some(m => m.charid === current.charid) ? " is-watching" : ""}">
-            <div class="bf-head"><span class="bf-title">${B.esc(r.title)}</span>
-              <span class="bf-clock" data-since="${r.entered}">${clock(Date.now() / 1000 - r.entered)}</span></div>
-            <div class="bf-where">${B.esc(where(r))}</div>
-            <div class="bf-team">${teamHtml(r)}</div>
-            <div class="bf-actions">
-              <button type="button" class="filter-chip" data-watch-fight="${r.leader}">&#9654; Watch</button>
-              <a class="btn btn-ghost" href="watch.html?id=${(r.members.find(m => !m.fallen) || r.members[0]).charid}">Full view</a>
-            </div>
-          </div>`).join("") || `<p class="bf-quiet">No bot team is in a battlefield right now${way.length ? ` - ${way.length} on the way` : ""}.</p>`;
-        document.getElementById("bf-way").innerHTML = way.map(r => `
-          <div class="bf-row"><span class="bf-tag travelling">on the way</span><b>${B.esc(r.title)}</b>
-            <span class="sp-sub">${B.esc(r.zone || "")} · ${r.members.length} · ${B.esc(r.members[0] ? r.members[0].name : "")}'s team</span></div>`).join("")
-          || `<p class="bf-quiet">Nobody.</p>`;
-        document.getElementById("bf-results").innerHTML = fights.results.map(r => `
-          <div class="bf-row"><span class="bf-tag ${r.phase}">${r.phase}</span><b>${B.esc(r.title)}</b>
-            <span class="sp-sub">${B.esc(r.members[0] ? r.members[0].name : "")}'s team${r.phase === "won" && r.minutes != null ? ` · ${r.minutes} min` : ""}${r.reason && r.phase !== "won" ? ` · ${B.esc(r.reason)}` : ""} · <time data-ts="${r.ended}">${B.ago(r.ended)}</time></span></div>`).join("")
-          || `<p class="bf-quiet">None yet.</p>`;
-      }
-
-      function watchFight(leader) {
-        const r = fights.live.find(x => x.leader === leader);
-        if (!r) { return; }
-        const m = r.members.find(x => !x.fallen) || r.members[0];
-        paused = true;
-        show({ charid: m.charid, name: m.name, level: m.level, job: m.job, race: m.race, face: m.face, zone: r.zone,
-               reason: `Fighting ${r.title} in arena ${r.area} with ${r.members.length - 1} others`, ts: r.entered });
-        drawFights();
-        window.scrollTo({ top: bar.offsetTop - 90, behavior: "smooth" });
-      }
-
-      setInterval(() => document.querySelectorAll(".bf-clock[data-since]").forEach(el => {
-        el.textContent = clock(Date.now() / 1000 - Number(el.dataset.since));
-      }), 1000);
-      fetchFights();
-      setInterval(fetchFights, 10000);
-
       document.addEventListener("click", ev => {
-        const fight = ev.target.closest("[data-watch-fight]");
-        if (fight) { watchFight(Number(fight.dataset.watchFight)); return; }
         if (ev.target.closest("#sp-pause")) { paused = !paused; if (!paused) shownAt = Date.now(); drawBar(); return; }
         if (ev.target.closest("#sp-skip")) { show(pickNext()); return; }
         const q = ev.target.closest("[data-show]");

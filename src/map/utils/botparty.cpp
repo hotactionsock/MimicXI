@@ -94,6 +94,12 @@ auto FormBotParty(uint32 leaderId, const std::vector<uint32>& memberIds) -> uint
 
     if (PLeader->PParty == nullptr)
     {
+        // A stale row from a party that broke up without it (rows are deleted
+        // only for the members a party holds in memory) makes the new party's
+        // INSERT fail - one row per character - and the next zone-in reloads
+        // the old party from it. (Windrunner, recruited for Royal Succession,
+        // fell back into his old two-man party at the first zone line.)
+        db::preparedStmt("DELETE FROM accounts_parties WHERE charid = ?", PLeader->id);
         PLeader->PParty = new CParty(PLeader);
     }
     else if (PLeader->PParty->GetLeader() != PLeader)
@@ -115,6 +121,7 @@ auto FormBotParty(uint32 leaderId, const std::vector<uint32>& memberIds) -> uint
             break;
         }
 
+        db::preparedStmt("DELETE FROM accounts_parties WHERE charid = ?", PMember->id); // (as above)
         PLeader->PParty->AddMember(PMember);
         if (PMember->PParty == PLeader->PParty)
         {
@@ -134,9 +141,22 @@ auto FormBotParty(uint32 leaderId, const std::vector<uint32>& memberIds) -> uint
 void LeaveBotParty(uint32 charId)
 {
     auto* PChar = liveBot(charId);
-    if (PChar != nullptr && PChar->PParty != nullptr)
+    if (PChar == nullptr)
+    {
+        return;
+    }
+
+    if (PChar->PParty != nullptr)
     {
         PChar->PParty->RemoveMember(PChar);
+    }
+
+    // Out of every party, stored ones too: a leader's leaving can disband a
+    // party whose rows for members not loaded are left behind, and its own
+    // row with them (see FormBotParty).
+    if (PChar->PParty == nullptr)
+    {
+        db::preparedStmt("DELETE FROM accounts_parties WHERE charid = ?", PChar->id);
     }
 }
 

@@ -1,7 +1,8 @@
 """
 Generates scripts/globals/worldbots_craft_npcs.lua: where the guild shop
-vendors (scripts/data/guild_shops.lua) and the craft guild masters
-(scripts/globals/hobbies/crafting/guild_master.lua) stand - NPC id, zone and
+vendors (scripts/data/guild_shops.lua), the craft guild masters
+(scripts/globals/hobbies/crafting/guild_master.lua) and the general guild
+vendors who sell crafting kits (NPC scripts calling xi.shop.generalGuild) stand - NPC id, zone and
 position from the zone data (data/zones/<zone>/npcs.yaml) - for the world
 bots' crafting (scripts/globals/worldbots_craft.lua).
 
@@ -25,6 +26,7 @@ MARIADB = r'C:\Program Files\MariaDB 12.2\bin\mariadb.exe'
 MASTER_RE = re.compile(r"\['([^']+)'\s*\]\s*=\s*\{\s*\d+,\s*xi\.guild\.\w+,\s*xi\.skill\.(\w+)")
 SKILL_IDS = {'WOODWORKING': 49, 'SMITHING': 50, 'GOLDSMITHING': 51, 'CLOTHCRAFT': 52, 'LEATHERCRAFT': 53,
              'BONECRAFT': 54, 'ALCHEMY': 55, 'COOKING': 56}
+KIT_RE = re.compile(r"guildSkillId\s*=\s*xi\.skill\.(\w+)[\s\S]*?xi\.shop\.generalGuild\(")
 SHOP_RE = re.compile(r"^    \['([^']+)'\]\s*=", re.M)
 NPC_RE = re.compile(r'^  (\d+):\s*\n((?:    .*\n)+)', re.M)
 
@@ -78,7 +80,15 @@ def main():
     with open(os.path.join(ROOT, 'scripts', 'globals', 'hobbies', 'crafting', 'guild_master.lua'), encoding='utf-8') as f:
         masters = {name: SKILL_IDS[skill] for name, skill in MASTER_RE.findall(f.read()) if skill in SKILL_IDS}
 
-    spots = npc_spots(set(shops) | set(masters))
+    # General guild vendors (crafting kits): name -> craft skill id.
+    kits = {}
+    for path in glob.glob(os.path.join(ROOT, 'scripts', 'zones', '*', 'npcs', '*.lua')):
+        with open(path, encoding='utf-8') as f:
+            m = KIT_RE.search(f.read())
+        if m and m.group(1) in SKILL_IDS:
+            kits[os.path.splitext(os.path.basename(path))[0]] = SKILL_IDS[m.group(1)]
+
+    spots = npc_spots(set(shops) | set(masters) | set(kits))
     lines = [
         '-----------------------------------',
         '-- Where the guild shop vendors and craft guild masters stand, for the world',
@@ -104,6 +114,18 @@ def main():
     lines += ['    },', '', '    -- craft skill id -> its guild masters (Smithing has two)', '    guildMasters =', '    {']
     by_skill = {}
     for name, skill_id in masters.items():
+        spot = pick(name, spots.get(name, []))
+        if spot is None:
+            missing.append(name)
+            continue
+        by_skill.setdefault(skill_id, []).append((name, spot))
+    for skill_id in sorted(by_skill):
+        entries = ', '.join("{{ name = '{}', npcId = {}, zoneId = {}, x = {:.3f}, y = {:.3f}, z = {:.3f} }}".format(name, spot[0], spot[1], *spot[3:])
+                            for name, spot in sorted(by_skill[skill_id]))
+        lines.append('        [{}] = {{ {} }},'.format(skill_id, entries))
+    lines += ['    },', '', '    -- craft skill id -> the general guild vendors selling its crafting kits', '    kitVendors =', '    {']
+    by_skill = {}
+    for name, skill_id in kits.items():
         spot = pick(name, spots.get(name, []))
         if spot is None:
             missing.append(name)

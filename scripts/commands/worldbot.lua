@@ -1162,13 +1162,13 @@ commandObj.onTrigger = function(player, args)
                 return
             end
 
-            local team = bcnm.pickTeam(entry, tonumber(sizeArg), tonumber(levelArg))
+            local team, changes = bcnm.pickTeam(entry, tonumber(sizeArg), tonumber(levelArg))
             if #team == 0 then
                 player:printToPlayer('No bots free for ' .. bcnm.idName(entry.id) .. '.')
                 return
             end
 
-            local run, err = bcnm.start(entry, team, now, true)
+            local run, err = bcnm.start(entry, team, now, true, { jobChanges = changes })
             player:printToPlayer(run and string.format('%s is taking %d to %s (%s).', run.leaderName, #team, bcnm.idName(entry.id), table.concat(team, ' ')) or ('Could not start: ' .. tostring(err)))
         elseif action == 'stop' then
             local run = bcnm.runOf(tonumber(args2) or 0)

@@ -89,6 +89,7 @@ void SetBotHealing(uint32 charId, bool on);
 // with a real player in the party, on everything else it wouldn't keep).
 // Returns how many items it lotted on.
 auto LotBotTreasure(uint32 charId) -> uint8;
+void SetBotLootClaim(uint32 charId, uint16 itemId, uint32 seconds); // itemId 0: clear
 
 // Accepts a pending Raise (as a player clicking Accept on the raise menu).
 // False if the bot isn't dead or nobody has raised it.

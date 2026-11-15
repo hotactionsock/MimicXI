@@ -18,8 +18,8 @@
       <a class="back-link" href="bots.html">← Adventurers</a>
       <span class="eyebrow">The living world</span>
       <h1>Chronicle</h1>
-      <p class="lede">What the adventurers of Vana'diel have been up to: rare drops and party wipes, new friendships and old grudges, and the day's awards.</p>
-      <p class="bots-hero-links"><a class="btn btn-primary" href="spotlight.html">&#9733; Spotlight →</a> <a class="btn btn-ghost" href="hunts.html">Hunt board →</a> <a class="btn btn-ghost" href="friends.html">Friendships →</a> <a class="btn btn-ghost" href="hall-of-fame.html">Hall of Fame →</a></p>
+      <p class="lede">What the adventurers of Vana'diel have been up to: rare drops and party wipes, battlefields won and lost, new friendships and old grudges, and the day's awards.</p>
+      <p class="bots-hero-links"><a class="btn btn-primary" href="spotlight.html">&#9733; Spotlight →</a> <a class="btn btn-ghost" href="battlefields.html">Battlefields →</a> <a class="btn btn-ghost" href="hunts.html">Hunt board →</a> <a class="btn btn-ghost" href="friends.html">Friendships →</a> <a class="btn btn-ghost" href="hall-of-fame.html">Hall of Fame →</a></p>
     </div>
   </section>
 
@@ -39,6 +39,9 @@
           <h2 class="boards-section">Linkshell rivalries</h2>
           <ol class="chron-feed" id="chron-lsr"></ol>
         </div>
+        <h2 class="boards-section">Armoury crate drops</h2>
+        <p class="chron-note">What the battlefields gave up in the last two days. <span class="crate-focus">&#9733;</span> = what the team went in for.</p>
+        <ol class="chron-feed" id="chron-crate"><li class="bots-loading">Opening the crates...</li></ol>
         <h2 class="boards-section">Fiercest feuds</h2>
         <p class="chron-note">The last seven days.</p>
         <ol class="chron-feed" id="chron-feuds"></ol>
@@ -60,6 +63,7 @@
         level: ["Level", "is-level"], job: ["New job", "is-job"], linkshell: ["Linkshell", "is-ls"],
         celebration: ["Celebration", "is-cheer"], friendship: ["Friendship", "is-friend"], rivalry: ["Rivalry", "is-rival"],
         feud: ["Feud", "is-rival"], gathering: ["Gathering", "is-ls"], mentor: ["Mentoring", "is-friend"], ls_rivalry: ["Linkshell rivalry", "is-rival"],
+        battlefield: ["Battlefield", "is-bcnm"],
       };
       let items = [];
       let filter = "";
@@ -121,6 +125,19 @@
 
       function fmt(n) { return Number(n).toLocaleString(); }
 
+      // The Armoury Crate drops of recent battlefield wins.
+      function renderCrate(drops) {
+        document.getElementById("chron-crate").innerHTML = drops.map(c => `
+          <li class="chron-item is-bcnm">
+            ${B.avatar(c.person, "board-avatar")}
+            <div class="chron-body">
+              <p class="chron-text">${c.focus ? `<span class="crate-focus" title="What the team went in for">&#9733;</span> ` : ""}<strong>${B.esc(c.item)}</strong>
+                to <a class="feed-name" href="bot.html?id=${c.person.charid}">${B.esc(c.person.name)}</a></p>
+              <span class="chron-time">${B.esc(c.title)}${c.zone ? ` · ${B.esc(c.zone)}` : ""} · <time data-ts="${c.ts}">${B.ago(c.ts)}</time></span>
+            </div>
+          </li>`).join("") || `<li class="bots-loading">No crates opened in the last two days.</li>`;
+      }
+
       async function loadAwards() {
         const root = document.getElementById("chron-awards");
         try {
@@ -148,6 +165,7 @@
         try {
           const d = await B.getJson("/api/chronicle/news");
           items = d.items || [];
+          renderCrate(d.crate || []);
           renderFilters();
           renderFeed();
         } catch (e) {

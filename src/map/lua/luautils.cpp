@@ -372,6 +372,7 @@ void init(IPP mapIPP, bool isRunningInCI)
     lua.set_function("EngageBotTarget", &luautils::EngageBotTarget);
     lua.set_function("SetBotHealing", &luautils::SetBotHealing);
     lua.set_function("LotBotTreasure", &luautils::LotBotTreasure);
+    lua.set_function("SetBotLootClaim", &luautils::SetBotLootClaim);
     lua.set_function("AcceptBotRaise", &luautils::AcceptBotRaise);
     lua.set_function("HomepointBot", &luautils::HomepointBot);
     lua.set_function("GetBotFreeSlots", &luautils::GetBotFreeSlots);
@@ -3005,6 +3006,11 @@ void SetBotHealing(uint32 charId, bool on)
     TracyZoneScoped;
 
     botutils::SetBotHealing(charId, on);
+}
+
+void SetBotLootClaim(uint32 charId, uint16 itemId, uint32 seconds)
+{
+    botutils::SetBotLootClaim(charId, itemId, seconds);
 }
 
 uint8 LotBotTreasure(uint32 charId)

@@ -24,6 +24,17 @@
 -- vendor - botinventory.cpp), listed ahead of other loot (worldbots_ah.lua);
 -- or worn, if it's an upgrade.
 --
+-- Never walled: the general guild vendors (Cletae, Odoba, Teerth...) sell
+-- basic materials and crafting kits (a kit + a crystal = one synth of a set
+-- item, xi.shop.generalGuildStock) at any hour, in any quantity. They're a
+-- material source like any other, and when a session comes up short (a guild
+-- shop closed on the way, sold out, nothing on the AH) it switches to what
+-- it can make from those instead of giving up.
+--
+-- Partied crafters craft too: a party member in town while its party isn't
+-- fighting (passing through, or the party gathering there) sits down for a
+-- short session (TOWN_SESSION_SEC) and then carries on with its party.
+--
 -- Ranks: no guild tests for bots. A craft rises a rank as soon as its skill
 -- reaches the rank's cap (10.0, 20.0...) - craft.rankUp, run at every session
 -- - up to Veteran (100) for its main craft and Craftsman (70) for the rest.
@@ -50,6 +61,12 @@ local MAX_BATCH         = 12
 local BUDGET_SHARE      = 0.4       -- of what it may spend (worldbots_shop.lua budget)
 local SYNTH_GAP_SEC     = 16        -- the engine allows one synth per 15s
 local GUILD_TOWN_HOPS   = 4         -- go to the guild's town if it's this close
+local KIT_TOWN_HOPS     = 20        -- crafts at a town with its craft's kit vendor this close (the only Bonecraft
+                                    -- and Cooking ones are in Windurst - a bonecrafter in Bastok found nothing)
+local GUILD_CLOSE_MARGIN = 3        -- a guild shop closing within this many Vana'diel hours (~7 min) doesn't count
+local KIT_SLOTS_SPARE   = 3         -- bag slots kept free when buying kits (a kit doesn't stack)
+local TOWN_SESSION_SEC  = 4 * 60    -- a partied crafter's session in town
+local OVERDUE_SEC       = 3 * 60 * 60 -- a partied crafter this long without crafting leaves its party to
 
 -- Crafts by skill id, and synth_recipes' column order (1 = Woodworking .. 8 = Cooking).
 local CRAFTS =
@@ -214,10 +231,28 @@ function craft.wantsSession(bot, charId, state, now)
     return true
 end
 
+local nearestKitTown -- (below, with the material sources)
+
 -- Where to craft: the nearest of its guild's towns (Smithing has two)
 -- within GUILD_TOWN_HOPS, else its home city.
 function craft.zoneFor(bot, zoneId)
     local main    = craft.mainCraft(bot)
+
+    -- A town selling its craft's kits and basics: it can always make
+    -- something there (Wiegraf, a goldsmith, was sent to Lower Jeuno and found
+    -- nothing). Here, or within KIT_TOWN_HOPS.
+    if main then
+        for _, v in ipairs(xi.worldbots.craftNpcs and xi.worldbots.craftNpcs.kitVendors and xi.worldbots.craftNpcs.kitVendors[main] or {}) do
+            if v.zoneId == zoneId then
+                return zoneId
+            end
+        end
+        local kitTown = nearestKitTown(bot, zoneId, main)
+        if kitTown then
+            return kitTown
+        end
+    end
+
     local masters = main and xi.worldbots.craftNpcs and xi.worldbots.craftNpcs.guildMasters[main] or {}
     local best, bestHops = nil, GUILD_TOWN_HOPS + 1
     for _, master in ipairs(masters) do
@@ -249,8 +284,10 @@ local function guildOpen(name)
     if xi.settings.main.GUILD_SHOP_HOLIDAYS and shop.holiday ~= nil and shop.holiday == VanadielDayOfTheWeek() then
         return false
     end
+    -- Not one about to close: the bot plans here and buys after the walk
+    -- over (closed on arrival was the commonest way a session failed).
     local hour = VanadielHour()
-    return hour >= shop.hours[1] and hour < shop.hours[2]
+    return hour >= shop.hours[1] and hour < shop.hours[2] - GUILD_CLOSE_MARGIN
 end
 
 local function guildShopsIn(zoneId)
@@ -329,7 +366,38 @@ local function ahOffer(charId, itemId, counter)
     return best
 end
 
-local function sourcesIn(bot, charId, zoneId)
+-- The general guild vendors in a town: { { skillId, vendor } }.
+local function kitVendorsIn(zoneId)
+    local list = {}
+    for skillId, vendors in pairs(xi.worldbots.craftNpcs and xi.worldbots.craftNpcs.kitVendors or {}) do
+        for _, v in ipairs(vendors) do
+            if v.zoneId == zoneId then
+                table.insert(list, { skillId = skillId, vendor = v })
+            end
+        end
+    end
+    return list
+end
+
+-- The nearest town with a kit vendor for skillId, within KIT_TOWN_HOPS, or nil.
+-- (Declared above craft.zoneFor, which uses it.)
+nearestKitTown = function(bot, zoneId, skillId)
+    local best, bestHops = nil, KIT_TOWN_HOPS + 1
+    for _, v in ipairs(xi.worldbots.craftNpcs and xi.worldbots.craftNpcs.kitVendors and xi.worldbots.craftNpcs.kitVendors[skillId] or {}) do
+        if v.zoneId == zoneId then
+            return nil -- here already
+        end
+        local route = GetBotRouteNextLine(zoneId, v.zoneId, bot:getID())
+        if route and route.hops < bestHops then
+            best, bestHops = v.zoneId, route.hops
+        end
+    end
+    return best
+end
+
+-- reliable: only sources that can't let it down on arrival - the general
+-- guild vendor and ordinary vendors (no guild shop hours or stock, no AH).
+local function sourcesIn(bot, charId, zoneId, skills, reliable)
     local sources = {}
     local function offer(itemId, entry)
         local cur = sources[itemId]
@@ -338,10 +406,26 @@ local function sourcesIn(bot, charId, zoneId)
         end
     end
 
-    for _, g in ipairs(guildShopsIn(zoneId)) do
+    for _, g in ipairs(reliable and {} or guildShopsIn(zoneId)) do
         for _, item in ipairs(xi.guildShops.onBuyList(bot, g.npc) or {}) do
             if item.count > 0 and item.price > 0 then
                 offer(item.id, { kind = 'guild', price = item.price, npcId = g.spot.npcId, spot = g.spot, stock = item.count })
+            end
+        end
+    end
+
+    -- The general guild vendors: basics and crafting kits, any hour, any
+    -- amount - up to its rank in that craft. (Kits don't stack: as many as
+    -- its bags take.)
+    local free = bot:getFreeSlotsCount(0)
+    for _, k in ipairs(kitVendorsIn(zoneId)) do
+        local rank = skills and skills[craftIndex(k.skillId)] and skills[craftIndex(k.skillId)].rank or 0
+        for _, e in ipairs(xi.shop.generalGuildStock and xi.shop.generalGuildStock[k.skillId] or {}) do
+            local itemId, price, needRank = e[1], e[2], e[3] or 0
+            if itemId and price and price > 0 and needRank <= rank then
+                local single = (GetItemStackSize and GetItemStackSize(itemId) or 1) <= 1
+                offer(itemId, { kind = 'general', price = price, npcId = k.vendor.npcId, spot = k.vendor,
+                                stock = single and math.max(0, free - KIT_SLOTS_SPARE) or 99, single = single })
             end
         end
     end
@@ -356,7 +440,7 @@ local function sourcesIn(bot, charId, zoneId)
 
     -- Anything else: the Auction House, if the town has a counter - looked up
     -- only for items a recipe actually needs.
-    local counter = spotOf(zoneId, 'ah')
+    local counter = not reliable and spotOf(zoneId, 'ah') or nil
     if counter then
         setmetatable(sources, {
             __index = function(t, itemId)
@@ -393,17 +477,36 @@ end
 -- Without it a crafter whose best recipe needs something nobody sells (leather
 -- gloves for a Smith's scale finger gauntlets) picks that recipe every session
 -- and never skills up.
-local AVOID_SEC = 4 * 60 * 60
-local avoid     = {} -- charId -> { items = { [itemId] = untilAt }, recipes = { [recipeId] = untilAt } }
+-- Kept in char vars ('[WB]CraftAvoidI<itemId>' / 'R<recipeId>' = until when),
+-- so a restart doesn't forget it: Blank tried Vagabond's Hose eleven times in
+-- three days, the in-memory list wiped by each restart. Cached per bot.
+local AVOID_SEC = { items = 8 * 60 * 60, recipes = 12 * 60 * 60 }
+craft._avoid    = craft._avoid or {} -- charId -> { items = { [itemId] = untilAt or 0 }, recipes = { ... } }
+local avoid     = craft._avoid
+
+local function avoidVar(kind, id)
+    return string.format('[WB]CraftAvoid%s%d', kind == 'items' and 'I' or 'R', id)
+end
 
 local function avoided(charId, kind, id)
-    local a = avoid[charId]
-    return a ~= nil and (a[kind][id] or 0) > GetSystemTime()
+    avoid[charId] = avoid[charId] or { items = {}, recipes = {} }
+    local untilAt = avoid[charId][kind][id]
+    if untilAt == nil then
+        local bot = GetPlayerByID(charId)
+        untilAt   = bot and bot:getCharVar(avoidVar(kind, id)) or 0
+        avoid[charId][kind][id] = untilAt
+    end
+    return untilAt > GetSystemTime()
 end
 
 local function avoidFor(charId, kind, id)
+    local untilAt = GetSystemTime() + AVOID_SEC[kind]
     avoid[charId] = avoid[charId] or { items = {}, recipes = {} }
-    avoid[charId][kind][id] = GetSystemTime() + AVOID_SEC
+    avoid[charId][kind][id] = untilAt
+    local bot = GetPlayerByID(charId)
+    if bot then
+        bot:setCharVar(avoidVar(kind, id), untilAt)
+    end
 end
 
 -- Recipes are looked for 1-3 levels above its skill first (the best skill-ups);
@@ -494,6 +597,68 @@ end
 -- The session
 -----------------------------------
 
+-- A partied crafter in town while its party isn't fighting: a short session
+-- here, then back to the party (worldbots_party.lua calls this for members).
+-- True if it sat down.
+function craft.townSession(bot, charId, state, now, zoneId)
+    if
+        state.crafting or
+        bot:isEngaged() or
+        bot:getPartySize() <= 1 or
+        not craft.isTown(zoneId) or
+        not craft.wantsSession(bot, charId, state, now)
+    then
+        return false
+    end
+
+    for _, m in ipairs(GetBotParty(charId) or {}) do
+        if m.engaged then
+            state.nextCraftAt = now + 5 * 60 -- the party's fighting: later
+            return false
+        end
+    end
+
+    local goal = state.goal
+    state.resumeGoal = goal and { kind = goal.kind, zoneId = goal.zoneId, spot = goal.spot, untilTime = goal.untilTime } or nil
+    state.craftTown  = true
+    xi.worldbots.internal.setGoal(charId, state, 'craft', zoneId)
+    return true
+end
+
+-- A partied crafter that hasn't crafted in OVERDUE_SEC (its party camping
+-- out in the field all that time - 2 in 3 crafters were in a party, and those
+-- almost never pass through a town): time to leave and craft, as it would to
+-- buy spells. (worldbots_party.lua asks, for members.)
+function craft.overdue(bot, charId, state, now)
+    if
+        craft.mainCraft(bot) == nil or
+        bot:getMainLvl() < CRAFT_MIN_LEVEL or
+        bot:getGil() < CRAFT_MIN_GIL or
+        xi.worldbots.hire.isHired(state) or
+        (xi.worldbots.campaign and not xi.worldbots.campaign.allowsCrafting(bot))
+    then
+        return false
+    end
+
+    timeShare(state, now) -- (makes craftTime: an hour's credit from now)
+    local last = state.craftTime.last or state.craftTime.since
+    return now - last >= OVERDUE_SEC
+end
+
+-- A town with something to craft from: a kit vendor, a guild shop or an
+-- Auction House counter.
+function craft.isTown(zoneId)
+    if #kitVendorsIn(zoneId) > 0 or spotOf(zoneId, 'ah') ~= nil then
+        return true
+    end
+    for _, spot in pairs(xi.worldbots.craftNpcs and xi.worldbots.craftNpcs.guildShops or {}) do
+        if spot.zoneId == zoneId then
+            return true
+        end
+    end
+    return false
+end
+
 -- Walk to a spot for the next step.
 local function walkTo(bot, state, spot)
     local zone   = bot:getZone()
@@ -503,10 +668,12 @@ local function walkTo(bot, state, spot)
 end
 
 -- Starts a session in this town. False if there's nothing worth doing here.
-function craft.begin(bot, charId, state, now, zoneId)
+-- Plans a session here: { steps, pick } or nil. (Used to start one, and to
+-- switch to something else when the shopping comes up short.)
+local function planSession(bot, charId, state, now, zoneId, reliable)
     local main = craft.mainCraft(bot)
     if main == nil or FindBotRecipes == nil then
-        return false
+        return nil
     end
 
     local skills  = GetBotCraftSkills(charId)
@@ -522,7 +689,7 @@ function craft.begin(bot, charId, state, now, zoneId)
             held[itemId] = (held[itemId] or 0) + qty
         end
     end
-    local sources = sourcesIn(bot, charId, zoneId)
+    local sources = sourcesIn(bot, charId, zoneId, skills, reliable)
     local money   = math.floor(math.max(0, xi.worldbots.shop.budget(bot)) * BUDGET_SHARE)
     local steps   = {}
 
@@ -542,10 +709,15 @@ function craft.begin(bot, charId, state, now, zoneId)
             blocker = blocker or wideBlocker
         end
         if pick == nil and blocker then
+            -- (skills: re-read - a sub craft's rank decides its kits)
             pick = pickRecipe(bot, charId, blocker.skillId, skills, held, sources, money) or
                 pickRecipe(bot, charId, blocker.skillId, skills, held, sources, money, true)
         end
     end
+
+    -- Recipes it could make here but for a sub craft: a kit of its main
+    -- craft isn't blocked by anything - that's checked above with the
+    -- general vendor among the sources.
 
     if pick then
         -- Shopping: what's missing, grouped by seller.
@@ -585,26 +757,57 @@ function craft.begin(bot, charId, state, now, zoneId)
     end
 
     if #steps == 0 then
-        -- Nothing it can make from this town's guild shops and vendors, and no
-        -- Auction House here (Northern San d'Oria, Metalworks...): crafting
-        -- can happen anywhere, so try the nearest town that has one.
-        if spotOf(zoneId, 'ah') == nil and not state.craftMovedOn then
-            local ahZone = nearestAuctionTown(zoneId)
-            if ahZone then
-                state.craftMovedOn = ahZone
+        return nil
+    end
+
+    return { steps = steps, pick = pick, skillBefore = pick and skills[craftIndex(pick.skillId)].level or nil, main = main }
+end
+
+local function describePick(pick)
+    local kit = false
+    for itemId in pairs(pick.recipe.ingredients) do
+        local name = GetReadOnlyItem(itemId)
+        kit = kit or (name and string.find(name:getName(), '_kit_') ~= nil)
+    end
+    return itemName(pick.recipe.result) .. (kit and ' from a crafting kit' or '')
+end
+
+function craft.begin(bot, charId, state, now, zoneId)
+    local plan = planSession(bot, charId, state, now, zoneId)
+    if plan == nil then
+        local main  = craft.mainCraft(bot)
+        local skill = main and GetBotCraftSkills(charId)[craftIndex(main)]
+        xi.worldbots.log.event(bot, xi.worldbots.log.NOTABLE, 'craft', 'craft_nothing',
+            string.format('%s found nothing %s could make in %s (%s %.1f, %d gil to spend)', bot:getName(),
+                main and ('in ' .. CRAFTS[main]) or 'they', GetBotZoneName(zoneId), main and CRAFTS[main] or '?', skill and skill.level or 0,
+                math.floor(math.max(0, xi.worldbots.shop.budget(bot)) * BUDGET_SHARE)),
+            { craft = main and CRAFTS[main] or '', zone_id = zoneId, level = skill and skill.level or 0, cap = skill and skill.cap or 0,
+              budget = math.floor(math.max(0, xi.worldbots.shop.budget(bot)) * BUDGET_SHARE), kits = #kitVendorsIn(zoneId) })
+
+        -- Nothing it can make here. On to a town with a kit vendor of its
+        -- craft (it can always make something there), else one with an
+        -- Auction House - once per session, and not on a short session in town
+        -- with its party.
+        if not state.craftMovedOn and not state.craftTown then
+            local main = craft.mainCraft(bot)
+            local onward = (main and nearestKitTown(bot, zoneId, main)) or (spotOf(zoneId, 'ah') == nil and nearestAuctionTown(zoneId)) or nil
+            if onward then
+                state.craftMovedOn = onward
             end
         end
         return false
     end
 
+    local pick = plan.pick
     state.crafting = {
-        steps = steps, index = 0, pick = pick, made = 0, broke = 0, startedAt = now, untilAt = now + SESSION_MAX_SEC,
-        skillBefore = pick and skills[craftIndex(pick.skillId)].level or nil,
+        steps = plan.steps, index = 0, pick = pick, made = 0, broke = 0, startedAt = now,
+        untilAt = now + (state.craftTown and TOWN_SESSION_SEC or SESSION_MAX_SEC),
+        skillBefore = plan.skillBefore,
     }
     if pick then
         xi.worldbots.log.event(bot, xi.worldbots.log.NOTABLE, 'craft', 'craft_session',
             string.format('%s sat down to do some %s (making %s)', bot:getName(), CRAFTS[pick.skillId],
-                itemName(pick.recipe.result)),
+                describePick(pick)),
             { craft = CRAFTS[pick.skillId], recipe = pick.recipe.id, batch = pick.batch })
     end
     return craft.next(bot, charId, state, now)
@@ -660,6 +863,24 @@ function craft.arrived(bot, charId, state, now)
                 got = got + (o.stack and o.size or 1)
             end
         end
+    elseif step.kind == 'buy' and step.source == 'general' then
+        -- A general guild vendor: always open, never sold out.
+        for _, want in ipairs(step.items) do
+            local o, got = want.offer, 0
+            while got < want.qty and bot:getGil() >= o.price do
+                local n = o.single and 1 or (want.qty - got)
+                if bot:getGil() < o.price * n or not bot:addItem(want.itemId, n) then
+                    break
+                end
+                bot:delGil(o.price * n)
+                got = got + n
+            end
+            if got < want.qty then
+                c.short = true
+                c.missing = c.missing or {}
+                c.missing[want.itemId] = true
+            end
+        end
     elseif step.kind == 'buy' then
         if step.source == 'guild' then
             local npc = GetNPCByID(step.npcId)
@@ -687,6 +908,33 @@ function craft.arrived(bot, charId, state, now)
                     c.missing[want.itemId] = true
                 end
             end
+        end
+    end
+
+    -- Came up short: rather than give up, something it can make from what
+    -- it has and can still get here - the general vendor's basics and kits
+    -- among them. Once per session.
+    if c.short and not c.switched then
+        for itemId in pairs(c.missing or {}) do
+            avoidFor(charId, 'items', itemId)
+        end
+        avoidFor(charId, 'recipes', c.pick.recipe.id)
+
+        local from = c.pick.recipe.result
+        local plan = planSession(bot, charId, state, now, bot:getZoneID(), true)
+        if plan and plan.pick then
+            local names = {}
+            for itemId in pairs(c.missing or {}) do
+                table.insert(names, itemName(itemId))
+            end
+            state.crafting = {
+                steps = plan.steps, index = 0, pick = plan.pick, made = 0, broke = 0, startedAt = c.startedAt,
+                untilAt = math.max(c.untilAt, now + 3 * 60), skillBefore = plan.skillBefore, switched = true,
+            }
+            xi.worldbots.log.event(bot, xi.worldbots.log.NOTABLE, 'craft', 'craft_switched',
+                string.format('%s could not get %s for %s, so made %s instead', bot:getName(),
+                    #names > 0 and table.concat(names, ', ') or 'everything', itemName(from), describePick(plan.pick)),
+                { craft = CRAFTS[plan.pick.skillId], recipe = plan.pick.recipe.id, from_recipe = c.pick.recipe.id })
         end
     end
 end
@@ -720,7 +968,32 @@ function craft.step(bot, charId, state, now)
         return true
     end
 
-    -- Out of something (a break used it up, or a seller ran short).
+    -- Refused with everything in the bag: once more, a moment later. (A shop
+    -- just used leaves its trade container open; the engine refuses the first
+    -- synth after and clears it - Prompto's Windurstian Bow.)
+    if not c.retried then
+        local inv, all = GetBotInventoryCounts(charId), true
+        for itemId, qty in pairs(needsOf(c.pick.recipe)) do
+            all = all and (inv[itemId] or 0) >= qty
+        end
+        if all then
+            c.retried     = true
+            c.nextSynthAt = now + 2
+            return true
+        end
+    end
+
+    -- Out of something (a break used it up, or a seller ran short) - or the
+    -- engine refused. Why, for the log when nothing got made.
+    if c.made == 0 then
+        local inv, why = GetBotInventoryCounts(charId), nil
+        for itemId, qty in pairs(needsOf(c.pick.recipe)) do
+            if (inv[itemId] or 0) < qty then
+                why = why or ('no ' .. itemName(itemId) .. ' in its bag')
+            end
+        end
+        c.refused = why or (bot:isEngaged() and 'it was in a fight') or 'the synthesis was refused'
+    end
     state.craftDone = true
     craft.finish(bot, charId, state, now)
     return false
@@ -729,13 +1002,17 @@ end
 -- The session is over: put new gear on, note the time spent.
 function craft.finish(bot, charId, state, now)
     local c = state.crafting
-    state.crafting = nil
+    state.crafting  = nil
+    state.craftTown = nil
     if c == nil then
         return
     end
 
     timeShare(state, now)
     state.craftTime.used = state.craftTime.used + (now - c.startedAt)
+    if c.made > 0 then
+        state.craftTime.last = now
+    end
 
     if c.made == 0 and c.pick then
         local names = {}
@@ -746,10 +1023,17 @@ function craft.finish(bot, charId, state, now)
 
         -- Nothing made: try something else next time.
         avoidFor(charId, 'recipes', c.pick.recipe.id)
-        xi.worldbots.log.event(bot, xi.worldbots.log.NOTABLE, 'craft', 'craft_failed',
-            string.format('%s could not get everything to make %s%s', bot:getName(), itemName(c.pick.recipe.result),
-                #names > 0 and (' (short of ' .. table.concat(names, ', ') .. ')') or ''),
-            { craft = CRAFTS[c.pick.skillId], recipe = c.pick.recipe.id, missing = names })
+        local text
+        if #names > 0 then
+            text = string.format('%s could not get everything to make %s (short of %s)', bot:getName(), itemName(c.pick.recipe.result), table.concat(names, ', '))
+        elseif c.refused then
+            text = string.format('%s could not make %s: %s', bot:getName(), itemName(c.pick.recipe.result), c.refused)
+        else
+            text = string.format('%s could not get everything to make %s', bot:getName(), itemName(c.pick.recipe.result))
+        end
+        xi.worldbots.log.event(bot, xi.worldbots.log.NOTABLE, 'craft', 'craft_failed', text,
+            { craft = CRAFTS[c.pick.skillId], recipe = c.pick.recipe.id, missing = table.concat(names, ', '),
+              refused = c.refused, switched = c.switched or false })
     end
 
     craft.rankUp(bot, charId) -- reached a cap this session: the next rank, now

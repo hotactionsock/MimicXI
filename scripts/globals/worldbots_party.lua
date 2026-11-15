@@ -505,6 +505,7 @@ function party.maybeSeek(bot, charId, now)
         (state and now < (state.noPartyUntil or 0)) or -- its sponsor took it out of one
         (state and state.bcnmPlan) or -- on its way to buy a battlefield orb (worldbots_bcnm.lua)
         (xi.worldbots.bcnm and xi.worldbots.bcnm.busy(charId)) or
+        (state and state.goal and state.goal.kind == 'craft') or -- off to craft (worldbots_craft.lua)
         (xi.worldbots.campaign and not xi.worldbots.campaign.allowsParty(bot)) or
         bot:getPartySize() > 1 or
         seekers[charId] or
@@ -800,7 +801,9 @@ local function sendToCamp(record, now)
     local api = xi.worldbots.internal
     for _, id in ipairs(record.members) do
         local state = api.getState(id, now)
-        if id == record.leaderId then
+        if xi.worldbots.bcnm and xi.worldbots.bcnm.busy(id) then
+            -- on a battlefield run: the run moves it (worldbots_bcnm.lua)
+        elseif id == record.leaderId then
             api.setGoal(id, state, 'level', camp)
         else
             api.setGoal(id, state, 'party', camp)
@@ -842,6 +845,7 @@ local function recruit(record, list, now)
     for _, c in ipairs(list) do
         if
             seekers[c.charId] and
+            not (xi.worldbots.bcnm and xi.worldbots.bcnm.busy(c.charId)) and
             not (c.mentor and mentored) and
             levelFits(c, low, high, PARTY_FORM_RANGE) and
             hopsBetween(leaderBot:getZoneID(), c.zoneId) <= PARTY_MAX_HOPS
@@ -912,7 +916,9 @@ local function recruit(record, list, now)
             local state = api.getState(id, now)
             xi.worldbots.log.joinedParty(member, leaderBot:getName(), record.roles[id] or 'damage', record.size)
             xi.worldbots.social.onJoinedParty(member, id, state, now, record.leaderId)
-            api.setGoal(id, state, 'party', record.zoneId or leaderBot:getZoneID())
+            if not (xi.worldbots.bcnm and xi.worldbots.bcnm.busy(id)) then
+                api.setGoal(id, state, 'party', record.zoneId or leaderBot:getZoneID())
+            end
         end
     end
 
@@ -1501,6 +1507,27 @@ local function memberStep(bot, charId, state, now, moving, record)
         end
     end
 
+    -- A crafter that hasn't crafted in hours: off to do some, between fights
+    -- (worldbots_craft.lua) - unless hired.
+    if
+        not xi.worldbots.hire.isHired(state) and
+        not bot:isEngaged() and
+        now >= (state.nextCraftLeaveCheckAt or 0)
+    then
+        state.nextCraftLeaveCheckAt = now + CHECK_INTERVAL_SEC
+        if
+            now - (record.formedAt or now) >= 30 * 60 and -- not out of a party it's just joined
+            xi.worldbots.craft and xi.worldbots.craft.overdue and xi.worldbots.craft.overdue(bot, charId, state, now)
+        then
+            xi.worldbots.log.leftParty(bot, 'to do some crafting', math.floor((now - record.formedAt) / 60))
+            LeaveBotParty(charId)
+            memberOf[charId] = nil
+            state.goal        = nil
+            state.nextCraftAt = now -- (pickGoal: a crafting session next)
+            return false
+        end
+    end
+
     -- A Puppetmaster whose automaton is long overdue a refit (never fitted, or
     -- 10+ levels behind): off to Shamarhaan - between fights, unless hired.
     -- planning then sends it there (worldbots.lua, the 'workshop' goal).
@@ -1855,6 +1882,14 @@ function party.syncStep(bot, charId, state, now)
 
     local record = bot:getPartySize() > 1 and party.get(bot, charId, now) or nil
     local want, lowestId = 0, nil
+
+    -- On a battlefield run: no sync - the battlefield caps everyone itself on
+    -- entry (its own Level Restriction, which SetBotLevelSync never touches),
+    -- and members are picked by job at or above the cap, not by level.
+    if xi.worldbots.bcnm and xi.worldbots.bcnm.busy(charId) then
+        record = nil
+    end
+
     if record then
         local low
         low, lowestId = lowestTrueLevel(record.leaderId)
@@ -2130,6 +2165,21 @@ function party.step(bot, charId, state, now, moving)
 
     local record = party.get(bot, charId, now)
     if record == nil then
+        return false
+    end
+
+    -- Crafting in town (worldbots_craft.lua): the session runs as its goal
+    -- and hands the party goal back when it's over.
+    if state.goal and state.goal.kind == 'craft' then
+        return false
+    end
+
+    -- A member in town while the party isn't fighting: a short crafting
+    -- session if it's a crafter and due one (2 in 3 crafters were in a
+    -- party at any time, and never crafted).
+    if record.leaderId ~= charId and xi.worldbots.craft and xi.worldbots.craft.townSession and
+        xi.worldbots.craft.townSession(bot, charId, state, now, bot:getZoneID())
+    then
         return false
     end
 

@@ -1335,6 +1335,8 @@ details.sponsor-group[open] > summary { margin-bottom: 0; }
 .chron-item.is-cheer  { --chron-hue: #f0a35a; }
 .chron-item.is-friend { --chron-hue: #e88fb4; }
 .chron-item.is-rival  { --chron-hue: #b0646a; }
+.chron-item.is-bcnm   { --chron-hue: #d4a24c; }
+.crate-focus { color: var(--chron-hue, #d4a24c); font-weight: 600; }
 .chron-award { margin-bottom: 14px; }
 .chron-winner { display: flex; gap: 10px; align-items: center; margin: 6px 0; }
 .chron-quip { font-family: var(--serif); font-style: italic; color: var(--ink-faint); margin: 4px 0; }

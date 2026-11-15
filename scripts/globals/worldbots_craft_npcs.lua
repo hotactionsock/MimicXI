@@ -68,6 +68,19 @@ xi.worldbots.craftNpcs =
         [55] = { { name = 'Abd-al-Raziq', npcId = 17735710, zoneId = 234, x = 126.768, y = 2.017, z = -0.234 } },
         [56] = { { name = 'Piketo-Puketo', npcId = 17752134, zoneId = 238, x = -124.012, y = -1.999, z = 59.998 } },
     },
+
+    -- craft skill id -> the general guild vendors selling its crafting kits
+    kitVendors =
+    {
+        [49] = { { name = 'Cauzeriste', npcId = 17723431, zoneId = 231, x = -175.946, y = 3.999, z = 280.301 } },
+        [50] = { { name = 'Lucretia', npcId = 17723440, zoneId = 231, x = -193.729, y = 3.999, z = 159.412 }, { name = 'Mololo', npcId = 17797134, zoneId = 249, x = -64.278, y = -16.624, z = 34.120 }, { name = 'Vicious_Eye', npcId = 17747969, zoneId = 237, x = -106.132, y = 1.999, z = -28.757 } },
+        [51] = { { name = 'Celestina', npcId = 17797132, zoneId = 249, x = -37.624, y = -16.050, z = 75.681 }, { name = 'Teerth', npcId = 17739788, zoneId = 235, x = -205.190, y = -6.814, z = -56.507 } },
+        [52] = { { name = 'Gibol', npcId = 17793054, zoneId = 248, x = 13.591, y = -7.287, z = 8.569 }, { name = 'Meriri', npcId = 17764400, zoneId = 241, x = -76.471, y = -2.550, z = -128.341 } },
+        [53] = { { name = 'Cletae', npcId = 17719383, zoneId = 230, x = -189.142, y = -8.800, z = 14.449 } },
+        [54] = { { name = 'Retto-Marutto', npcId = 17764407, zoneId = 241, x = -6.142, y = -5.550, z = -132.639 } },
+        [55] = { { name = 'Odoba', npcId = 17735715, zoneId = 234, x = 108.473, y = 6.017, z = 1.089 } },
+        [56] = { { name = 'Chomo_Jinjahl', npcId = 17752140, zoneId = 238, x = -105.094, y = -2.222, z = 73.791 } },
+    },
 }
 
 return xi.worldbots.craftNpcs

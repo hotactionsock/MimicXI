@@ -491,7 +491,10 @@ auto ListBotAuctionItem(uint32 charId, uint8 location, uint8 slot, uint32 price,
         return false;
     }
 
-    sendAuction(PChar, GP_CLI_COMMAND_AUC_COMMAND::LotIn, static_cast<int8>(before),
+    // The client's work index is a Sales Status slot (0-6); listing never reads
+    // it, but the handler checks the range - and bots may list more than 7
+    // (WORLDBOTS_AH_LIST_LIMIT). Sending the count rejected every 8th+ listing.
+    sendAuction(PChar, GP_CLI_COMMAND_AUC_COMMAND::LotIn, static_cast<int8>(std::min<uint32>(before, 6)),
                 [&](GP_AUC_PARAM& param)
                 {
                     param.LotIn.LimitPrice    = price;
@@ -520,29 +523,27 @@ auto CancelBotAuction(uint32 charId, uint16 itemId, bool stack, uint32 price) ->
         return false;
     }
 
-    // Open "Sales Status" (fills the list the cancel indexes into). Its 5s
-    // throttle is a guard against client spam; a bot opens it once here.
-    PChar->m_AHHistoryTimestamp = timer::time_point::min();
-    sendAuction(PChar, GP_CLI_COMMAND_AUC_COMMAND::Info, -1, [](GP_AUC_PARAM&) {});
-
-    int8 index = -1;
-    for (std::size_t i = 0; i < PChar->m_ah_history.size() && i < 7; ++i)
-    {
-        const auto& entry = PChar->m_ah_history[i];
-        if (entry.itemid == itemId && (entry.stack != 0) == stack && entry.price == price)
-        {
-            index = static_cast<int8>(i);
-            break;
-        }
-    }
-
-    if (index < 0)
+    // The cancel indexes into the Sales Status list, which only ever holds a
+    // player's 7 oldest listings - a bot's 8th+ could never come down. So the
+    // list is just this listing (the handler deletes by item/stack/price).
+    const auto rset = db::preparedStmt("SELECT stack FROM auction_house WHERE seller = ? AND itemid = ? AND stack = ? AND price = ? AND sale = 0 LIMIT 1",
+                                       charId, itemId, stack ? 1 : 0, price);
+    if (!rset || rset->rowsCount() == 0)
     {
         return false;
     }
 
+    PChar->m_ah_history.clear();
+    PChar->m_ah_history.emplace_back(AuctionHistory_t{
+        .itemid = itemId,
+        .stack  = static_cast<uint8>(stack ? 1 : 0),
+        .price  = price,
+        .status = 0,
+    });
+    PChar->m_AHHistoryTimestamp = timer::time_point::min(); // (a real Sales Status open reloads it)
+
     const auto before = activeListingCount(charId);
-    sendAuction(PChar, GP_CLI_COMMAND_AUC_COMMAND::LotCancel, index, [](GP_AUC_PARAM&) {});
+    sendAuction(PChar, GP_CLI_COMMAND_AUC_COMMAND::LotCancel, 0, [](GP_AUC_PARAM&) {});
     if (activeListingCount(charId) >= before)
     {
         return false;

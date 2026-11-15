@@ -350,6 +350,7 @@ auto GetBotPartyAdds(uint32 charId, float radius) -> sol::table;
 auto EngageBotTarget(uint32 charId, uint32 mobId) -> bool;
 void SetBotHealing(uint32 charId, bool on);
 auto LotBotTreasure(uint32 charId) -> uint8;
+void SetBotLootClaim(uint32 charId, uint16 itemId, uint32 seconds);
 bool AcceptBotRaise(uint32 charId);
 auto HomepointBot(uint32 charId) -> bool;
 auto GetBotFreeSlots(uint32 charId) -> uint8;

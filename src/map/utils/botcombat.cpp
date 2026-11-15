@@ -508,6 +508,51 @@ void SetBotHealing(uint32 charId, bool on)
     PChar->StatusEffectContainer->AddStatusEffect(xi::StatusEffect::Healing, 0, 0, healingTickDelay, 0s);
 }
 
+// Loot claims (worldbots_bcnm.lua): the bot that spent its seals on a
+// battlefield gets the item it went in for. claimant -> { item, until }.
+namespace
+{
+struct LootClaim
+{
+    uint16 itemId;
+    time_t until;
+};
+
+std::unordered_map<uint32, LootClaim> g_lootClaims;
+
+// The pool member (if any) with a live claim on itemId.
+auto claimantOf(const std::vector<CCharEntity*>& members, uint16 itemId) -> uint32
+{
+    const time_t now = std::time(nullptr);
+    for (auto* PMember : members)
+    {
+        if (PMember == nullptr)
+        {
+            continue;
+        }
+
+        const auto it = g_lootClaims.find(PMember->id);
+        if (it != g_lootClaims.end() && it->second.itemId == itemId && now < it->second.until)
+        {
+            return PMember->id;
+        }
+    }
+
+    return 0;
+}
+} // namespace
+
+void SetBotLootClaim(uint32 charId, uint16 itemId, uint32 seconds)
+{
+    if (itemId == 0 || seconds == 0)
+    {
+        g_lootClaims.erase(charId);
+        return;
+    }
+
+    g_lootClaims[charId] = { itemId, std::time(nullptr) + static_cast<time_t>(seconds) };
+}
+
 auto LotBotTreasure(uint32 charId) -> uint8
 {
     auto* PChar = liveBot(charId);
@@ -531,6 +576,24 @@ auto LotBotTreasure(uint32 charId) -> uint8
             PChar->PTreasurePool->hasPassedItem(PChar, item.SlotID))
         {
             continue;
+        }
+
+        // Claimed (the initiator's focus item): the claimant lots top, the
+        // rest of the pool passes.
+        if (const uint32 claimant = sharedPool ? claimantOf(members, item.ID) : 0; claimant != 0)
+        {
+            if (claimant != PChar->id)
+            {
+                PChar->PTreasurePool->passItem(PChar, item.SlotID);
+                continue;
+            }
+
+            if (PChar->getStorage(LOC_INVENTORY)->GetFreeSlotsCount() > 0)
+            {
+                PChar->PTreasurePool->lotItem(PChar, item.SlotID, 1000);
+                ++lotted;
+                continue;
+            }
         }
 
         // Party etiquette: pass on gear it can't wear and scrolls it can't

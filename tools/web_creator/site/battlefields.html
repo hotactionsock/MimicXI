@@ -1,0 +1,246 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Battlefields - MimicXI</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:ital,wght@0,400;0,500;0,600;1,400&family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="styles.css">
+  <link rel="stylesheet" href="bots.css">
+  <script>window.MIMIC_API_BASE = "";</script>
+  <style>
+    .sp-sub { color: var(--ink-faint); font-size: 0.8rem; font-family: var(--mono); }
+    .bf-panel { margin-bottom: 18px; }
+    .bf-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 10px; }
+    .bf-card { border: 1px solid var(--crystal-amber-deep); border-radius: var(--radius-lg); background: var(--paper); padding: 12px 14px; display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+    .bf-card.is-watching { box-shadow: 0 0 0 2px var(--crystal-amber) inset; }
+    .bf-head { display: flex; justify-content: space-between; gap: 10px; align-items: baseline; }
+    .bf-title { font-family: var(--serif); font-size: 1.3rem; line-height: 1.15; }
+    .bf-clock { font-family: var(--mono); font-size: 0.85rem; color: var(--crystal-amber); white-space: nowrap; }
+    .bf-where { color: var(--ink-faint); font-size: 0.8rem; font-family: var(--mono); }
+    .bf-team { display: flex; flex-wrap: wrap; gap: 6px; }
+    .bf-m { display: inline-flex; gap: 6px; align-items: center; border: 1px solid var(--line); border-radius: 999px; padding: 2px 9px 2px 2px; font-size: 0.78rem; color: var(--ink); text-decoration: none; background: var(--bg-2); }
+    .bf-m .follow-av img, .bf-m .follow-av .avatar-initial { width: 24px; height: 24px; border-radius: 50%; }
+    .bf-m.is-fallen { opacity: 0.45; text-decoration: line-through; }
+    .bf-m b { font-weight: 600; }
+    .bf-actions { display: flex; gap: 6px; flex-wrap: wrap; }
+    .bf-actions .btn, .bf-actions .filter-chip { min-height: 34px; display: inline-flex; align-items: center; margin: 0; padding: 5px 12px; font-size: 0.82rem; }
+    .bf-quiet { color: var(--ink-faint); font-size: 0.9rem; }
+    .bf-rows { display: grid; gap: 4px; margin-top: 8px; }
+    .bf-row { display: flex; flex-wrap: wrap; gap: 4px 10px; align-items: baseline; font-size: 0.85rem; border-bottom: 1px solid var(--line); padding: 5px 0; }
+    .bf-tag { font-family: var(--mono); font-size: 0.72rem; text-transform: uppercase; letter-spacing: 0.08em; }
+    .bf-tag.won { color: #6fae6a; } .bf-tag.lost { color: #c7655a; } .bf-tag.abandoned, .bf-tag.travelling { color: var(--ink-faint); }
+    .bf-cols { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 0 24px; }
+    .bf-cols h3 { font-size: 0.75rem; letter-spacing: 0.14em; text-transform: uppercase; color: var(--ink-faint); margin: 14px 0 0; font-weight: 500; }
+    .bf-watch { margin: 14px 0 6px; }
+    .bf-watch-bar { display: flex; justify-content: space-between; align-items: center; gap: 10px; margin-bottom: 8px; }
+    .bf-frame { width: 100%; height: 78vh; min-height: 480px; border: 1px solid var(--line); border-radius: var(--radius-lg); background: var(--bg-2); display: block; }
+    /* Records */
+    .rec-totals { display: flex; flex-wrap: wrap; gap: 18px; margin: 4px 0 14px; }
+    .rec-total b { font-family: var(--serif); font-size: 1.6rem; display: block; line-height: 1; }
+    .rec-total span { color: var(--ink-faint); font-size: 0.72rem; letter-spacing: 0.12em; text-transform: uppercase; }
+    .rec-tools { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 12px; }
+    .rec-tools input { flex: 1 1 220px; max-width: 340px; min-height: 38px; padding: 6px 12px; border-radius: 999px; border: 1px solid var(--line); background: var(--bg-2); color: var(--ink); font: inherit; }
+    .rec-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); gap: 12px; }
+    .rec-card { border: 1px solid var(--line); border-radius: var(--radius-lg); background: var(--paper); padding: 14px; display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+    .rec-score { display: flex; gap: 14px; align-items: baseline; font-family: var(--mono); font-size: 0.85rem; }
+    .rec-bar { height: 5px; border-radius: 3px; background: #c7655a55; overflow: hidden; }
+    .rec-bar i { display: block; height: 100%; background: #6fae6a; }
+    .rec-label { font-size: 0.7rem; letter-spacing: 0.14em; text-transform: uppercase; color: var(--ink-faint); margin-bottom: 4px; }
+    .rec-line { font-size: 0.85rem; color: var(--ink-soft); }
+    .rec-line a { color: var(--ink); }
+    .rec-drops { display: flex; flex-wrap: wrap; gap: 4px; }
+    .rec-drop { border: 1px solid var(--line); border-radius: 999px; padding: 2px 9px; font-size: 0.76rem; background: var(--bg-2); }
+    .rec-drop em { font-style: normal; color: var(--ink-faint); font-family: var(--mono); }
+    .rec-lineup { display: flex; justify-content: space-between; gap: 8px; font-family: var(--mono); font-size: 0.78rem; padding: 2px 0; }
+    @media (max-width: 700px) { .bf-frame { height: 70vh; min-height: 400px; } }
+  </style>
+</head>
+<body data-screen-label="Battlefields">
+
+  <section class="page-hero">
+    <div class="container">
+      <a class="back-link" href="bots.html">&larr; Adventurers</a>
+      <span class="eyebrow">The living world</span>
+      <h1>Battlefields</h1>
+      <p class="lede">Bot teams trading Beastmen's Seals for an orb and taking on the burning circles. Watch a fight as it happens, see how each one went, and check the records: who won fastest, which lineups work, and what the Armoury Crates gave up.</p>
+      <p class="bots-hero-links"><a class="btn btn-ghost" href="chronicle.html">Chronicle &rarr;</a> <a class="btn btn-ghost" href="spotlight.html">&#9733; Spotlight &rarr;</a></p>
+    </div>
+  </section>
+
+  <section class="bots-shell">
+    <div class="container">
+      <div class="bf-panel">
+        <h2 class="section-label">In the arena</h2>
+        <div class="bf-list" id="bf-live"><p class="bf-quiet">Checking the battlefields...</p></div>
+        <div class="bf-watch" id="bf-watch" hidden>
+          <div class="bf-watch-bar"><span class="sp-sub" id="bf-watch-who"></span>
+            <button type="button" class="filter-chip" id="bf-watch-close">Close &times;</button></div>
+          <iframe id="bf-frame" class="bf-frame" title="Live view"></iframe>
+        </div>
+        <div class="bf-cols">
+          <div><h3>On the way</h3><div class="bf-rows" id="bf-way"></div></div>
+          <div><h3>Recent results</h3><div class="bf-rows" id="bf-results"></div></div>
+        </div>
+      </div>
+
+      <h2 class="section-label">Records</h2>
+      <div class="rec-totals" id="rec-totals"></div>
+      <div class="rec-tools">
+        <input type="search" id="rec-q" placeholder="Find a fight, a zone or a drop..." aria-label="Find a fight">
+        <button type="button" class="filter-chip is-active" data-sort="attempts">Most fought</button>
+        <button type="button" class="filter-chip" data-sort="rate">Best win rate</button>
+        <button type="button" class="filter-chip" data-sort="cap">Level cap</button>
+      </div>
+      <div class="rec-grid" id="rec-grid"><p class="bf-quiet">Reading the records...</p></div>
+    </div>
+  </section>
+
+  <script src="shell.js"></script>
+  <script src="tweaks.js"></script>
+  <script src="bots-common.js"></script>
+  <script>
+    (function () {
+      const B = window.MimicBots;
+      const clock = sec => { sec = Math.max(0, Math.floor(sec)); return `${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, "0")}`; };
+      const teamHtml = run => run.members.map(m => `
+        <a class="bf-m${m.fallen ? " is-fallen" : ""}" href="bot.html?id=${m.charid}" title="${m.fallen ? "Fallen" : ""}">
+          ${B.avatar(m, "follow-av")}<span><b>${B.esc(m.name)}</b> ${B.esc(m.job || "")}${m.level ? m.level : ""}${m.leader ? " &#9733;" : ""}</span></a>`).join("");
+      const where = run => [run.zone, run.area ? `arena ${run.area}` : "", run.cap ? `cap ${run.cap}` : "", run.size ? `${run.members.length}/${run.size}` : ""].filter(Boolean).join(" · ");
+      const nameLink = p => p ? `<a href="bot.html?id=${p.charid}">${B.esc(p.name)}</a>` : "?";
+
+      // ── Live: in the arena, on the way, recent results ────────────────
+      let fights = { live: [], results: [] }, watching = null;
+
+      async function fetchFights() {
+        try { fights = await B.getJson("/api/chronicle/battlefields"); } catch (_) { return; }
+        drawFights();
+      }
+
+      function drawFights() {
+        const fighting = fights.live.filter(r => r.phase === "fighting");
+        const way = fights.live.filter(r => r.phase !== "fighting");
+        document.getElementById("bf-live").innerHTML = fighting.map(r => `
+          <div class="bf-card${watching === r.leader ? " is-watching" : ""}">
+            <div class="bf-head"><span class="bf-title">${B.esc(r.title)}</span>
+              <span class="bf-clock" data-since="${r.entered}">${clock(Date.now() / 1000 - r.entered)}</span></div>
+            <div class="bf-where">${B.esc(where(r))}</div>
+            <div class="bf-team">${teamHtml(r)}</div>
+            <div class="bf-actions">
+              <button type="button" class="filter-chip" data-watch-fight="${r.leader}">&#9654; Watch</button>
+              <a class="btn btn-ghost" href="watch.html?id=${(r.members.find(m => !m.fallen) || r.members[0]).charid}">Full view</a>
+            </div>
+          </div>`).join("") || `<p class="bf-quiet">No bot team is in a battlefield right now${way.length ? ` - ${way.length} on the way` : ""}.</p>`;
+        document.getElementById("bf-way").innerHTML = way.map(r => `
+          <div class="bf-row"><span class="bf-tag travelling">on the way</span><b>${B.esc(r.title)}</b>
+            <span class="sp-sub">${B.esc(r.zone || "")} · ${r.members.length} · ${B.esc(r.members[0] ? r.members[0].name : "")}'s team</span></div>`).join("")
+          || `<p class="bf-quiet">Nobody.</p>`;
+        document.getElementById("bf-results").innerHTML = fights.results.map(r => `
+          <div class="bf-row"><span class="bf-tag ${r.phase}">${r.phase}</span><b>${B.esc(r.title)}</b>
+            <span class="sp-sub">${B.esc(r.members[0] ? r.members[0].name : "")}'s team${r.phase === "won" && r.minutes != null ? ` · ${r.minutes} min` : ""}${r.reason && r.phase !== "won" ? ` · ${B.esc(r.reason)}` : ""} · <time data-ts="${r.ended}">${B.ago(r.ended)}</time></span>${(r.spoils || []).length ? `
+            <span class="sp-sub">Crate: ${r.spoils.map(s => `${B.esc(s.item)} (${B.esc(s.name)})`).join(", ")}</span>` : ""}</div>`).join("")
+          || `<p class="bf-quiet">None yet.</p>`;
+      }
+
+      function watchFight(leader) {
+        const r = fights.live.find(x => x.leader === leader);
+        if (!r) { return; }
+        const m = r.members.find(x => !x.fallen) || r.members[0];
+        watching = leader;
+        const frame = document.getElementById("bf-frame");
+        if (!frame.src.includes(`id=${m.charid}&`)) { frame.src = `watch.html?id=${m.charid}&embed=1`; }
+        document.getElementById("bf-watch-who").textContent = `Watching ${m.name} in ${r.title} (${r.zone}, arena ${r.area})`;
+        const box = document.getElementById("bf-watch");
+        box.hidden = false;
+        drawFights();
+        window.scrollTo({ top: box.offsetTop - 90, behavior: "smooth" });
+      }
+
+      // ── Records ────────────────────────────────────────────────────────
+      let records = [], sort = "attempts";
+
+      async function fetchRecords() {
+        try {
+          const d = await B.getJson("/api/chronicle/battlefield-records");
+          records = d.fights || [];
+          const t = d.totals || {};
+          document.getElementById("rec-totals").innerHTML = [
+            [t.runs, "runs"], [t.won, "won"], [t.lost, "lost"], [t.fights, "fights tried"], [t.drops, "crate drops"],
+          ].map(([n, l]) => `<div class="rec-total"><b>${Number(n || 0).toLocaleString()}</b><span>${l}</span></div>`).join("");
+          drawRecords();
+        } catch (_) {
+          document.getElementById("rec-grid").innerHTML = `<p class="bf-quiet">The records are unavailable right now.</p>`;
+        }
+      }
+
+      function drawRecords() {
+        const q = document.getElementById("rec-q").value.trim().toLowerCase();
+        let shown = records.filter(f => !q || f.title.toLowerCase().includes(q) || (f.zone || "").toLowerCase().includes(q)
+          || f.drops.some(d => d.item.toLowerCase().includes(q)));
+        const rate = f => f.win_rate == null ? -1 : f.win_rate;
+        shown = shown.slice().sort(sort === "rate" ? (a, b) => rate(b) - rate(a) || b.attempts - a.attempts
+          : sort === "cap" ? (a, b) => (a.cap || 0) - (b.cap || 0) || a.title.localeCompare(b.title)
+          : (a, b) => b.attempts - a.attempts || a.title.localeCompare(b.title));
+        document.getElementById("rec-grid").innerHTML = shown.map(f => {
+          const decided = f.won + f.lost;
+          const fast = f.fastest;
+          return `
+          <article class="rec-card">
+            <div>
+              <div class="bf-head"><span class="bf-title">${B.esc(f.title)}</span>
+                ${f.win_rate != null ? `<span class="bf-clock">${f.win_rate}% won</span>` : ""}</div>
+              <div class="bf-where">${B.esc([f.zone, f.cap ? `cap ${f.cap}` : "", f.size ? `${f.size} members` : "", f.seals ? `${f.seals} seals` : ""].filter(Boolean).join(" · "))}</div>
+            </div>
+            <div>
+              <div class="rec-score"><span class="bf-tag won">${f.won} won</span><span class="bf-tag lost">${f.lost} lost</span>${f.abandoned ? `<span class="bf-tag abandoned">${f.abandoned} called off</span>` : ""}</div>
+              ${decided ? `<div class="rec-bar" style="margin-top:6px"><i style="width:${Math.round(100 * f.won / decided)}%"></i></div>` : ""}
+            </div>
+            ${fast ? `<div><div class="rec-label">Fastest win</div>
+              <div class="rec-line"><b>${clock(fast.secs)}</b> by ${fast.members.map(nameLink).join(", ")}${fast.lineup ? `<br><span class="sp-sub">${B.esc(fast.lineup)}</span>` : ""}
+              <span class="sp-sub"> · <time data-ts="${fast.ts}">${B.ago(fast.ts)}</time></span></div></div>` : ""}
+            ${f.top.length ? `<div><div class="rec-label">Most wins</div>
+              <div class="rec-line">${f.top.map(p => `${nameLink(p)} (${p.wins})`).join(", ")}</div></div>` : ""}
+            ${f.lineups.length ? `<div><div class="rec-label">Lineups</div>
+              ${f.lineups.map(l => `<div class="rec-lineup"><span>${B.esc(l.lineup)}</span><span><span class="bf-tag won">${l.won}W</span> <span class="bf-tag lost">${l.lost}L</span></span></div>`).join("")}</div>` : ""}
+            ${f.drops.length ? `<div><div class="rec-label">Crate drops</div>
+              <div class="rec-drops">${f.drops.map(d => `<span class="rec-drop">${B.esc(d.item)} <em>${d.count}${f.won > 1 ? ` · ${d.rate}%` : ""}</em></span>`).join("")}</div></div>` : ""}
+            ${f.focus.length ? `<div><div class="rec-label">Went in for</div>
+              <div class="rec-line">${f.focus.map(x => `${B.esc(x.item)} (${x.runs})`).join(", ")}</div></div>` : ""}
+            ${f.last ? `<div class="sp-sub">Last: <span class="bf-tag ${f.last.phase}">${f.last.phase}</span> · ${f.last.leader ? `${B.esc(f.last.leader.name)}'s team · ` : ""}<time data-ts="${f.last.ts}">${B.ago(f.last.ts)}</time></div>` : ""}
+          </article>`;
+        }).join("") || `<p class="bf-quiet">${records.length ? "No fight matches that." : "No battlefield has been fought yet."}</p>`;
+      }
+
+      document.getElementById("rec-q").addEventListener("input", drawRecords);
+      document.addEventListener("click", ev => {
+        const fight = ev.target.closest("[data-watch-fight]");
+        if (fight) { watchFight(Number(fight.dataset.watchFight)); return; }
+        if (ev.target.closest("#bf-watch-close")) {
+          watching = null;
+          document.getElementById("bf-watch").hidden = true;
+          document.getElementById("bf-frame").src = "about:blank";
+          drawFights();
+          return;
+        }
+        const s = ev.target.closest("[data-sort]");
+        if (s) {
+          sort = s.dataset.sort;
+          document.querySelectorAll("[data-sort]").forEach(b => b.classList.toggle("is-active", b === s));
+          drawRecords();
+        }
+      });
+
+      setInterval(() => document.querySelectorAll(".bf-clock[data-since]").forEach(el => {
+        el.textContent = clock(Date.now() / 1000 - Number(el.dataset.since));
+      }), 1000);
+      setInterval(() => B.refreshTimes(document), 30000);
+      fetchFights();
+      fetchRecords();
+      setInterval(fetchFights, 10000);
+      setInterval(fetchRecords, 120000);
+    })();
+  </script>
+</body>
+</html>

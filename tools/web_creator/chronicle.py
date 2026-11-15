@@ -8,7 +8,8 @@ board - all read from the bots' event log (world_bot_log).
     GET /api/chronicle/hunts        NM camps now, recent kills and lost claims
 
 Only headline-worthy things make the feed: a party wipe, levels 40+, an NM
-beaten that dropped gear, a new job or second career, friendships and
+beaten that dropped gear, a battlefield won (and what its Armoury Crate gave)
+or lost, a new job or second career, friendships and
 rivalries, linkshells founded, celebrations and Hall of Fame places. Everyday
 things (a gold casket, a level 12) would drown it.
 """
@@ -173,6 +174,28 @@ def _news(cur):
             spoils = '; '.join('{} got the {}'.format(people[c]['name'], item) for c, item in got if c in people)
             add(g['last'], 'nm', '{} defeated {} - {}'.format(_names(names), g['key'], spoils), ids)
 
+    # Battlefields: won (with the Armoury Crate's spoils) or lost.
+    for r in _bcnm_finished(cur, since):
+        if r['phase'] not in ('won', 'lost'):
+            continue
+        people = _people(cur, r['members'])
+        names = _names([people[c]['name'] for c in r['members'] if c in people])
+        where = '{} at {}'.format(r['title'], r['zone']) if r['zone'] else r['title']
+        if r['phase'] == 'lost':
+            add(r['ended'], 'battlefield', '{} fell in {}'.format(names, where), r['members'])
+            continue
+        text = '{} won {}'.format(names, where)
+        by = {}
+        for s in r['spoils']:
+            if s['charid'] in people:
+                by.setdefault(s['charid'], []).append(s['item'])
+        spoils = ['{} got the {}'.format(people[c]['name'], _names(got)) for c, got in by.items()]
+        if spoils:
+            text += ' - ' + '; '.join(spoils)
+        if r['focus'] and not any(s['focus'] for s in r['spoils']):
+            text += ' (no {} this time)'.format(r['focus'])
+        add(r['ended'], 'battlefield', text, r['members'])
+
     # Gatherings: one headline each, once a few have turned up.
     cur.execute("SELECT ts, charid, data FROM world_bot_log WHERE ts >= ? AND event = 'gathering' ORDER BY ts", (since,))
     gatherings = {}
@@ -206,7 +229,7 @@ def _news(cur):
     for i in items:
         i['people'] = [people[c] for c in dict.fromkeys(i['charids']) if c in people]
         del i['charids']
-    return {'items': items, 'now': int(time.time())}
+    return {'items': items, 'crate': _crate_drops(cur, since), 'now': int(time.time())}
 
 
 @chronicle.route('/api/chronicle/news')
@@ -554,6 +577,140 @@ def _bf_title(name):
     return ' '.join(w if (i and w in SMALL_WORDS) else w.capitalize() for i, w in enumerate(words) if w)
 
 
+CRATE_AFTER_SEC = 90   # the crate's items reach the winners within this of the result (lotting)
+CRATE_SHOWN     = 30
+
+
+def _bcnm_finished(cur, since):
+    """Battlefield runs that ended since `since`, oldest first: {leader, title,
+    zone, members, focus, phase ('won', 'lost', 'abandoned'), entered, ended,
+    spoils: [{charid, item, item_id, focus}]} - what the Armoury Crate gave
+    (the items its members obtained between entering and just after the
+    result: nothing drops in an arena but the crate)."""
+    cur.execute('SELECT ts, charid, event, data FROM world_bot_log WHERE ts >= ? AND event IN (%s) ORDER BY id'
+                % ','.join('?' * len(BCNM_EVENTS)), (since - BCNM_RUN_MAX_SEC,) + BCNM_EVENTS)
+    current, finished = {}, []
+    for ts, leader, event, raw in cur.fetchall():
+        d = _data(raw)
+        run = current.get(leader)
+        if event == 'bcnm_set_off' or run is None:
+            run = {'leader': leader, 'key': d.get('name') or '', 'title': _bf_title(d.get('name')), 'zone': d.get('zone', ''),
+                   'cap': d.get('cap'), 'size': d.get('size'), 'seals': d.get('seals'), 'auto': bool(d.get('auto')),
+                   'members': [int(x) for x in str(d.get('member_ids') or leader).split(',') if x.strip().isdigit()],
+                   'focus': d.get('focus') if event == 'bcnm_set_off' else None, 'entered': None, 'spoils': [], 'jobs': None}
+            current[leader] = run
+        if d.get('jobs'):
+            # main/sub per member, as when it went in (the latest event's).
+            run['jobs'] = [tuple(int(p) for p in j.split('/')) for j in str(d['jobs']).split(',') if '/' in j]
+        if event == 'bcnm_entered':
+            run['entered'] = ts
+        elif event in BCNM_ENDED:
+            run.update(phase=event[5:], ended=ts, reason=d.get('reason'))
+            current.pop(leader)
+            if ts >= since:
+                finished.append(run)
+
+    # The crate's spoils, one query per win (all-time records cover many days).
+    for r in finished:
+        if r['phase'] != 'won' or not r['entered'] or not r['members']:
+            continue
+        cur.execute("SELECT charid, JSON_VALUE(data, '$.item'), JSON_VALUE(data, '$.item_id') FROM world_bot_log "
+                    "WHERE event = 'obtained' AND ts BETWEEN ? AND ? AND charid IN (%s) ORDER BY id" % ','.join('?' * len(r['members'])),
+                    (r['entered'], r['ended'] + CRATE_AFTER_SEC) + tuple(r['members']))
+        focus = (r['focus'] or '').lower()
+        for cid, item, item_id in cur.fetchall():
+            if item:
+                r['spoils'].append({'charid': cid, 'item': item, 'item_id': int(item_id or 0),
+                                    'focus': bool(focus) and item.lower() == focus})
+    return finished
+
+
+def _lineup(run):
+    """'PLD/WAR WHM/BLM BLM/RDM' - main jobs sorted (tank, healer...), or None."""
+    import bots as bots_module
+    if not run.get('jobs'):
+        return None
+    jobs = sorted(run['jobs'], key=lambda j: (LINEUP_ORDER.index(j[0]) if j[0] in LINEUP_ORDER else 99, j[1]))
+    return ' '.join(bots_module._abbr(m) + ('/' + bots_module._abbr(s) if s else '') for m, s in jobs)
+
+
+# Tanks, healers, support, then the rest - how a lineup reads.
+LINEUP_ORDER = [7, 13, 3, 5, 10, 20, 15, 4, 17, 19]
+
+
+def _bcnm_records(cur):
+    """Every battlefield bots have tried, all time: results, the fastest win
+    (and who), the lineups that won and lost, and what the crate gave."""
+    runs = _bcnm_finished(cur, 0)
+    fights = {}
+    for r in runs:
+        f = fights.setdefault(r['key'], {'key': r['key'], 'title': r['title'], 'zone': r['zone'], 'cap': r['cap'], 'size': r['size'],
+                                         'seals': r['seals'], 'won': 0, 'lost': 0, 'abandoned': 0, 'fastest': None, 'last': None,
+                                         'drops': {}, 'lineups': {}, 'winners': {}, 'focus': {}})
+        f[r['phase']] = f.get(r['phase'], 0) + 1
+        f['last'] = {'phase': r['phase'], 'ts': r['ended'], 'leader': r['leader']}
+        if r['focus']:
+            f['focus'][r['focus']] = f['focus'].get(r['focus'], 0) + 1
+        lineup = _lineup(r)
+        if lineup and r['phase'] in ('won', 'lost'):
+            l = f['lineups'].setdefault(lineup, {'lineup': lineup, 'won': 0, 'lost': 0})
+            l[r['phase']] += 1
+        if r['phase'] != 'won':
+            continue
+        for c in r['members']:
+            f['winners'][c] = f['winners'].get(c, 0) + 1
+        for s in r['spoils']:
+            f['drops'][s['item']] = f['drops'].get(s['item'], 0) + 1
+        if r['entered']:
+            secs = r['ended'] - r['entered']
+            if f['fastest'] is None or secs < f['fastest']['secs']:
+                f['fastest'] = {'secs': secs, 'ts': r['ended'], 'members': r['members'], 'lineup': lineup}
+
+    ids = set()
+    for f in fights.values():
+        if f['fastest']:
+            ids.update(f['fastest']['members'])
+        if f['last']:
+            ids.add(f['last']['leader'])
+        f['top'] = sorted(f['winners'].items(), key=lambda kv: -kv[1])[:3]
+        ids.update(c for c, _ in f['top'])
+    people = _people(cur, ids)
+
+    out = []
+    for f in fights.values():
+        decided = f['won'] + f['lost']
+        if f['fastest']:
+            f['fastest']['members'] = [people[c] for c in f['fastest']['members'] if c in people]
+        if f['last']:
+            f['last']['leader'] = people.get(f['last']['leader'])
+        f['attempts'] = decided + f['abandoned']
+        f['win_rate'] = round(100.0 * f['won'] / decided) if decided else None
+        f['drops'] = [{'item': k, 'count': v, 'rate': round(100.0 * v / f['won']) if f['won'] else 0}
+                      for k, v in sorted(f['drops'].items(), key=lambda kv: (-kv[1], kv[0]))]
+        f['lineups'] = sorted(f['lineups'].values(), key=lambda l: (-l['won'], l['lost']))[:4]
+        f['top'] = [dict(people[c], wins=n) for c, n in f['top'] if c in people]
+        f['focus'] = [{'item': k, 'runs': v} for k, v in sorted(f['focus'].items(), key=lambda kv: -kv[1])][:3]
+        del f['winners']
+        out.append(f)
+    out.sort(key=lambda f: (-f['attempts'], f['title']))
+    totals = {'runs': sum(f['attempts'] for f in out), 'won': sum(f['won'] for f in out), 'lost': sum(f['lost'] for f in out),
+              'fights': len(out), 'drops': sum(d['count'] for f in out for d in f['drops'])}
+    return {'fights': out, 'totals': totals, 'now': int(time.time())}
+
+
+def _crate_drops(cur, since):
+    """The Armoury Crate drops of recent wins, newest first."""
+    runs = [r for r in _bcnm_finished(cur, since) if r['spoils']]
+    drops = [dict(s, ts=r['ended'], title=r['title'], zone=r['zone'], leader=s['charid'] == r['leader'])
+             for r in runs for s in r['spoils']]
+    drops.sort(key=lambda d: -d['ts'])
+    drops = drops[:CRATE_SHOWN]
+    people = _people(cur, [d['charid'] for d in drops])
+    for d in drops:
+        d['person'] = people.get(d.pop('charid'))
+    return [d for d in drops if d['person']]
+
+
 def _battlefields(cur):
     now = int(time.time())
     cur.execute('SELECT ts, charid, event, message, data FROM world_bot_log WHERE ts >= ? AND event IN (%s) ORDER BY id'
@@ -613,6 +770,11 @@ def _battlefields(cur):
                                fallen=(r['leader'], cid) in fallen, leader=cid == r['leader']) for cid in r['members']]
         return out
 
+    # What each recent win's crate gave.
+    spoils = {(r['leader'], r['ended']): r['spoils'] for r in _bcnm_finished(cur, now - BCNM_WINDOW_SEC)}
+    for r in results:
+        r['spoils'] = [dict(s, name=people.get(s['charid'], {}).get('name', '')) for s in spoils.get((r['leader'], r.get('ended')), [])]
+
     live.sort(key=lambda r: (r['phase'] != 'fighting', -(r['entered'] or r['since'] or 0)))
     return {'now': now, 'live': [shape(r) for r in live], 'results': [shape(r) for r in results]}
 
@@ -620,6 +782,11 @@ def _battlefields(cur):
 @chronicle.route('/api/chronicle/battlefields')
 def api_battlefields():
     return jsonify(_cached('battlefields', _battlefields, ttl=10))
+
+
+@chronicle.route('/api/chronicle/battlefield-records')
+def api_battlefield_records():
+    return jsonify(_cached('battlefield-records', _bcnm_records, ttl=120))
 
 
 @chronicle.route('/api/chronicle/spotlight')

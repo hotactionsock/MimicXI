@@ -23,6 +23,7 @@
 
 #include "common/database.h"
 #include "common/logging.h"
+#include "lua/luautils.h"
 
 #include "ai/ai_container.h"
 #include "ai/controllers/world_bot_controller.h"
@@ -83,11 +84,19 @@ void loadRecipes()
 
     const auto rset = db::preparedStmt("SELECT ID, Desynth, KeyItem, Wood, Smith, Gold, Cloth, Leather, Bone, Alchemy, Cook, Crystal, "
                                        "Ingredient1, Ingredient2, Ingredient3, Ingredient4, Ingredient5, Ingredient6, Ingredient7, Ingredient8, "
-                                       "Result, ResultQty FROM synth_recipes");
+                                       "Result, ResultQty, IFNULL(content_tag, '') AS content_tag FROM synth_recipes");
     FOR_DB_MULTIPLE_RESULTS(rset)
     {
         const auto result = rset->get<uint16>("Result");
         if (rset->get<uint8>("Desynth") != 0)
+        {
+            continue;
+        }
+
+        // Content that's off on this server (SoA, Abyssea...): the synthesis
+        // refuses those recipes (synthutils::resolveRecipe) - bots picked
+        // them anyway and sat there unable to make anything.
+        if (const auto tag = rset->get<std::string>("content_tag"); !tag.empty() && !luautils::IsContentEnabled(tag))
         {
             continue;
         }

@@ -41,7 +41,7 @@
   function renderHeader() {
     const navLinks = PAGES.map(p => {
       // A bot's own page, its live view, the leaderboards and linkshells count as the Adventurers section.
-      const page = ["bot.html", "leaderboards.html", "hall-of-fame.html", "watch.html", "linkshells.html", "linkshell.html", "chronicle.html", "hunts.html", "friends.html", "spotlight.html"].includes(here) ? "bots.html" : here;
+      const page = ["bot.html", "leaderboards.html", "hall-of-fame.html", "watch.html", "linkshells.html", "linkshell.html", "chronicle.html", "hunts.html", "friends.html", "spotlight.html", "battlefields.html"].includes(here) ? "bots.html" : here;
       const cls = p.href.toLowerCase() === page ? "active" : "";
       return `<a href="${p.href}" class="nav-link ${cls}">${p.label}</a>`;
     }).join("");
