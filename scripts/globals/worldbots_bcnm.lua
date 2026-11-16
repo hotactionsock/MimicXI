@@ -206,6 +206,44 @@ local function islandAt(zoneId, pos)
     return r and r.fromIsland or 0
 end
 
+-- Can `p` be walked to straight from `from`? The navmesh route between them
+-- exists and isn't much longer than the straight line. A random point a few
+-- yalms from a door can sit just over a fence or a wall - the same navmesh
+-- piece (it joins up the long way round), but put there a bot is on the
+-- wrong side of Ghelsba's palisade from the Hut Door.
+local function directlyReachable(zoneId, from, p)
+    if not GetBotNavRoute then
+        return true
+    end
+
+    local r = GetBotNavRoute(zoneId, from.x, from.y, from.z, p.x, p.y, p.z)
+    if r == nil or r.route == nil then
+        return false
+    end
+
+    local walked, at = 0, from
+    for _, corner in ipairs(r.route) do
+        walked = walked + dist(at, corner)
+        at     = corner
+    end
+
+    return walked <= dist(from, p) * 1.5 + 2
+end
+
+-- A random point within `radius` of `spot` that's directly reachable from it
+-- (see above); the spot itself if none turns up.
+function bcnm.nearSpot(zoneId, spot, radius)
+    local zone = GetZone(zoneId)
+    for _ = 1, 12 do
+        local p = zone and zone:getRandomNavmeshPoint(spot, radius) or nil
+        if p and directlyReachable(zoneId, spot, p) then
+            return p
+        end
+    end
+
+    return spot
+end
+
 -- A standing spot near `near` on the arena floor - the navmesh piece the
 -- monsters (at `floor`) are on. A random point by the exit circle could land
 -- on a ledge of its own: Swiftwind stood on one, 24 yalms from the crabs
@@ -216,7 +254,7 @@ function bcnm.floorSpot(zoneId, near, floor, radius)
     local island = islandAt(zoneId, floor)
     for _ = 1, 12 do
         local p = zone and zone:getRandomNavmeshPoint(near, radius) or nil
-        if p and (island == 0 or islandAt(zoneId, p) == island) then
+        if p and (island == 0 or islandAt(zoneId, p) == island) and directlyReachable(zoneId, near, p) then
             return p
         end
     end
@@ -894,7 +932,7 @@ function bcnm.step(bot, charId, state, now, zoneId)
         if dist(npcPos(bot), spot) > GATHER_YALMS * 0.6 then
             if now >= (state.bcnmWalkAt or 0) then
                 state.bcnmWalkAt = now + 3
-                local p = bot:getZone():getRandomNavmeshPoint(spot, 4) or spot
+                local p = bcnm.nearSpot(zoneId, spot, 4)
                 WalkBotTo(charId, p.x, p.y, p.z)
             end
 
@@ -1086,7 +1124,7 @@ function bcnm.afterStep(bot, charId, state, now)
         after.clearAt = now + AFTER_WATCH_SEC
         local spot = bot:getZoneID() == after.zoneId and entrancePos(after.entryId and bcnm.catalogue()[after.entryId] or after.zoneId)
         if spot then
-            local pt = bot:getZone():getRandomNavmeshPoint(spot, 5) or spot
+            local pt = bcnm.nearSpot(bot:getZoneID(), spot, 5)
             bot:setPos(pt.x, pt.y, pt.z, bot:getRotPos())
         end
 

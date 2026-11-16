@@ -23,8 +23,10 @@ commandObj.onTrigger = function(player, costumeId)
         return
     end
 
-    -- put on costume
+    -- put on costume - kept across zone changes (xi.player.onGameIn puts it
+    -- back: a spectator camera's invisible costume 50 must survive zoning)
     player:setCostume(costumeId)
+    player:setCharVar('GMCostume', costumeId)
 end
 
 return commandObj

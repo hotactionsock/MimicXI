@@ -80,6 +80,17 @@ auto offsetZone(const xi::ZoneId base, const int32 offset) -> xi::ZoneId
 
 void GP_CLI_COMMAND_MAPRECT::process(MapSession* PSession, CCharEntity* PChar) const
 {
+    // A spectator camera (botcam: a GM following a world bot) never takes a
+    // zone line itself - it runs into one right behind the bot, and the
+    // server's own zone-follow (scripts/globals/botcam.lua) moves it instead.
+    // Refused silently: position reset, no "could not enter".
+    if (PChar->GetLocalVar("BotcamSpectator") != 0)
+    {
+        PChar->pushPacket<GP_SERV_COMMAND_WPOS2>(PChar, PChar->loc.p, POSMODE::RESET);
+        PChar->status = xi::Status::Normal;
+        return;
+    }
+
     const auto startingZone = PChar->getZone();
     auto       startingPos  = PChar->loc.p;
 

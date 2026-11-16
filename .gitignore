@@ -286,3 +286,13 @@ tools/web_creator/.flask_secret
 
 # World bot zone walking legs (botutils route costs, regenerated)
 cache/
+
+# The live camera (tools/stream): downloaded binaries, TLS keys, logs, and
+# generated line-of-sight meshes - see tools/stream/README.md
+tools/stream/bin/
+tools/stream/download/
+tools/stream/*.key
+tools/stream/*.crt
+tools/stream/*.log
+tools/stream/spectator.stop
+losmeshes/

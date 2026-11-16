@@ -282,6 +282,24 @@ xi.player.onGameIn = function(player, firstLogin, zoning)
         player:setGMHidden(true)
     end
 
+    -- The live camera's spectator character: hide, GM level, costume, director
+    -- (scripts/globals/botcam.lua) - its client types nothing.
+    if xi.botcam and xi.botcam.onGameIn then
+        xi.botcam.onGameIn(player)
+    end
+
+    -- !costume (kept across zone changes - the spectator camera's costume 50)
+    -- (setCostume is ignored while still arriving - status Disappear - which
+    -- is when this runs: put it back just after, twice to be sure.)
+    local costume = player:getCharVar('GMCostume')
+    if costume > 0 then
+        for _, ms in ipairs({ 500, 2000 }) do
+            player:timer(ms, function(playerArg)
+                playerArg:setCostume(costume)
+            end)
+        end
+    end
+
     -- remember time player zoned in (e.g., to support zone-in delays)
     player:setLocalVar('ZoneInTime', GetSystemTime())
     player:setLocalVar('ZoningIn', 1)

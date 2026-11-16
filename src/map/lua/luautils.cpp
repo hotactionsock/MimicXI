@@ -373,6 +373,7 @@ void init(IPP mapIPP, bool isRunningInCI)
     lua.set_function("SetBotHealing", &luautils::SetBotHealing);
     lua.set_function("LotBotTreasure", &luautils::LotBotTreasure);
     lua.set_function("SetBotLootClaim", &luautils::SetBotLootClaim);
+    lua.set_function("GetCamClearance", &luautils::GetCamClearance);
     lua.set_function("AcceptBotRaise", &luautils::AcceptBotRaise);
     lua.set_function("HomepointBot", &luautils::HomepointBot);
     lua.set_function("GetBotFreeSlots", &luautils::GetBotFreeSlots);
@@ -3011,6 +3012,60 @@ void SetBotHealing(uint32 charId, bool on)
 void SetBotLootClaim(uint32 charId, uint16 itemId, uint32 seconds)
 {
     botutils::SetBotLootClaim(charId, itemId, seconds);
+}
+
+// Spectator camera (botcam): how far a camera can sit from a point before
+// the zone's line-of-sight mesh gets in the way. For `count` directions
+// round (x, y, z) - y is height, negative up - each ray rises `height` over
+// `maxDist`; returns the clear distance per direction (binary search on
+// rayIntersect, the check mobs use for line of sight). Angle i is
+// 2*pi*i/count, x += cos, z += sin.
+auto GetCamClearance(uint16 zoneId, float x, float y, float z, float height, float maxDist, uint8 count) -> sol::table
+{
+    TracyZoneScoped;
+
+    auto result = lua.create_table();
+    auto* PZone = zoneutils::GetZone(static_cast<xi::ZoneId>(zoneId));
+    if (PZone == nullptr || PZone->xiMesh() == nullptr || count == 0 || maxDist <= 0.0f)
+    {
+        return result;
+    }
+
+    const auto* mesh  = PZone->xiMesh();
+    const Vector3 src = { x, y, z };
+    for (uint8 i = 0; i < count; ++i)
+    {
+        const float a  = 6.2831853f * static_cast<float>(i) / static_cast<float>(count);
+        const float dx = std::cos(a);
+        const float dz = std::sin(a);
+        auto pointAt   = [&](float d)
+        {
+            return Vector3{ x + dx * d, y - height * (d / maxDist), z + dz * d };
+        };
+
+        float clear = maxDist;
+        if (mesh->rayIntersect(src, pointAt(maxDist)))
+        {
+            float lo = 0.0f;
+            float hi = maxDist;
+            for (int step = 0; step < 6; ++step)
+            {
+                const float mid = (lo + hi) * 0.5f;
+                if (mesh->rayIntersect(src, pointAt(mid)))
+                {
+                    hi = mid;
+                }
+                else
+                {
+                    lo = mid;
+                }
+            }
+            clear = lo;
+        }
+        result[i + 1] = clear;
+    }
+
+    return result;
 }
 
 uint8 LotBotTreasure(uint32 charId)

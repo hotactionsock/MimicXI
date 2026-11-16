@@ -1337,6 +1337,19 @@ commandObj.onTrigger = function(player, args)
             pop.standby, pop.resting, pop.early))
     elseif sub == 'sponsor' then
         sponsorCommand(player, rest)
+    elseif sub == 'cam' then
+        -- !worldbot cam <charid> [by <who>]: the spectator camera (botcam.lua) -
+        -- the website's director and sponsors' picks. Bare: what's on camera.
+        local id, who = rest:match('^(%d+)%s*(.*)$')
+        if id == nil then
+            local cur = xi.botcam and xi.botcam.current
+            player:printToPlayer(cur and string.format('cam: on %d since %d (%s).', cur.charId, cur.since, cur.who) or 'cam: nothing on camera.')
+            return
+        end
+        who = (who or ''):gsub('^by%s+', '')
+        for _, line in ipairs(xi.botcam.camera(tonumber(id), who)) do
+            player:printToPlayer(line)
+        end
     elseif sub == 'list' then
         local bots = GetBotList()
         if #bots == 0 then

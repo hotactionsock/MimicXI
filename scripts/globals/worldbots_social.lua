@@ -286,7 +286,12 @@ function social.tick(bot, charId, state, now, inCity)
 
     -- A real player walking by: maybe wave.
     for _, playerId in ipairs(GetRealPlayersNearBot(charId, WAVE_RADIUS_YALMS)) do
-        if now >= (s.wavedAt[playerId] or 0) then
+        -- (Not at a GM-hidden player - a spectator camera, or a GM about:
+        -- the wave would give them away.)
+        local player = GetPlayerByID(playerId)
+        if player and player:getGMHidden() then
+            s.wavedAt[playerId] = now + WAVE_SAME_PLAYER_SEC
+        elseif now >= (s.wavedAt[playerId] or 0) then
             s.wavedAt[playerId] = now + WAVE_SAME_PLAYER_SEC
             if math.randomFloat(0, 1) < WAVE_CHANCE then
                 social.emote(bot, charId, state, now, 'WAVE', playerId)

@@ -3018,6 +3018,11 @@ xi.worldbots.onZoneTick = function(zone, bots)
     -- Group party seekers (throttled globally - whichever zone ticks first).
     xi.worldbots.party.matchmake(now)
 
+    -- Spectator cameras watching a bot in this zone (botcam.lua).
+    if xi.botcam and xi.botcam.zoneTick then
+        xi.botcam.zoneTick(zone)
+    end
+
     for _, bot in ipairs(bots) do
         local charId = bot:getID()
         local state  = getState(charId, now)

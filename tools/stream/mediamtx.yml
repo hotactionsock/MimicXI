@@ -1,0 +1,33 @@
+# MediaMTX for the Spotlight live camera (tools/stream/README.md).
+#
+# Local only: ffmpeg publishes the spectator client's window over RTSP, and
+# MediaMTX turns it into HLS - which only the website reads (it proxies
+# /live/... to viewers through its own public port, tools/web_creator/camera.py).
+# Nothing here listens beyond 127.0.0.1.
+# (Everything not set falls back to MediaMTX's defaults - mediamtx.default.yml.)
+
+logLevel: warn
+
+api: false
+metrics: false
+pprof: false
+playback: false
+rtmp: false
+webrtc: false
+srt: false
+
+rtsp: true
+rtspTransports: [tcp]
+rtspAddress: 127.0.0.1:8554
+
+hls: true
+hlsAddress: 127.0.0.1:8888
+hlsAllowOrigins: ["*"]
+hlsAlwaysRemux: true      # keep segments ready so a viewer starts at once
+hlsVariant: mpegts        # plain HLS: plays everywhere (hls.js, Safari), ~4-8s behind live
+hlsSegmentCount: 6
+hlsSegmentDuration: 1s
+
+paths:
+  cam:
+    source: publisher

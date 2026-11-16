@@ -1,0 +1,24 @@
+##########################################################################
+# MimicXI - the live camera's spectator client (unattended).
+# Boot profile: config\boot\mimicxi-spectator.ini (started by
+# MimicXI\tools\stream\spectator.ps1). Nothing on screen but the game world:
+# no interface addons here.
+##########################################################################
+
+# --- Plugins ---
+/load addons
+/load thirdparty
+
+# --- Addons ---
+# Picks the character on the select screen. The slot counts from 0: 0 is the
+# FIRST character on the account (the addon writes it straight into the
+# game's list position - 1 would pick a second character, and hang at the
+# select screen when there's only one).
+/addon load autologin 0
+
+# The camera itself: in spectator mode it types nothing - the server sets the
+# character up (hidden, ignored by mobs, invisible) and tells it which bot to
+# watch; the game's own interface is hidden once after login.
+/addon load botcam
+/wait 1
+/botcam spectator

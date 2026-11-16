@@ -22,6 +22,7 @@ from linkshells import linkshells as linkshells_blueprint
 from sponsor_gear import sponsor_gear as sponsor_gear_blueprint
 from hall_of_fame import hall as hall_of_fame_blueprint
 from chronicle import chronicle as chronicle_blueprint
+from camera import camera as camera_blueprint
 
 app = Flask(__name__)
 app.register_blueprint(bots_blueprint)  # /bots, /api/bots - world bots and their activity log
@@ -32,6 +33,7 @@ app.register_blueprint(linkshells_blueprint)  # /api/linkshells - bots' social c
 app.register_blueprint(sponsor_gear_blueprint)  # sponsors' item tags and gear sets (sponsor_gear.py)
 app.register_blueprint(hall_of_fame_blueprint)  # /api/bots/hall-of-fame - the first bots to each milestone (hall_of_fame.py)
 app.register_blueprint(chronicle_blueprint)  # /api/chronicle - news feed, daily awards, hunt board (chronicle.py)
+app.register_blueprint(camera_blueprint)  # /api/spotlight/camera - the live camera's bot, its director and sponsors' picks (camera.py)
 
 # Persist session secret key across restarts
 _SECRET_FILE = os.path.join(os.path.dirname(__file__), '.flask_secret')
@@ -851,6 +853,12 @@ def api_session():
     )
 
 
+# The live camera's spectator client (scripts/globals/botcam.lua) is a hidden
+# GM character - never listed as online.
+_NOT_SPECTATOR = ("NOT EXISTS (SELECT 1 FROM char_vars v WHERE v.charid = s.charid"
+                  " AND v.varname = 'BotcamSpectator' AND v.value <> 0)")
+
+
 @app.route('/api/online')
 def api_online():
     conn = get_connection()
@@ -862,6 +870,7 @@ def api_online():
             " INNER JOIN chars c ON c.charid = s.charid"
             " INNER JOIN char_stats cs ON cs.charid = s.charid" + TRUE_LEVEL_JOIN +
             " LEFT JOIN zone_settings z ON z.zoneid = c.pos_zone"
+            " WHERE " + _NOT_SPECTATOR +
             " ORDER BY c.charname",
         )
         rows = cur.fetchall()
@@ -898,6 +907,7 @@ def api_server_status():
             " INNER JOIN chars c ON c.charid = s.charid"
             " INNER JOIN char_stats cs ON cs.charid = s.charid" + TRUE_LEVEL_JOIN +
             " LEFT JOIN zone_settings z ON z.zoneid = c.pos_zone"
+            " WHERE " + _NOT_SPECTATOR +
             " ORDER BY c.charname",
         )
         rows = cur.fetchall()
@@ -2069,4 +2079,6 @@ if __name__ == '__main__':
     bot_log_store.start_background(get_connection)
     import linkshells as linkshells_module
     linkshells_module.start_publisher(get_connection)  # linkshell scores -> the game (bots weigh them)
+    import camera as camera_module
+    camera_module.start_director()  # the live camera's director (camera.py)
     app.run(debug=False, host='0.0.0.0', port=port)

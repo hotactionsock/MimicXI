@@ -1,0 +1,204 @@
+-----------------------------------
+-- Spectator camera (server side of the botcam Ashita addon).
+--
+-- A GM spectator (!hide, !togglegm, !costume 50) watching a world bot:
+--   * the camera can't see the zone's walls, so four times a second the
+--     server measures how far the camera can sit from the bot's head in 16
+--     directions (GetCamClearance - the line-of-sight mesh mobs use) and sends
+--     them to the spectator's client in a hidden line ("BOTCAM:..."), which
+--     the addon swallows and uses to pull the camera in;
+--   * when the bot moves to another zone, the spectator is moved after it.
+--
+-- Started and stopped by !botcam (the addon sends it).
+-----------------------------------
+xi = xi or {}
+xi.botcam = xi.botcam or {}
+
+local botcam = xi.botcam
+
+local SEND_SEC        = 0.25  -- clearance updates per spectator
+local DIRECTIONS      = 16
+local HEAD            = 1.2   -- eye height (negative y is up)
+local ZONE_FOLLOW_SEC = 15    -- don't re-send a spectator more often than this
+local CATCH_UP_YALMS  = 20    -- same zone, further than this from the bot: put back beside it
+local IDLE_SEC        = 75    -- the bot on camera this long without fighting or moving: tell the director
+local MOVED_YALMS     = 1.5   -- (moved this far between checks counts as doing something)
+local CATCH_UP_SEC    = 3
+
+-- playerId -> { botId, dist, height, lift, nextAt, movedAt }
+botcam.watchers = botcam.watchers or {}
+
+function botcam.watch(player, bot, dist, height, lift)
+    local old = botcam.watchers[player:getID()]
+    botcam.watchers[player:getID()] =
+    {
+        botId   = bot and bot:getID() or (old and old.botId),
+        dist    = dist or 8,
+        height  = height or 2,
+        lift    = lift or 0.5,
+        nextAt  = 0,
+        movedAt = 0,
+    }
+    -- (the engine refuses this player's zone lines while set - 0x05e_maprect.cpp)
+    player:setLocalVar('BotcamSpectator', 1)
+end
+
+function botcam.stop(player)
+    botcam.watchers[player:getID()] = nil
+    player:setLocalVar('BotcamSpectator', 0)
+end
+
+function botcam.watching(player)
+    return botcam.watchers[player:getID()]
+end
+
+-- The spectator character (char var BotcamSpectator = 1, set once with
+-- !botcam spectator on): everything it needs is applied by the server on every
+-- login and zone-in - nothing is typed on its client (scripts/globals/player.lua
+-- calls this from xi.player.onGameIn).
+function botcam.isSpectator(player)
+    return player:getCharVar('BotcamSpectator') == 1
+end
+
+function botcam.onGameIn(player)
+    if not botcam.isSpectator(player) then
+        return
+    end
+
+    -- Hidden from players (!hide), ignored by mobs (!togglegm's visible GM
+    -- level), invisible to itself too (costume 50, which player.lua re-applies
+    -- after zoning).
+    player:setCharVar('GMHidden', 1)
+    player:setGMHidden(true)
+    player:setVisibleGMLevel(math.min(7, player:getGMLevel() + 3))
+    player:setCharVar('GMCostume', 50)
+
+    -- On the director (a moment later: settled in the zone first). Already
+    -- something on camera: straight to it.
+    player:timer(3000, function(p)
+        local old = botcam.watchers[p:getID()]
+        botcam.watch(p, nil, old and old.dist or 8, old and old.height or 2, old and old.lift or 0.5)
+        local w   = botcam.watchers[p:getID()]
+        local cur = botcam.current
+        local id  = (w and w.botId) or (cur and cur.charId)
+        local bot = id and GetPlayerByID(id)
+        if bot ~= nil then
+            w.botId = id
+            p:printToPlayer('BOTCAMSET:' .. bot:getName())
+            -- (tells the website the camera is back - camera.py)
+            xi.worldbots.log.event(bot, xi.worldbots.log.NOTABLE, 'camera', 'camera_on',
+                string.format('The camera is on %s', bot:getName()), { who = 'resumed' })
+        end
+    end)
+end
+
+-- A spectator in another zone than its bot: send it there (at most once per
+-- ZONE_FOLLOW_SEC, so a slow zone-in can't loop). Not left to the bot's own
+-- zone tick: a zone holding only bots may be asleep (it doesn't tick), and a
+-- spectator arriving is what wakes it.
+local function followToZone(player, bot, w)
+    local now = GetSystemTime()
+    if player:getZoneID() == bot:getZoneID() or now - (w.movedAt or 0) < ZONE_FOLLOW_SEC then
+        return false
+    end
+    w.movedAt = now
+    player:setPos(bot:getXPos(), bot:getYPos(), bot:getZPos(), bot:getRotPos(), bot:getZoneID())
+    return true
+end
+
+-- The bot on camera (the website's director, or a sponsor's pick, via
+-- !worldbot cam): every spectator switches to it. Returns lines to print.
+function botcam.camera(charId, who)
+    local bot = GetPlayerByID(charId)
+    if bot == nil or not bot:isPC() then
+        return { string.format('cam: character %d is not online.', charId) }
+    end
+
+    local lines = {}
+    for playerId, w in pairs(botcam.watchers) do
+        local player = GetPlayerByID(playerId)
+        if player ~= nil then
+            w.botId   = charId
+            w.movedAt = 0
+            w.nextAt  = 0
+            w.actionAt, w.lastPos, w.idleSent = nil, nil, nil
+            -- (the addon switches its follow and camera on this)
+            player:printToPlayer('BOTCAMSET:' .. bot:getName())
+            local moved = followToZone(player, bot, w)
+            lines[#lines + 1] = string.format('cam: %s now watching %s%s.', player:getName(), bot:getName(),
+                moved and ' (moving to its zone)' or '')
+        end
+    end
+
+    if #lines == 0 then
+        return { 'cam: no spectator camera is online.' }
+    end
+
+    botcam.current = { charId = charId, since = GetSystemTime(), who = who or '' }
+    xi.worldbots.log.event(bot, xi.worldbots.log.NOTABLE, 'camera', 'camera_on',
+        string.format('The camera is on %s', bot:getName()), { who = who or '' })
+    return lines
+end
+
+-- From the world bots' zone tick (worldbots.lua), for each zone holding bots.
+function botcam.zoneTick(zone)
+    if next(botcam.watchers) == nil then
+        return
+    end
+
+    local zoneId = zone:getID()
+    local clock  = os.clock()
+    for playerId, w in pairs(botcam.watchers) do
+        local player = GetPlayerByID(playerId)
+        local bot    = w.botId and GetPlayerByID(w.botId) or nil -- (auto: none until the director picks)
+        if player == nil then
+            botcam.watchers[playerId] = nil -- logged out
+        else
+            player:setLocalVar('BotcamSpectator', 1) -- (re-set: may not survive zoning)
+        end
+
+        if player ~= nil and bot ~= nil and player:getZoneID() == zoneId and bot:getZoneID() ~= zoneId then
+            -- The bot is somewhere else (moved on, or its zone is asleep): go.
+            followToZone(player, bot, w)
+        elseif player ~= nil and bot ~= nil and bot:getZoneID() == zoneId then
+            if player:getZoneID() ~= zoneId then
+                -- The bot has moved on: follow it.
+                followToZone(player, bot, w)
+            elseif player:checkDistance(bot) > CATCH_UP_YALMS and clock >= (w.caughtUpAt or 0) then
+                -- Fell behind (its /follow dropped - a gear swap rebuilds the
+                -- bot's model): back beside it before it leaves the client's
+                -- range. Invisible, and the camera is aimed at the bot anyway.
+                w.caughtUpAt = clock + CATCH_UP_SEC
+                player:setPos(bot:getXPos(), bot:getYPos(), bot:getZPos(), bot:getRotPos())
+            elseif clock >= w.nextAt then
+                w.nextAt = clock + SEND_SEC
+
+                -- Anything happening? Fighting, or on the move. Long enough
+                -- without either: the director moves on (camera.py).
+                local now = GetSystemTime()
+                local x, z = bot:getXPos(), bot:getZPos()
+                local moved = w.lastPos ~= nil and ((x - w.lastPos[1]) ^ 2 + (z - w.lastPos[2]) ^ 2) >= MOVED_YALMS ^ 2
+                if w.lastPos == nil or moved then
+                    w.lastPos = { x, z }
+                end
+                if w.actionAt == nil or moved or bot:isEngaged() then
+                    w.actionAt = now
+                    w.idleSent = nil
+                elseif not w.idleSent and now - w.actionAt >= IDLE_SEC then
+                    w.idleSent = true
+                    xi.worldbots.log.event(bot, xi.worldbots.log.NOTABLE, 'camera', 'camera_idle',
+                        string.format('Nothing much happening around %s', bot:getName()), { idle = now - w.actionAt })
+                end
+
+                local clear = GetCamClearance(zoneId, bot:getXPos(), bot:getYPos() - HEAD - w.lift, bot:getZPos(), w.height, w.dist, DIRECTIONS)
+                local parts = {}
+                for i = 1, DIRECTIONS do
+                    parts[i] = string.format('%.1f', clear[i] or w.dist)
+                end
+                player:printToPlayer('BOTCAM:' .. table.concat(parts, ','))
+            end
+        end
+    end
+end
+
+return botcam
