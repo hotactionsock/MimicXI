@@ -11,7 +11,10 @@ logLevel: warn
 api: false
 metrics: false
 pprof: false
-playback: false
+# The playback server: the website cuts clips from the recording through it
+# (camera.py - GET /get?path=cam&start=...&duration=...). Local only.
+playback: true
+playbackAddress: 127.0.0.1:9996
 rtmp: false
 webrtc: false
 srt: false
@@ -31,3 +34,11 @@ hlsSegmentDuration: 1s
 paths:
   cam:
     source: publisher
+    # A rolling recording of the camera, for clips of its big moments
+    # (camera.py cuts them through the playback server). Two hours kept.
+    record: true
+    recordPath: ./recordings/%path/%Y-%m-%d_%H-%M-%S-%f
+    recordFormat: fmp4
+    recordPartDuration: 1s
+    recordSegmentDuration: 10m
+    recordDeleteAfter: 2h

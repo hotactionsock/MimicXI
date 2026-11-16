@@ -82,6 +82,13 @@ if (-not (Get-Process mediamtx -ErrorAction SilentlyContinue)) {
 Remove-Item $stopFile -ErrorAction SilentlyContinue
 $warned = $null
 while (-not (Test-Path $stopFile)) {
+    # MediaMTX gone (stopped to load a new config, or it died): back.
+    if (-not (Get-Process mediamtx -ErrorAction SilentlyContinue)) {
+        Start-Process -FilePath (Join-Path $bin 'mediamtx.exe') -ArgumentList (Join-Path $here 'mediamtx.yml') -WorkingDirectory $here -WindowStyle Hidden
+        Say 'started MediaMTX'
+        Start-Sleep -Seconds 2
+    }
+
     $hwnd = [FfxiWindow]::Find($Character)
     if ($hwnd -le 0) {
         $why = if ($hwnd -eq -1) { "$Character's window is minimised - can't capture it" } else { "no FFXI window for $Character" }

@@ -28,6 +28,7 @@
   <script src="shell.js"></script>
   <script src="tweaks.js"></script>
   <script src="bots-common.js"></script>
+  <script src="clips.js"></script>
   <script>
     (function () {
       const B = window.MimicBots;
@@ -529,6 +530,7 @@
           <div data-bot-pane="achievements" id="ach-pane" hidden><div class="bots-loading">Counting achievements...</div></div>
           <div data-bot-pane="profile">
           <div id="profile"></div>
+          <div class="bot-clips" id="bot-clips" hidden></div>
           <div class="timeline-wrap">
             <div class="timeline-head">
               <h2 class="section-label">Their story</h2>
@@ -545,6 +547,8 @@
         renderProfile();
         renderFilters();
         renderTimeline();
+        // Its big moments on the live camera (clips.py), if it's had any.
+        if (window.MimicClips) window.MimicClips.mount(document.getElementById("bot-clips"), { charid: bot.charid, limit: 8, title: "On camera" });
 
         document.getElementById("timeline-filters").addEventListener("click", ev => {
           const chip = ev.target.closest(".filter-chip");

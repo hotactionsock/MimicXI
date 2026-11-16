@@ -277,10 +277,64 @@
     });
   }
 
+  // ── The news ticker: only the exceptional (ticker.py - an HNM beaten, a
+  // famous drop, a server first, a level 75), under the header on every page.
+  const TICKER_NEW_SEC = 15 * 60;
+  const TICKER_ICON = { hnm: "&#9876;", drop: "&#10022;", first: "&#9733;", level: "&#9650;" };
+  let tickerShown = "";
+
+  function tickerAgo(ts, now) {
+    const m = Math.max(0, Math.round((now - ts) / 60));
+    return m < 1 ? "just now" : m < 60 ? m + "m ago" : Math.round(m / 60) + "h ago";
+  }
+
+  async function fetchTicker() {
+    let d;
+    try {
+      const base = (window.MIMIC_API_BASE || "").replace(/\/$/, "");
+      const r = await fetch(base + "/api/ticker", { headers: { Accept: "application/json" } });
+      if (!r.ok) return;
+      d = await r.json();
+    } catch (_) { return; }
+    let el = document.getElementById("news-ticker");
+    if (!el) {
+      el = document.createElement("div");
+      el.id = "news-ticker";
+      el.className = "news-ticker";
+      el.hidden = true;
+      el.setAttribute("aria-label", "Latest news");
+      const header = document.querySelector(".site-header");
+      if (header) header.insertAdjacentElement("afterend", el); else document.body.prepend(el);
+    }
+    const items = d.items || [];
+    if (!items.length) { el.hidden = true; tickerShown = ""; return; }
+    const one = i => {
+      const fresh = d.now - i.ts < TICKER_NEW_SEC;
+      return `<a class="tk-item tk-${escapeHtml(i.kind)}${fresh ? " tk-new" : ""}" href="bot.html?id=${Number(i.charid)}">`
+        + `<span class="tk-icon" aria-hidden="true">${TICKER_ICON[i.kind] || "&#9670;"}</span>`
+        + `${fresh ? `<span class="tk-badge">New</span>` : ""}${escapeHtml(i.text)}`
+        + `<span class="tk-ago">${tickerAgo(i.ts, d.now)}</span></a>`;
+    };
+    const list = items.map(one).join("");
+    // (only rebuilt when it changed: a rebuild restarts the scroll)
+    const key = items.map(i => i.ts + ":" + i.text).join("|") + "|" + items.filter(i => d.now - i.ts < TICKER_NEW_SEC).length;
+    el.hidden = false;
+    if (key === tickerShown) return;
+    tickerShown = key;
+    // Two copies side by side: the scroll moves one width and starts again unseen.
+    el.innerHTML = `<span class="tk-label">Latest</span><div class="tk-window"><div class="tk-track">`
+      + `<div class="tk-run">${list}</div><div class="tk-run" aria-hidden="true">${list}</div></div></div>`;
+    const track = el.querySelector(".tk-track");
+    const width = el.querySelector(".tk-run").scrollWidth;
+    track.style.animationDuration = Math.max(30, width / 45) + "s";  // ~45px a second, whatever the length
+  }
+
   document.addEventListener("DOMContentLoaded", () => {
     renderHeader();
     renderFooter();
     fetchOnline();
     setInterval(fetchOnline, 30000);
+    fetchTicker();
+    setInterval(fetchTicker, 60000);
   });
 })();

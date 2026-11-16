@@ -628,3 +628,30 @@ ul.clean li:last-child { border-bottom: none; }
     transition-duration: 0.01ms !important;
   }
 }
+
+/* ── News ticker (shell.js / ticker.py): only the exceptional ─────────────── */
+.news-ticker { display: flex; align-items: stretch; height: 34px; background: linear-gradient(90deg, rgba(232, 199, 133, 0.10), rgba(232, 199, 133, 0.03)); border-bottom: 1px solid var(--line); font-size: 0.82rem; overflow: hidden; }
+.news-ticker[hidden] { display: none; }
+.tk-label { flex: none; display: flex; align-items: center; padding: 0 12px 0 14px; font: 600 0.66rem/1 var(--mono, monospace); letter-spacing: 0.16em; text-transform: uppercase; color: var(--bg); background: var(--crystal-amber); }
+.tk-window { flex: 1; min-width: 0; overflow: hidden; position: relative; -webkit-mask-image: linear-gradient(90deg, transparent, #000 24px, #000 calc(100% - 24px), transparent); mask-image: linear-gradient(90deg, transparent, #000 24px, #000 calc(100% - 24px), transparent); }
+.tk-track { display: flex; width: max-content; height: 100%; animation: tk-scroll 60s linear infinite; }
+.news-ticker:hover .tk-track, .news-ticker:focus-within .tk-track { animation-play-state: paused; }
+.tk-run { display: flex; align-items: center; height: 100%; }
+.tk-item { display: inline-flex; align-items: center; gap: 7px; padding: 0 22px; height: 100%; color: var(--ink-soft); text-decoration: none; white-space: nowrap; border-right: 1px solid var(--line-soft); }
+.tk-item:hover { color: var(--ink); }
+.tk-icon { color: var(--crystal-amber); }
+.tk-hnm .tk-icon { color: #ff8f7a; }
+.tk-first .tk-icon { color: #ffd86b; }
+.tk-new { color: var(--ink); }
+.tk-badge { font: 600 0.6rem/1 var(--mono, monospace); letter-spacing: 0.1em; text-transform: uppercase; color: var(--bg); background: #e5484d; padding: 3px 5px; border-radius: 3px; }
+.tk-ago { color: var(--ink-faint); font-size: 0.72rem; font-family: var(--mono, monospace); }
+@keyframes tk-scroll { from { transform: translateX(0); } to { transform: translateX(-50%); } }
+@media (prefers-reduced-motion: reduce) {
+  .tk-track { animation: none; }
+  .tk-run + .tk-run { display: none; }
+  .tk-window { overflow-x: auto; }
+}
+@media (max-width: 700px) {
+  .news-ticker { height: 30px; font-size: 0.76rem; }
+  .tk-label { padding: 0 9px; }
+}

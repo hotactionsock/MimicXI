@@ -23,6 +23,8 @@ from sponsor_gear import sponsor_gear as sponsor_gear_blueprint
 from hall_of_fame import hall as hall_of_fame_blueprint
 from chronicle import chronicle as chronicle_blueprint
 from camera import camera as camera_blueprint
+from clips import clips as clips_blueprint
+from ticker import ticker as ticker_blueprint
 
 app = Flask(__name__)
 app.register_blueprint(bots_blueprint)  # /bots, /api/bots - world bots and their activity log
@@ -34,6 +36,8 @@ app.register_blueprint(sponsor_gear_blueprint)  # sponsors' item tags and gear s
 app.register_blueprint(hall_of_fame_blueprint)  # /api/bots/hall-of-fame - the first bots to each milestone (hall_of_fame.py)
 app.register_blueprint(chronicle_blueprint)  # /api/chronicle - news feed, daily awards, hunt board (chronicle.py)
 app.register_blueprint(camera_blueprint)  # /api/spotlight/camera - the live camera's bot, its director and sponsors' picks (camera.py)
+app.register_blueprint(clips_blueprint)  # /api/clips, /clips/ - clips of the camera's big moments (clips.py)
+app.register_blueprint(ticker_blueprint)  # /api/ticker - the site-wide news ticker: only the exceptional (ticker.py)
 
 # Persist session secret key across restarts
 _SECRET_FILE = os.path.join(os.path.dirname(__file__), '.flask_secret')
@@ -2081,4 +2085,6 @@ if __name__ == '__main__':
     linkshells_module.start_publisher(get_connection)  # linkshell scores -> the game (bots weigh them)
     import camera as camera_module
     camera_module.start_director()  # the live camera's director (camera.py)
+    import clips as clips_module
+    clips_module.start_clipper()  # clips of the camera's big moments, from MediaMTX's recording (clips.py)
     app.run(debug=False, host='0.0.0.0', port=port)

@@ -209,11 +209,24 @@ def _who(name, entity_id=0, friendly=False):
     return 'the ' + name if (entity_id or 0) >= 0x1000000 and not friendly else name
 
 
+_ACTOR_RE = re.compile(r'<(?:attacker|caster|player|user|entity|actor|mob|defender)>')
+
+
 def _fill(template, actor, target, amount, action, status, amount2=None, status_id=None):
     """Fills a msg_basic.h template. The first number placeholder takes
     amount; a second (rare: 'from # to #') takes amount2."""
     # Articles come with the names (_who); the template's own "The <x>" goes.
     text = re.sub(r'\b[Tt]he (?=<)', '', template)
+    # Two characters named the same way and no <target> ("<entity> uses
+    # <ability> on <entity>." - Provoke): the second is the target, not the
+    # actor again ("Noctis uses Provoke on Noctis").
+    if '<target>' not in text and '<defender>' in text and '<attacker>' in text:
+        text = text.replace('<defender>', '<target>')  # (spikes: "Striking <defender>'s armor causes <attacker> to...")
+    elif '<target>' not in text:
+        found = list(_ACTOR_RE.finditer(text))
+        if len(found) >= 2:
+            last = found[-1]
+            text = text[:last.start()] + '<target>' + text[last.end():]
     for ph in ('<attacker>', '<caster>', '<player>', '<user>', '<entity>', '<actor>', '<mob>', '<defender>'):
         text = text.replace(ph, actor)
     text = text.replace('<target>', target)

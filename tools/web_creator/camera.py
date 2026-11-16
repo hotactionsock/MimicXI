@@ -605,6 +605,100 @@ def api_camera_next():
     return jsonify(body), status
 
 
+# ── Coming up (the Spotlight page's schedule) ────────────────────────────────
+#
+# What's going on that's worth tuning in for, grouped - from the same log
+# events the director ranks by (DIRECTOR_EVENTS), each still open: no result
+# logged since, and within the time it usually takes.
+
+COMING_UP = (
+    # (key, heading, events, close events)
+    ('arena',  'In a battlefield now',        ('bcnm_entered',),            BCNM_CLOSE),
+    ('bcnm',   'Heading to a battlefield',    ('bcnm_set_off', 'bcnm_plan'), BCNM_CLOSE + ('bcnm_entered',)),
+    ('nm',     'Hunting notorious monsters',  ('nm_spotted', 'nm_camp', 'goal_nm'), NM_CLOSE),
+)
+COMING_UP_MAX = 6   # per group
+_coming = {'at': 0.0, 'data': None}
+
+
+def _coming_up(cur):
+    now = int(time.time())
+    online = _online(cur)
+    longest = max(sec for _, sec in DIRECTOR_EVENTS.values())
+    events = set(DIRECTOR_EVENTS) | set(NM_CLOSE) | set(BCNM_CLOSE) | {'gathering'}
+    cur.execute('SELECT l.ts, l.charid, c.charname, l.zone_id, l.event, l.message FROM world_bot_log l'
+                ' JOIN chars c ON c.charid = l.charid WHERE l.ts >= ? AND l.event IN (%s) ORDER BY l.id'
+                % ','.join('?' * len(events)), (now - max(longest, GATHERING_SEC),) + tuple(events))
+    rows = [r for r in cur.fetchall() if r[1] in online]
+    zones = bots._zone_name_map(cur)
+
+    last = {}  # (charid, event) -> ts
+    for ts, cid, _, _, event, _ in rows:
+        last[(cid, event)] = ts
+
+    # Where each is now (the log has where it was when it set off), and its
+    # party: one line per party (members log the same hunt each).
+    ids = tuple({r[1] for r in rows})
+    where, party = {}, {}
+    if ids:
+        cur.execute('SELECT charid, pos_zone FROM chars WHERE charid IN (%s)' % ','.join('?' * len(ids)), ids)
+        where = dict(cur.fetchall())
+        cur.execute('SELECT charid, partyid FROM accounts_parties WHERE charid IN (%s)' % ','.join('?' * len(ids)), ids)
+        party = dict(cur.fetchall())
+    stage = {e: i for i, e in enumerate(('bcnm_entered', 'nm_spotted', 'bcnm_set_off', 'nm_camp', 'goal_nm', 'bcnm_plan'))}
+
+    groups = []
+    for key, heading, opens, closes in COMING_UP:
+        latest = {}  # charid -> the newest opening row
+        for ts, cid, name, zone, event, message in rows:
+            if event not in opens or now - ts > DIRECTOR_EVENTS[event][1]:
+                continue
+            if any(last.get((cid, c), 0) >= ts for c in closes):
+                continue  # (over, or moved on: in the arena now)
+            if event == 'bcnm_entered' and where.get(cid) != zone:
+                continue  # (left the battlefield's zone: over, whatever was logged)
+            latest[cid] = {'charid': cid, 'name': name, 'zone': zones.get(where.get(cid, zone), ''), 'since': ts,
+                           'event': event, 'text': message}
+        # Furthest along first (in sight, then camping, then heading out), newest first within.
+        items, seen = [], set()
+        for item in sorted(latest.values(), key=lambda r: (stage.get(r['event'], 9), -r['since'])):
+            group = party.get(item['charid']) or ('solo', item['charid'])
+            if group in seen:
+                continue
+            seen.add(group)
+            items.append(item)
+        if items:
+            groups.append({'key': key, 'heading': heading, 'items': items[:COMING_UP_MAX], 'more': max(0, len(items) - COMING_UP_MAX)})
+
+    # Social gatherings going on now (joined lately, still in that zone).
+    gathering = {}
+    for ts, cid, name, zone, event, message in rows:
+        if event == 'gathering' and now - ts <= GATHERING_SEC:
+            gathering[cid] = {'charid': cid, 'name': name, 'zone': zones.get(zone, ''), 'zone_id': zone, 'since': ts,
+                              'event': event, 'text': message}
+    if gathering:
+        cur.execute('SELECT charid, pos_zone FROM chars WHERE charid IN (%s)' % ','.join('?' * len(gathering)), tuple(gathering))
+        here = dict(cur.fetchall())
+        items = sorted((g for cid, g in gathering.items() if here.get(cid) == g['zone_id']), key=lambda r: -r['since'])
+        for g in items:
+            g.pop('zone_id', None)
+        if items:
+            groups.append({'key': 'social', 'heading': 'Gatherings', 'items': items[:COMING_UP_MAX], 'more': max(0, len(items) - COMING_UP_MAX)})
+    return {'groups': groups, 'now': now}
+
+
+@camera.route('/api/spotlight/coming-up')
+def api_coming_up():
+    with _lock:
+        fresh = _coming['data'] is not None and time.time() - _coming['at'] < 15
+        data = _coming['data']
+    if not fresh:
+        data = _with_cursor(_coming_up)
+        with _lock:
+            _coming.update(at=time.time(), data=data)
+    return jsonify(data)
+
+
 # ── The staff list (what the director takes next) ────────────────────────────
 
 def _up_next_list(cur):

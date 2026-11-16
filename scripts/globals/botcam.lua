@@ -119,6 +119,71 @@ local function followToZone(player, bot, w)
     return true
 end
 
+-- Trees, rocks and other props aren't in the line-of-sight mesh that
+-- GetCamClearance tests, so a wide or high shot could sit behind a trunk.
+-- They do cut holes in the walking mesh: stepping out from the bot in each of
+-- the 16 directions (GetCamClearance's: cos on x, sin on z), the first spot
+-- with no walkable ground under it (at a few heights, for slopes) is taken as
+-- something in the way. Cautious at cliff edges and water - the camera comes
+-- in a little there too. Once a second per spectator (NAV_CLEAR_SEC).
+local NAV_CLEAR_SEC  = 1.0
+local NAV_STEP       = 1.5
+local NAV_FIRST      = 2.0
+local NAV_HEIGHTS    = { 0, -1.5, 1.5, -3, 3 }
+
+local function navClearance(zone, bot, reach)
+    local out = {}
+    local bx, by, bz = bot:getXPos(), bot:getYPos(), bot:getZPos()
+    for i = 0, DIRECTIONS - 1 do
+        local a  = 2 * math.pi * i / DIRECTIONS
+        local dx, dz = math.cos(a), math.sin(a)
+        local clear = reach
+        local d = NAV_FIRST
+        while d <= reach do
+            local ground = false
+            for _, h in ipairs(NAV_HEIGHTS) do
+                if zone:isNavigablePoint({ x = bx + dx * d, y = by + h, z = bz + dz * d }) then
+                    ground = true
+                    break
+                end
+            end
+            if not ground then
+                clear = math.max(1.0, d - 1.0)
+                break
+            end
+            d = d + NAV_STEP
+        end
+        out[i + 1] = clear
+    end
+
+    return out
+end
+
+-- !worldbot cam clear: both clearances round the bot on camera, for checking.
+function botcam.describeClearance()
+    local cur = botcam.current
+    local bot = cur and GetPlayerByID(cur.charId)
+    if bot == nil then
+        return { 'cam: nothing on camera.' }
+    end
+
+    local function fmt(t)
+        local parts = {}
+        for i = 1, DIRECTIONS do
+            parts[i] = string.format('%.0f', t[i] or -1)
+        end
+        return table.concat(parts, ' ')
+    end
+
+    local los = GetCamClearance(bot:getZoneID(), bot:getXPos(), bot:getYPos() - HEAD - 0.5, bot:getZPos(), 2 * CLEAR_YALMS / 8, CLEAR_YALMS, DIRECTIONS)
+    local nav = navClearance(bot:getZone(), bot, CLEAR_YALMS)
+    return {
+        string.format('cam: %s in %s', bot:getName(), bot:getZone():getName()),
+        'walls: ' .. fmt(los),
+        'props: ' .. fmt(nav),
+    }
+end
+
 -- A shot hint for the spectators watching this bot ("BOTCAMSHOT:<kind>" -
 -- the addon frames it: wide when a fight starts, close on a weapon skill or a
 -- big moment). Cheap to call for any bot: only the one on camera sends.
@@ -182,6 +247,7 @@ function botcam.camera(charId, who)
             w.movedAt = 0
             w.nextAt  = 0
             w.actionAt, w.lastPos, w.idleSent = nil, nil, nil
+            w.nav, w.navAt = nil, 0 -- (the last bot's surroundings)
             -- (the addon switches its follow and camera on this)
             player:printToPlayer('BOTCAMSET:' .. bot:getName())
             local moved = followToZone(player, bot, w)
@@ -266,6 +332,20 @@ function botcam.zoneTick(zone)
                 local reach = math.max(w.dist, CLEAR_YALMS)
                 local clear = GetCamClearance(zoneId, bot:getXPos(), bot:getYPos() - HEAD - w.lift, bot:getZPos(),
                     w.height * reach / w.dist, reach, DIRECTIONS)
+
+                -- ...and nearer, where props are in the way (navClearance).
+                if clock >= (w.navAt or 0) then
+                    w.navAt = clock + NAV_CLEAR_SEC
+                    local ok, nav = pcall(navClearance, zone, bot, reach)
+                    w.nav = ok and nav or nil
+                end
+                if w.nav then
+                    for i = 1, DIRECTIONS do
+                        if w.nav[i] and (clear[i] == nil or w.nav[i] < clear[i]) then
+                            clear[i] = w.nav[i]
+                        end
+                    end
+                end
                 local parts = {}
                 for i = 1, DIRECTIONS do
                     parts[i] = string.format('%.1f', clear[i] or w.dist)

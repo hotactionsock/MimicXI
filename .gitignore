@@ -297,3 +297,5 @@ tools/stream/*.log
 tools/stream/spectator.stop
 losmeshes/
 tools/stream/ffmpeg.*.log
+tools/stream/recordings/
+tools/web_creator/clips/

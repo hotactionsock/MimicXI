@@ -1358,6 +1358,13 @@ commandObj.onTrigger = function(player, args)
             return
         end
 
+        if rest == 'clear' then
+            for _, line in ipairs(xi.botcam.describeClearance()) do
+                player:printToPlayer(line)
+            end
+            return
+        end
+
         if rest == 'relog' then
             local n = 0
             for playerId in pairs(xi.botcam and xi.botcam.watchers or {}) do

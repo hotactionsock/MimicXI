@@ -66,6 +66,18 @@
     .sp-staff form { display: inline-flex; gap: 4px; }
     .sp-staff input { font: inherit; font-size: 0.82rem; padding: 4px 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg-2); color: var(--ink); width: 150px; }
     .sp-cam-row { display: flex; flex-wrap: wrap; gap: 4px; }
+    /* Coming up: what's on, grouped (camera.py /api/spotlight/coming-up) */
+    .sp-coming { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 14px; }
+    .sp-cg h3 { font-size: 0.72rem; letter-spacing: 0.12em; text-transform: uppercase; color: var(--crystal-amber); margin: 0 0 6px; font-weight: 600; }
+    .sp-cg ul { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+    .sp-ci { border: 1px solid var(--line); border-radius: 8px; background: var(--bg-2); padding: 7px 10px; }
+    .sp-ci-top { display: flex; gap: 8px; align-items: baseline; flex-wrap: wrap; }
+    .sp-ci-top a { font-weight: 600; font-size: 0.86rem; color: var(--ink); text-decoration: none; }
+    .sp-ci-where { color: var(--ink-faint); font-size: 0.74rem; }
+    .sp-ci-ago { color: var(--ink-faint); font-size: 0.7rem; margin-left: auto; font-family: var(--mono); }
+    .sp-ci-text { color: var(--ink-soft); font-size: 0.78rem; line-height: 1.3; margin-top: 2px; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+    .sp-ci .sp-cam-row { margin-top: 5px; }
+    .sp-cg-more { color: var(--ink-faint); font-size: 0.74rem; margin-top: 4px; }
     .sp-queue { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 8px; }
     .sp-q { display: flex; gap: 10px; align-items: flex-start; text-align: left; border: 1px solid var(--line); border-radius: var(--radius-lg); background: var(--bg-2); color: var(--ink); padding: 9px 11px; font: inherit; cursor: pointer; }
     .sp-q:hover { border-color: var(--ink-faint); }
@@ -107,12 +119,18 @@
         <div class="sp-staff" id="sp-staff" hidden></div>
         <div class="sp-queue" id="sp-queue"></div>
       </div>
+      <div class="sp-next" id="sp-coming-wrap" hidden>
+        <h2 class="section-label">Coming up</h2>
+        <div class="sp-coming" id="sp-coming"></div>
+      </div>
+      <div class="sp-next" id="sp-clips" hidden></div>
     </div>
   </section>
 
   <script src="shell.js"></script>
   <script src="tweaks.js"></script>
   <script src="bots-common.js"></script>
+  <script src="clips.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/hls.js@1.5.17/dist/hls.min.js"></script>
   <script>
     (function () {
@@ -435,6 +453,48 @@
 
       setInterval(pollCaptions, 2000);
       setInterval(drawCaptions, 250);
+
+      // What's on (camera.py): battlefields, NM hunts, gatherings - with the
+      // camera / up-next buttons the queue cards have (same handlers).
+      const comingEl = document.getElementById("sp-coming"), comingWrap = document.getElementById("sp-coming-wrap");
+      let coming = null;
+      function agoShort(ts, now) {
+        const m = Math.max(0, Math.round((now - ts) / 60));
+        return m < 1 ? "now" : m < 60 ? m + "m" : Math.round(m / 60) + "h";
+      }
+      function drawComing() {
+        const groups = (coming && coming.groups) || [];
+        comingWrap.hidden = !groups.length;
+        if (!groups.length) return;
+        const canCam = cam && cam.can_pick && live(), canQueue = cam && cam.can_queue;
+        const lined = new Set(((cam && cam.up_next) || []).map(u => u.charid));
+        const onId = cam && cam.on && cam.on.charid;
+        setHtml(comingEl, groups.map(g => `
+          <div class="sp-cg"><h3>${B.esc(g.heading)}</h3><ul>${g.items.map(i => `
+            <li class="sp-ci">
+              <div class="sp-ci-top"><a href="watch.html?id=${i.charid}">${B.esc(i.name)}</a>
+                <span class="sp-ci-where">${B.esc(i.zone || "")}</span>
+                <span class="sp-ci-ago">${i.charid === onId ? "on camera" : agoShort(i.since, coming.now)}</span></div>
+              <div class="sp-ci-text">${B.esc(i.text || "")}</div>
+              ${(canCam || canQueue) && i.charid !== onId ? `<div class="sp-cam-row">
+                ${canCam ? `<button type="button" class="filter-chip sp-cam-btn" data-cam="${i.charid}"${cam.pick_wait ? " disabled" : ""}>&#127909; Put on camera</button>` : ""}
+                ${canQueue && !lined.has(i.charid) ? `<button type="button" class="filter-chip sp-cam-btn" data-upnext="${i.charid}">+ Up next</button>` : ""}
+              </div>` : ""}
+            </li>`).join("")}</ul>${g.more ? `<div class="sp-cg-more">and ${g.more} more</div>` : ""}</div>`).join(""));
+      }
+      async function loadComing() {
+        try { coming = await B.getJson("/api/spotlight/coming-up"); } catch (_) { return; }
+        drawComing();
+      }
+      loadComing();
+      setInterval(loadComing, 30000);
+      setInterval(drawComing, 5000);  // (camera buttons follow the camera's state)
+
+      // The camera's big moments, recorded (clips.py) - new ones appear as they're cut.
+      const clipsEl = document.getElementById("sp-clips");
+      const loadClips = () => window.MimicClips && window.MimicClips.mount(clipsEl, { limit: 8, title: "Highlights" });
+      loadClips();
+      setInterval(loadClips, 60000);
 
       const start = Number(new URLSearchParams(location.search).get("id"));
       pollCamera();

@@ -1205,6 +1205,21 @@ def _zone_name_map(cur):
     return _zone_names
 
 
+# Characters never shown around a bot on its live map: the live camera's
+# spectator (it stands beside whichever bot is on camera) and any hidden GM
+# (!hide). Their charids, re-read every HIDDEN_CHARS_SEC.
+HIDDEN_CHARS_SEC = 30
+_hidden_chars = {'at': 0.0, 'ids': frozenset()}
+
+
+def _hidden_char_ids(cur):
+    now = time.time()
+    if now - _hidden_chars['at'] >= HIDDEN_CHARS_SEC:
+        cur.execute("SELECT DISTINCT charid FROM char_vars WHERE varname IN ('BotcamSpectator', 'GMHidden') AND value <> 0")
+        _hidden_chars.update(at=now, ids=frozenset(r[0] for r in cur.fetchall()))
+    return _hidden_chars['ids']
+
+
 def _live(cur, charid):
     now = int(time.time())
     cur.execute('SELECT charname FROM chars c INNER JOIN world_bots w ON w.charid = c.charid WHERE c.charid = ?', (charid,))
@@ -1222,6 +1237,9 @@ def _live(cur, charid):
     result = {'charid': charid, 'name': row[0], 'now': now, 'snapshot': None, 'age': None, 'live': False}
     if live:
         snapshot = _json(live[2])
+        hidden = _hidden_char_ids(cur)
+        if hidden and isinstance(snapshot.get('chars'), list):
+            snapshot['chars'] = [c for c in snapshot['chars'] if c.get('id') not in hidden]
         for line in snapshot.get('lines', []):
             line['zone'] = names.get(line.get('to'), 'Zone {}'.format(line.get('to')))
         snapshot['zone'] = names.get(live[1], 'Zone {}'.format(live[1]))

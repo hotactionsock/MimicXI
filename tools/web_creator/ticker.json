@@ -1,0 +1,21 @@
+{
+  "_about": "The site's news ticker (ticker.py): what counts as exceptional. Edit freely - read again within a minute. Names as the game prints them (spaces, any case).",
+  "hnm": [
+    "Fafnir", "Nidhogg", "Adamantoise", "Aspidochelone", "Behemoth", "King Behemoth",
+    "King Arthro", "Simurgh", "Vrtra", "Tiamat", "Jormungand", "Kirin", "Ouryu",
+    "Cerberus", "Khimaira", "Hydra", "Serket", "Roc", "Lord of Onzozo", "Guivre",
+    "Bloodsucker", "Faust", "Ullikummi", "Olla Grande", "Shikigami Weapon",
+    "Bune", "Sozu Rogberry", "Charybdis"
+  ],
+  "_items": "Only the extremely valuable - none of these had ever dropped for a bot when the list was made (Faerie Tunic, Emperor Hairpin, Peacock Amulet were too common). Apostrophes don't matter.",
+  "items": [
+    "Kraken Club", "Speed Belt", "Ace's Helm", "Ridill", "Joyeuse",
+    "Defending Ring", "Shadow Ring", "Ochiudo's Kote", "Strider Boots",
+    "Kirin's Osode", "Kirin's Pole", "Aegishjalmr", "Byakko's Haidate",
+    "Vali's Bow", "Ice Shield", "Dalmatica", "Optical Hat", "Fuma Kyahan",
+    "Peacock Charm", "Sniper's Ring", "Hydra Mask", "Shura Togi",
+    "Aquilo's Staff", "Fenrir's Earring", "Bahamut's Mask"
+  ],
+  "hall_of_fame_firsts": true,
+  "level_75": true
+}

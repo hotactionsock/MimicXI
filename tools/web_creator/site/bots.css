@@ -1474,3 +1474,24 @@ details.sponsor-group[open] > summary { margin-bottom: 0; }
 .ls-rival.is-declared .ls-rival-bar i { background: #e07a7a; }
 .ls-rival-tag { font-size: 0.7rem; letter-spacing: 0.08em; text-transform: uppercase; color: var(--ink-faint); width: 56px; text-align: right; }
 .ls-rival.is-declared .ls-rival-tag { color: #e07a7a; }
+
+/* ── Clips of the live camera's big moments (clips.js) ─────────────────── */
+.clip-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 10px; }
+.clip-card { display: flex; flex-direction: column; text-align: left; padding: 0; border: 1px solid var(--line); border-radius: var(--radius-lg); background: var(--bg-2); color: var(--ink); font: inherit; cursor: pointer; overflow: hidden; }
+.clip-card:hover { border-color: var(--ink-faint); }
+.clip-thumb { position: relative; display: block; aspect-ratio: 16 / 9; background: #000; }
+.clip-thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.clip-play { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; color: #fff; font-size: 1.6rem; text-shadow: 0 1px 6px #000; opacity: 0.85; }
+.clip-len { position: absolute; right: 6px; bottom: 6px; background: rgba(0, 0, 0, 0.7); color: #fff; font: 500 0.7rem var(--mono, monospace); padding: 1px 5px; border-radius: 3px; }
+.clip-meta { padding: 8px 10px 10px; display: flex; flex-direction: column; gap: 3px; }
+.clip-kind { color: var(--crystal-amber); font-size: 0.68rem; letter-spacing: 0.08em; text-transform: uppercase; }
+.clip-title { font-size: 0.84rem; line-height: 1.3; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.clip-overlay { position: fixed; inset: 0; z-index: 1000; background: rgba(4, 4, 8, 0.86); display: none; align-items: center; justify-content: center; padding: 16px; }
+.clip-overlay.open { display: flex; }
+.clip-player { width: min(1100px, 100%); }
+.clip-player video { width: 100%; aspect-ratio: 16 / 9; background: #000; display: block; border-radius: 6px; }
+.clip-player-bar { display: flex; align-items: center; gap: 12px; margin-top: 8px; color: #eee; font-size: 0.9rem; }
+.clip-player-title { flex: 1; min-width: 0; }
+.clip-player-title a { color: #fff; font-weight: 600; }
+.clip-close { background: none; border: 0; color: #fff; font-size: 1.8rem; line-height: 1; cursor: pointer; padding: 0 6px; }
+.bot-clips { margin: 22px 0; }
