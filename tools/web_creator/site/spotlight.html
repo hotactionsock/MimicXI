@@ -26,8 +26,28 @@
     .sp-timer i { display: block; height: 100%; width: 0; background: var(--crystal-amber); transition: width 1s linear; }
     .sp-frame { width: 100%; height: 82vh; min-height: 520px; border: 1px solid var(--line); border-radius: var(--radius-lg); background: var(--bg-2); display: block; }
     .sp-frame[hidden] { display: none; }
-    .sp-video + .sp-frame { margin-top: 12px; }
+    .sp-stage + .sp-frame { margin-top: 12px; }
     .sp-video { width: 100%; aspect-ratio: 16 / 9; height: auto; min-height: 0; background: #000; object-fit: contain; }
+    /* Over the live video: the battle log, and a card on each cut. */
+    .sp-stage { position: relative; }
+    .sp-stage .sp-video { height: auto !important; min-height: 0 !important; }  /* (the picture's own size: captions sit on it, not on bars) */
+    .sp-stage[hidden] { display: none; }
+    .sp-stage:fullscreen { background: #000; display: flex; align-items: center; }
+    .sp-stage:fullscreen .sp-video { border: 0; border-radius: 0; max-height: 100vh; }
+    .sp-caps { position: absolute; left: 2.5%; bottom: 10%; width: 55%; display: flex; flex-direction: column; gap: 2px; pointer-events: none; }
+    .sp-cap { align-self: flex-start; font: 500 clamp(0.58rem, 1vw, 0.78rem)/1.25 var(--sans, Inter, sans-serif); color: #f4efe6; background: rgba(8, 8, 12, 0.45); padding: 2px 7px; border-radius: 3px; opacity: 0.9; text-shadow: 0 1px 2px #000; animation: sp-cap-in 0.25s ease-out; transition: opacity 0.6s; }
+    .sp-cap.battle-self { color: #ffd88a; }
+    .sp-cap.battle-ally { color: #bfe0ff; }
+    .sp-cap.battle-foe  { color: #ffb4a8; }
+    .sp-cap.gone { opacity: 0; }
+    @keyframes sp-cap-in { from { opacity: 0; transform: translateY(6px); } }
+    .sp-card { position: absolute; left: 3%; top: 6%; max-width: 60%; background: rgba(8, 8, 12, 0.72); border-left: 3px solid var(--crystal-amber, #d9a441); color: #f4efe6; padding: 10px 16px 11px; border-radius: 4px; pointer-events: none; opacity: 0; transform: translateX(-12px); transition: opacity 0.5s, transform 0.5s; }
+    .sp-card.show { opacity: 1; transform: none; }
+    .sp-card-name { font-family: var(--serif, serif); font-size: clamp(1.1rem, 2.6vw, 2rem); line-height: 1.1; }
+    .sp-card-sub { font: 500 clamp(0.62rem, 1.2vw, 0.9rem) var(--mono, monospace); opacity: 0.8; margin-top: 2px; }
+    .sp-card-why { font-size: clamp(0.68rem, 1.35vw, 1rem); margin-top: 6px; }
+    .sp-full { position: absolute; right: 10px; top: 10px; background: rgba(8, 8, 12, 0.6); color: #fff; border: 0; border-radius: 4px; padding: 4px 9px; font: inherit; font-size: 0.8rem; cursor: pointer; opacity: 0.75; }
+    .sp-full:hover { opacity: 1; }
     .sp-live { display: inline-flex; align-items: center; gap: 6px; font-size: 0.7rem; letter-spacing: 0.14em; text-transform: uppercase; color: #e5484d; }
     .sp-live::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: #e5484d; animation: sp-pulse 1.6s ease-in-out infinite; }
     @keyframes sp-pulse { 50% { opacity: 0.35; } }
@@ -75,7 +95,12 @@
     <div class="container">
       <div id="sp-bar" class="sp-bar"><div class="bots-loading">Finding the action...</div></div>
       <div class="sp-timer"><i id="sp-timer"></i></div>
-      <video id="sp-video" class="sp-frame sp-video" title="Live camera" muted autoplay playsinline controls hidden></video>
+      <div class="sp-stage" id="sp-stage" hidden>
+        <video id="sp-video" class="sp-frame sp-video" title="Live camera" muted autoplay playsinline controls controlslist="nofullscreen"></video>
+        <div class="sp-card" id="sp-card"></div>
+        <div class="sp-caps" id="sp-caps" aria-live="off"></div>
+        <button type="button" class="sp-full" id="sp-full" title="Full screen (with the captions)">&#x26F6; Full screen</button>
+      </div>
       <iframe id="sp-frame" class="sp-frame" title="Live view" hidden></iframe>
       <div class="sp-next">
         <h2 class="section-label">Up next</h2>
@@ -94,7 +119,7 @@
       const B = window.MimicBots;
       const SHOW_SEC = 120, RECENT_MAX = 6, REFRESH_SEC = 30;
       const bar = document.getElementById("sp-bar"), frame = document.getElementById("sp-frame");
-      const video = document.getElementById("sp-video");
+      const video = document.getElementById("sp-video"), stage = document.getElementById("sp-stage");
       let list = [], current = null, shownAt = 0, paused = false;
       // The live camera (camera.py): when it's streaming, everyone watches the
       // same shot - the server's director, or a sponsor's pick.
@@ -122,7 +147,7 @@
         // Live: the camera with the map of the same bot under it ("Map view": the map alone).
         // Not live: the map alone.
         frame.hidden = false;
-        video.hidden = !live() || mapView;
+        stage.hidden = !live() || mapView;
         const src = `watch.html?id=${bot.charid}&embed=1`;
         if (frame.dataset.src !== src) { frame.dataset.src = src; frame.src = src; }
         drawBar();
@@ -333,11 +358,83 @@
         } else if (was) {
           // The camera stopped: back to the map spotlight.
           if (hls) { hls.destroy(); hls = null; }
-          video.removeAttribute("src"); video.dataset.src = ""; video.hidden = true;
+          video.removeAttribute("src"); video.dataset.src = ""; stage.hidden = true;
           current = null;
         }
         drawQueue();
       }
+
+      // ── Captions over the live video ──────────────────────────────────────
+      // The bot on camera's battle log (/api/spotlight/camera/log), each line
+      // shown when the VIDEO reaches it: the stream runs some seconds behind
+      // the game (hls.latency), so a line waits until the picture catches up.
+      // A card with who it is and why, when a cut reaches the screen.
+      const capsEl = document.getElementById("sp-caps"), cardEl = document.getElementById("sp-card");
+      const CAP_MAX = 3, CAP_SHOW_MS = 6000, CARD_SHOW_MS = 7000;
+      // Plain swings and misses are most of a fight's log: left out (and the
+      // "takes 0 points of damage" an area move prints for everyone it missed).
+      const PLAIN = /^.+ (hits|misses) .+?(for \d+ points? of damage)?\.$|^.+ takes 0 points? of damage\.$/i;
+      let capSeen = new Set(), capQueue = [], skew = 0, card = null, cardFor = null;
+
+      function screenTime() {  // (server seconds) the moment the video is showing
+        const lag = hls && isFinite(hls.latency) && hls.latency > 0 ? hls.latency : 6;
+        return Date.now() / 1000 + skew - lag - 1;  // (+1: capture and encoding)
+      }
+
+      async function pollCaptions() {
+        if (!live() || mapView) return;
+        let d;
+        try { d = await B.getJson("/api/spotlight/camera/log"); } catch (_) { return; }
+        skew = d.now - Date.now() / 1000;
+        for (const l of d.lines || []) {
+          const key = d.charid + ":" + l.s;
+          if (capSeen.has(key)) continue;
+          capSeen.add(key);
+          if (!PLAIN.test(l.text)) capQueue.push(l);
+        }
+        if (capSeen.size > 2000) capSeen = new Set([...capSeen].slice(-500));
+        // The cut, once: its card.
+        const on = cam && cam.on;
+        if (on && cardFor !== on.charid + ":" + on.since) {
+          cardFor = on.charid + ":" + on.since;
+          const sub = [on.level ? `Lv ${on.level}${on.job ? " " + B.esc(on.job) : ""}` : "", on.zone ? B.esc(on.zone) : ""].filter(Boolean).join(" &middot; ");
+          const why = on.reason || (on.by === "sponsor" ? "Picked by a sponsor" : on.by === "admin" ? "Picked by staff" : "");
+          card = { at: on.since, html: `<div class="sp-card-name">${B.esc(on.name || "")}</div>${sub ? `<div class="sp-card-sub">${sub}</div>` : ""}${why ? `<div class="sp-card-why">${B.esc(why)}</div>` : ""}` };
+          capQueue = capQueue.filter(l => l.ts >= on.since);
+        }
+      }
+
+      function drawCaptions() {
+        if (!live() || mapView) { capQueue = []; capsEl.textContent = ""; cardEl.classList.remove("show"); return; }
+        const now = screenTime();
+        if (card && card.at <= now) {
+          cardEl.innerHTML = card.html;
+          cardEl.classList.add("show");
+          setTimeout(() => cardEl.classList.remove("show"), CARD_SHOW_MS);
+          capsEl.textContent = "";  // (the last bot's lines go with it)
+          card = null;
+        }
+        capQueue.sort((a, b) => a.ts - b.ts);
+        while (capQueue.length && capQueue[0].ts <= now) {
+          const l = capQueue.shift();
+          if (now - l.ts > 8) continue;  // (long gone by on screen)
+          const el = document.createElement("div");
+          el.className = "sp-cap " + (l.cls || "");
+          el.textContent = l.text;
+          capsEl.appendChild(el);
+          while (capsEl.children.length > CAP_MAX) capsEl.firstChild.remove();
+          setTimeout(() => { el.classList.add("gone"); setTimeout(() => el.remove(), 700); }, CAP_SHOW_MS);
+        }
+      }
+
+      document.getElementById("sp-full").addEventListener("click", () => {
+        if (document.fullscreenElement) { document.exitFullscreen(); return; }
+        if (stage.requestFullscreen) stage.requestFullscreen().catch(() => {});
+        else if (video.webkitEnterFullscreen) video.webkitEnterFullscreen();  // (iPhone: the video alone)
+      });
+
+      setInterval(pollCaptions, 2000);
+      setInterval(drawCaptions, 250);
 
       const start = Number(new URLSearchParams(location.search).get("id"));
       pollCamera();

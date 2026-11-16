@@ -1340,6 +1340,40 @@ commandObj.onTrigger = function(player, args)
     elseif sub == 'cam' then
         -- !worldbot cam <charid> [by <who>]: the spectator camera (botcam.lua) -
         -- the website's director and sponsors' picks. Bare: what's on camera.
+        -- !worldbot cam relog: log the spectator character(s) out on the
+        -- server, so a fresh client (with an updated addon) can log in - a
+        -- second login is refused while the old session lasts.
+        -- !worldbot cam shot <wide|close|low|high>: that shot now, on the bot
+        -- on camera (the addon's SHOTS - normally hinted by fights, weapon skills).
+        local kind = rest:match('^shot%s+(%a+)$')
+        if kind then
+            local cur = xi.botcam and xi.botcam.current
+            local bot = cur and GetPlayerByID(cur.charId)
+            if bot then
+                xi.botcam.shot(bot, kind)
+                player:printToPlayer(string.format('cam: %s shot on %s.', kind, bot:getName()))
+            else
+                player:printToPlayer('cam: nothing on camera.')
+            end
+            return
+        end
+
+        if rest == 'relog' then
+            local n = 0
+            for playerId in pairs(xi.botcam and xi.botcam.watchers or {}) do
+                local spectator = GetPlayerByID(playerId)
+                if spectator and spectator:getCharVar('BotcamSpectator') == 1 then
+                    player:printToPlayer(string.format('cam: logging %s out.', spectator:getName()))
+                    spectator:leaveGame()
+                    n = n + 1
+                end
+            end
+            if n == 0 then
+                player:printToPlayer('cam: no spectator online.')
+            end
+            return
+        end
+
         local id, who = rest:match('^(%d+)%s*(.*)$')
         if id == nil then
             local cur = xi.botcam and xi.botcam.current

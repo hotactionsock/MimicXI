@@ -24,6 +24,7 @@ local CATCH_UP_YALMS  = 20    -- same zone, further than this from the bot: put 
 local IDLE_SEC        = 75    -- the bot on camera this long without fighting or moving: tell the director
 local MOVED_YALMS     = 1.5   -- (moved this far between checks counts as doing something)
 local CATCH_UP_SEC    = 3
+local CLEAR_YALMS     = 15    -- walls measured out to this (the addon's widest shot)
 
 -- playerId -> { botId, dist, height, lift, nextAt, movedAt }
 botcam.watchers = botcam.watchers or {}
@@ -75,6 +76,16 @@ function botcam.onGameIn(player)
     -- (no arena's gate carried over from before - see setGate)
     player:delStatusEffectSilent(xi.effect.CONFRONTATION)
 
+    -- God mode (!godmode): it stands in fights, battlefields and NM camps all
+    -- day. Once on (char var GodMode 1), xi.player.onGameIn puts it back on
+    -- every zone-in; turned on here the first time, with the command's own code.
+    if player:getCharVar('GodMode') ~= 1 then
+        local ok, godmode = pcall(dofile, 'scripts/commands/godmode.lua')
+        if ok and godmode and godmode.onTrigger then
+            godmode.onTrigger(player)
+        end
+    end
+
     -- On the director (a moment later: settled in the zone first). Already
     -- something on camera: straight to it.
     player:timer(3000, function(p)
@@ -106,6 +117,28 @@ local function followToZone(player, bot, w)
     w.movedAt = now
     player:setPos(bot:getXPos(), bot:getYPos(), bot:getZPos(), bot:getRotPos(), bot:getZoneID())
     return true
+end
+
+-- A shot hint for the spectators watching this bot ("BOTCAMSHOT:<kind>" -
+-- the addon frames it: wide when a fight starts, close on a weapon skill or a
+-- big moment). Cheap to call for any bot: only the one on camera sends.
+local SHOT_GAP_SEC = 3 -- (one hint per moment: a weapon skill and its kill come together)
+
+function botcam.shot(bot, kind)
+    if bot == nil or next(botcam.watchers) == nil then
+        return
+    end
+
+    local id, clock = bot:getID(), os.clock()
+    for playerId, w in pairs(botcam.watchers) do
+        if w.botId == id and clock >= (w.shotAt or 0) then
+            local player = GetPlayerByID(playerId)
+            if player and player:getZoneID() == bot:getZoneID() then
+                w.shotAt = clock + SHOT_GAP_SEC
+                player:printToPlayer('BOTCAMSHOT:' .. kind)
+            end
+        end
+    end
 end
 
 -- Seeing into a battlefield: everything inside an arena carries its arena
@@ -212,7 +245,14 @@ function botcam.zoneTick(zone)
                 if w.lastPos == nil or moved then
                     w.lastPos = { x, z }
                 end
-                if w.actionAt == nil or moved or bot:isEngaged() then
+                -- Going into a fight: the wide shot (the team and what it's fighting).
+                local engaged = bot:isEngaged()
+                if engaged and not w.wasEngaged then
+                    botcam.shot(bot, 'wide')
+                end
+                w.wasEngaged = engaged
+
+                if w.actionAt == nil or moved or engaged then
                     w.actionAt = now
                     w.idleSent = nil
                 elseif not w.idleSent and now - w.actionAt >= IDLE_SEC then
@@ -221,7 +261,11 @@ function botcam.zoneTick(zone)
                         string.format('Nothing much happening around %s', bot:getName()), { idle = now - w.actionAt })
                 end
 
-                local clear = GetCamClearance(zoneId, bot:getXPos(), bot:getYPos() - HEAD - w.lift, bot:getZPos(), w.height, w.dist, DIRECTIONS)
+                -- (out to CLEAR_YALMS, on the same slope: the addon's wide shot
+                -- goes further back than the usual distance)
+                local reach = math.max(w.dist, CLEAR_YALMS)
+                local clear = GetCamClearance(zoneId, bot:getXPos(), bot:getYPos() - HEAD - w.lift, bot:getZPos(),
+                    w.height * reach / w.dist, reach, DIRECTIONS)
                 local parts = {}
                 for i = 1, DIRECTIONS do
                     parts[i] = string.format('%.1f', clear[i] or w.dist)

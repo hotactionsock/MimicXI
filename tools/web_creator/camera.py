@@ -43,6 +43,7 @@ import urllib.request
 
 from flask import Blueprint, Response, abort, jsonify, request, session
 
+import battle_log
 import bots
 import chronicle
 from db import get_connection
@@ -534,6 +535,50 @@ def live(sub):
     resp = Response(body, status=status, mimetype=_HLS_TYPES[ext])
     resp.headers['Cache-Control'] = 'no-cache' if ext == '.m3u8' else 'max-age=60'
     return resp
+
+
+# ── Captions ─────────────────────────────────────────────────────────────────
+#
+# The battle log of the bot on camera, for the Spotlight page to lay over the
+# video (as the in-game log would print it - battle_log.py). Read from its
+# live-view snapshot (world_bot_live; it's kept on the watch list here, as the
+# director's probe does) and shared by every viewer: one read per CAPTION_CACHE_SEC.
+
+CAPTION_CACHE_SEC = 1.5
+CAPTION_LINES     = 30
+_captions = {'at': 0.0, 'data': None}
+
+
+def _caption_data(cur):
+    now = int(time.time())
+    shot = _current(cur)
+    if not shot:
+        return {'charid': None, 'lines': [], 'now': now}
+    cur.execute('INSERT INTO world_bot_watch (charid, until_ts) VALUES (?, ?)'
+                ' ON DUPLICATE KEY UPDATE until_ts = GREATEST(until_ts, VALUES(until_ts))',
+                (shot['charid'], now + PROBE_WATCH_SEC))
+    cur.execute('SELECT ts, data FROM world_bot_live WHERE charid = ?', (shot['charid'],))
+    row = cur.fetchone()
+    lines = []
+    if row and now - row[0] <= 10:
+        try:
+            records = json.loads(row[1] or '{}').get('battle')
+        except ValueError:
+            records = None
+        lines = [l for l in battle_log.render(cur, records, shot['charid']) if (l.get('ts') or 0) >= shot['since']]
+    return {'charid': shot['charid'], 'lines': lines[-CAPTION_LINES:], 'now': now}
+
+
+@camera.route('/api/spotlight/camera/log')
+def api_camera_log():
+    with _lock:
+        fresh = _captions['data'] is not None and time.time() - _captions['at'] < CAPTION_CACHE_SEC
+        data = _captions['data']
+    if not fresh:
+        data = _with_cursor(_caption_data)
+        with _lock:
+            _captions.update(at=time.time(), data=data)
+    return jsonify(data)
 
 
 @camera.route('/api/spotlight/camera/next', methods=['POST'])

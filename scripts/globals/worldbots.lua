@@ -2308,6 +2308,9 @@ local function combatActions(bot, charId, state, now)
             end
 
             if ws ~= 0 then
+                if xi.botcam and xi.botcam.shot then
+                    xi.botcam.shot(bot, 'close') -- (on camera: in close for it)
+                end
                 return -- shown in the website's battle log ("<bot> uses <weapon skill>")
             end
         end
@@ -3023,8 +3026,16 @@ xi.worldbots.onZoneTick = function(zone, bots)
         xi.botcam.zoneTick(zone)
     end
 
-    for _, bot in ipairs(bots) do
-        local charId = bot:getID()
+    for _, listed in ipairs(bots) do
+        -- (as it is now: a bot listed at the start of the tick may have zoned
+        -- or logged off since - another bot's turn moved it, a party warp -
+        -- and its old character is only a detached shell till the tick ends)
+        local charId = listed:getID()
+        local bot    = GetPlayerByID(charId)
+        if bot == nil or bot:getZoneID() ~= zoneId then
+            goto continue
+        end
+
         local state  = getState(charId, now)
 
         -- Arrived from another zone: keep the goal (that's the point of the

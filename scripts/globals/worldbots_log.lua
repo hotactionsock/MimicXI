@@ -93,6 +93,11 @@ end
 function log.event(bot, level, category, event, message, data)
     LogBotEvent(bot:getID(), level, category, event, message, data)
 
+    -- A big moment (a level, an NM or a battlefield won...) on camera: in close.
+    if level == log.MILESTONE and xi.botcam and xi.botcam.shot then
+        xi.botcam.shot(bot, 'close')
+    end
+
     local what = xi.worldbots.social and xi.worldbots.social.celebrate and celebration(event, data, level)
     if what then
         xi.worldbots.social.celebrate(bot, bot:getID(), what, GetSystemTime())

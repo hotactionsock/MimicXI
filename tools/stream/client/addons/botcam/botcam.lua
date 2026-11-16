@@ -98,6 +98,13 @@ local cam = {
     flip    = false,
     mirror  = false,
 
+    -- Shots (spin mode): what the camera eases towards - see SHOTS.
+    shot      = nil,   -- a timed shot (the server's hint, or the variety pick)
+    shotUntil = 0,
+    varyAt    = nil,   -- next low / high variation in a long orbit
+    cur       = nil,   -- the smoothed { dist, height, spin, lift } in use
+    vx = 0, vz = 0,    -- the bot's smoothed velocity (yalms/s): travelling?
+
     ctrl    = nil,   -- controller address
     lastT   = nil,
     s       = nil,   -- smoothed { x, h, z, yaw }
@@ -474,6 +481,56 @@ local function angleDiff(a, b)
     return d;
 end
 
+-- Shots for the spin camera. orbit is the usual (its values: /botcam dist,
+-- height, spin); the others are eased into and back out of:
+--   wide   pulled back and up - a fight starting (server: BOTCAMSHOT:wide),
+--          and each new bot (where are we?)
+--   close  in tight, turning faster - a weapon skill, a level, a win (BOTCAMSHOT:close)
+--   trail  behind the bot, the way it's going - travelling, not fighting
+--   low / high  now and then in a long orbit, for variety
+-- sec: how long a timed shot holds; ease: how fast it's reached (per second).
+local SHOTS = {
+    wide  = { dist = 14,  height = 5.5,  spin = 4,  lift = 0.2, sec = 8,  ease = 1.2 },
+    close = { dist = 4.2, height = 0.6,  spin = 18, lift = 0.6, sec = 5,  ease = 2.5 },
+    trail = { dist = 7.5, height = 2.6,  spin = 0,  lift = 0.8,           ease = 1.0 },
+    low   = { dist = 6,   height = -0.3, spin = 6,  lift = 1.3, sec = 10, ease = 0.8 },
+    high  = { dist = 10,  height = 6.5,  spin = 5,  lift = 0.0, sec = 10, ease = 0.8 },
+};
+local VARY_MIN, VARY_MAX = 35, 60   -- seconds of plain orbit between variations
+local TRAVEL_SPEED      = 2.0       -- yalms/s: faster than this (and not fighting) = travelling
+
+local function startShot(kind)
+    local sh = SHOTS[kind];
+    if (sh == nil or sh.sec == nil) then return; end
+    cam.shot, cam.shotUntil = kind, os.clock() + sh.sec;
+end
+
+-- The shot to hold now, and its values.
+local function pickShot(entity, idx, now)
+    if (cam.shot ~= nil and now < cam.shotUntil) then
+        return cam.shot, SHOTS[cam.shot];
+    end
+    cam.shot = nil;
+
+    local fighting = entity:GetStatus(idx) == 1;
+    local speed = math.sqrt(cam.vx * cam.vx + cam.vz * cam.vz);
+    if (not fighting and speed > TRAVEL_SPEED) then
+        cam.varyAt = nil;
+        return 'trail', SHOTS.trail;
+    end
+
+    if (cam.spectator and not fighting) then
+        if (cam.varyAt == nil) then
+            cam.varyAt = now + math.random(VARY_MIN, VARY_MAX);
+        elseif (now >= cam.varyAt) then
+            cam.varyAt = nil;
+            startShot(math.random() < 0.5 and 'low' or 'high');
+            return cam.shot, SHOTS[cam.shot];
+        end
+    end
+    return 'orbit', { dist = cam.dist, height = cam.height, spin = cam.spin, lift = cam.lift, ease = 1.0 };
+end
+
 local function driveCamera(entity, idx)
     if (cam.ctrl == nil) then
         return;
@@ -496,6 +553,9 @@ local function driveCamera(entity, idx)
     else
         local kp = 1 - math.exp(-dt * 6);   -- position catch-up
         local ky = 1 - math.exp(-dt * 2.5); -- swing catch-up (slower: no whip)
+        local kv = 1 - math.exp(-dt * 1.5); -- velocity: steady, not every step
+        cam.vx = cam.vx + ((tx - s.x) / dt - cam.vx) * kv;
+        cam.vz = cam.vz + ((tz - s.z) / dt - cam.vz) * kv;
         s.x   = s.x + (tx - s.x) * kp;
         s.h   = s.h + (th - s.h) * kp;
         s.z   = s.z + (tz - s.z) * kp;
@@ -510,17 +570,39 @@ local function driveCamera(entity, idx)
     local lx, lh, lz = s.x, s.h - cam.lift, s.z;
 
     if (cam.mode == 'spin') then
-        -- Circle the bot at dist / height, turning cam.spin degrees a second.
+        -- The shot (SHOTS): its distance, height, turn and look-at lift,
+        -- eased into so a change of shot is a move, not a cut.
+        local kind, sh = pickShot(entity, idx, now);
+        local c0 = cam.cur;
+        if (c0 == nil) then
+            c0 = { dist = sh.dist, height = sh.height, spin = sh.spin, lift = sh.lift };
+            cam.cur = c0;
+        else
+            local k = 1 - math.exp(-dt * (sh.ease or 1));
+            c0.dist   = c0.dist   + (sh.dist   - c0.dist)   * k;
+            c0.height = c0.height + (sh.height - c0.height) * k;
+            c0.spin   = c0.spin   + (sh.spin   - c0.spin)   * k;
+            c0.lift   = c0.lift   + (sh.lift   - c0.lift)   * k;
+        end
+        lh = s.h - c0.lift;
+
+        -- Circle the bot at dist / height, turning spin degrees a second -
+        -- or, trailing, swing round behind the way it's going.
         if (cam.theta == nil) then
             local gx0, _, gz0 = readTriple(cam.ctrl + OFF.eyeA);
             cam.theta = math.atan2(gz0 - lz, gx0 - lx); -- start where the game's camera is
         end
-        cam.theta = cam.theta + math.rad(cam.spin) * dt;
+        if (kind == 'trail') then
+            local behind = math.atan2(-cam.vz, -cam.vx);
+            cam.theta = cam.theta + angleDiff(behind, cam.theta) * (1 - math.exp(-dt * 0.8));
+        else
+            cam.theta = cam.theta + math.rad(c0.spin) * dt;
+        end
 
         -- Walls: the server's clear distance in this direction (interpolated
         -- between its 16), less a margin; in fast, out slowly. The height
         -- scales with the distance, staying on the ray the server tested.
-        local want = cam.dist;
+        local want = c0.dist;
         local c = cam.clear;
         if (c ~= nil and os.clock() - cam.clearAt < 3) then
             local n  = #c;
@@ -529,7 +611,7 @@ local function driveCamera(entity, idx)
             local a  = c[(i0 % n) + 1];
             local b  = c[((i0 + 1) % n) + 1];
             local wall = math.min(a, b); -- (the nearer of the two directions either side: safest)
-            if (wall < cam.dist) then
+            if (wall < c0.dist) then
                 want = math.max(1.0, wall - 0.6);
             end
         end
@@ -542,7 +624,7 @@ local function driveCamera(entity, idx)
         local d = cam.dEff;
         ex = lx + math.cos(cam.theta) * d;
         ez = lz + math.sin(cam.theta) * d;
-        eh = lh - cam.height * (d / cam.dist);
+        eh = lh - c0.height * (d / math.max(c0.dist, 0.1));
     elseif (cam.mode == 'shift') then
         -- Slide the game's own camera (its angle, distance, collision) across
         -- so it centres on the bot instead of on your following character:
@@ -701,6 +783,38 @@ local function probeStep()
     p.cur   = { off = off, addr = addr, orig = v, before = vi, dHead = 0, dPitch = 0, dPos = 0 };
     p.frame = -1;
 end
+
+-- The spectator runs unattended: when this file changes on disk (an update),
+-- it reloads itself - nobody needs to be at the machine to type /addon reload.
+local SELF_FILE   = (addon.path:gsub('[/\\]$', '')) .. '/botcam.lua';
+local RESUME_FILE = (addon.path:gsub('[/\\]$', '')) .. '/resume.txt'; -- (read back at the end of the file)
+local function readSelf()
+    local f = io.open(SELF_FILE, 'rb');
+    if (f == nil) then return nil; end
+    local text = f:read('*a');
+    f:close();
+    return text;
+end
+local selfText, selfCheckAt = readSelf(), 0;
+
+ashita.events.register('d3d_present', 'botcam_selfreload', function ()
+    local now = os.clock();
+    if (not cam.spectator or now < selfCheckAt) then return; end
+    selfCheckAt = now + 10;
+    local text = readSelf();
+    if (text ~= nil and selfText ~= nil and text ~= selfText) then
+        selfText = text;
+        msg('botcam.lua changed - reloading.');
+        -- (what the reload would lose: spectator mode, and the bot on camera -
+        -- read back at the end of this file)
+        local f = io.open(RESUME_FILE, 'wb');
+        if (f ~= nil) then
+            f:write(string.format('%d\n%s\n', os.time(), cam.name or ''));
+            f:close();
+        end
+        AshitaCore:GetChatManager():QueueCommand(-1, '/addon reload botcam');
+    end
+end);
 
 ashita.events.register('d3d_beginscene', 'botcam_begin', function (isBackBuffer)
     if (cam.probe ~= nil and isBackBuffer) then
@@ -1008,6 +1122,17 @@ ashita.events.register('text_in', 'botcam_text_in', function (e)
         e.blocked = true;
         if (cam.name == nil or cam.name:lower() ~= pick:lower()) then
             followBot(pick, false);
+            startShot('wide'); -- (a new bot: where are we?)
+            cam.varyAt = nil;
+        end
+        return;
+    end
+    local shot = m:match('BOTCAMSHOT:([%a]+)');
+    if (shot ~= nil) then
+        e.blocked = true;
+        -- (a close-up isn't cut short by the fight's wide shot arriving after it)
+        if (not (cam.shot == 'close' and shot == 'wide' and os.clock() < cam.shotUntil)) then
+            startShot(shot:lower());
         end
         return;
     end
@@ -1184,3 +1309,23 @@ ashita.events.register('unload', 'botcam_unload', function ()
         stopFollow();
     end
 end);
+
+-- Back from a self-reload (see botcam_selfreload): spectator mode again, on
+-- the same bot. Only a fresh note counts (a reload a minute ago, not a stale
+-- file from another session).
+do
+    local f = io.open(RESUME_FILE, 'rb');
+    if (f ~= nil) then
+        local at   = tonumber(f:read('*l') or '');
+        local name = f:read('*l') or '';
+        f:close();
+        os.remove(RESUME_FILE);
+        if (at ~= nil and os.time() - at < 60) then
+            cam.spectator = true;
+            cam.chase     = true;
+            if (name ~= '') then
+                followBot(name, false);
+            end
+        end
+    end
+end
