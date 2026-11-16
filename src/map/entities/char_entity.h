@@ -481,6 +481,14 @@ public:
     auto getPacketListCopy() -> std::deque<std::unique_ptr<CBasicPacket>>; // Return a COPY of packet list
     void clearPacketList();
 
+    // Everything the destructor does to OTHER objects (treasure pool, trusts,
+    // linkshells, party, battlefield...), done now - once; the destructor
+    // skips it after. A world bot's character is unlinked this way the moment
+    // its session closes, and freed only after the zone tick that closed it:
+    // Lua still holding it then reads a detached character, not freed memory
+    // (MapSessionContainer::destroySession, reapDetachedBots).
+    void releaseLinks();
+
     template <typename T, typename... Args>
     void pushPacket(Args&&... args)
     {
@@ -507,6 +515,7 @@ public:
     CLinkshell*                   PLinkshell2;
     CUnityChat*                   PUnityChat;
     CTreasurePool*                PTreasurePool;
+    bool                          m_linksReleased{ false }; // (releaseLinks)
     std::unique_ptr<CMeritPoints> PMeritPoints;
     std::unique_ptr<CJobPoints>   PJobPoints;
     bool                          MeritMode;

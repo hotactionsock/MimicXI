@@ -23,6 +23,8 @@
 
 #include "common/ipp.h"
 #include <map>
+#include <memory>
+#include <vector>
 
 class CZone;
 class CCharEntity;
@@ -52,7 +54,17 @@ public:
     void destroyPendingSession(MapSession* map_session_data);
     void destroyPendingSession(uint32 charId);
 
+    // World bots' closed sessions (a zone change, a log-off) are kept here,
+    // their characters unlinked (CCharEntity::releaseLinks) but not freed,
+    // until this runs: called after each world bots' zone tick and on every
+    // session cleanup. Bots zone and log off from inside the Lua zone tick,
+    // which goes on using the character objects it was handed - freed on the
+    // spot, that was a use-after-free (the HasItem / HasStatusEffect crashes
+    // in OnWorldBotsZoneTick).
+    void reapDetachedBots();
+
 private:
+    std::vector<std::unique_ptr<MapSession>>      detachedBots_;
     Scheduler&                                    scheduler_;
     std::map<IPP, std::unique_ptr<MapSession>>    sessions_;         // Confirmed sessions mapped by IP
     std::map<uint32, std::unique_ptr<MapSession>> pending_sessions_; // Pending sessions notified via IPC that a character may be arriving

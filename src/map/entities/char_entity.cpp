@@ -276,9 +276,15 @@ CCharEntity::CCharEntity()
     pendingPositionUpdate = false;
 }
 
-CCharEntity::~CCharEntity()
+void CCharEntity::releaseLinks()
 {
     TracyZoneScoped;
+
+    if (m_linksReleased)
+    {
+        return;
+    }
+    m_linksReleased = true;
 
     clearPacketList();
 
@@ -366,6 +372,16 @@ CCharEntity::~CCharEntity()
     }
 
     charutils::WriteHistory(this);
+
+    // (the party has let go of it - PopMember above; nothing left to point at)
+    PParty = nullptr;
+}
+
+CCharEntity::~CCharEntity()
+{
+    TracyZoneScoped;
+
+    releaseLinks();
 
     this->clearTransactions();
 

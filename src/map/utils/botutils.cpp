@@ -58,6 +58,7 @@
 #include "zone_entities.h"
 #include "navmesh/navmesh.h"
 #include "entities/mob_entity.h"
+#include "items/item_weapon.h"
 #include "entities/npc_entity.h"
 
 #include "utils/charutils.h"
@@ -304,6 +305,16 @@ void reconcileLook(CCharEntity* PChar)
     look.main   = lookFor(SLOT_MAIN, look.main);
     look.sub    = lookFor(SLOT_SUB, look.sub);
     look.ranged = lookFor(SLOT_RANGED, look.ranged);
+
+    // Hand-to-hand: the weapon is drawn on both fists - the off hand shows its
+    // model + 0x1000 with the sub slot empty, as charutils::EquipItem sets it.
+    // Rebuilt from the (empty) sub slot it came out 0: the second fist bare
+    // after every zone change.
+    if (auto* PMain = dynamic_cast<CItemWeapon*>(PChar->getEquip(SLOT_MAIN));
+        PMain != nullptr && PMain->getSkillType() == xi::SkillType::HandToHand)
+    {
+        look.sub = PMain->getModelId() + 0x1000;
+    }
 
     if (look.head != PChar->look.head || look.body != PChar->look.body || look.hands != PChar->look.hands ||
         look.legs != PChar->look.legs || look.feet != PChar->look.feet || look.main != PChar->look.main ||

@@ -103,6 +103,8 @@
 #include "items/transactions/npc_trade.h"
 #include "map/navmesh/navmesh.h"
 #include "map_engine.h"
+#include "map_networking.h"
+#include "map_session_container.h"
 #include "mobskill.h"
 #include "monstrosity.h"
 #include "packets/s2c/0x039_mapschedulor.h"
@@ -4901,6 +4903,14 @@ void OnWorldBotsZoneTick(CZone* PZone)
     {
         sol::error err = result;
         ShowError("luautils::OnWorldBotsZoneTick: %s", err.what());
+    }
+
+    // Bots that zoned or logged off during the tick: freed now it's over
+    // (MapSessionContainer::reapDetachedBots - Lua had their objects till now).
+    bots = sol::lua_nil;
+    if (g_PMapEngine != nullptr)
+    {
+        g_PMapEngine->networking().sessions().reapDetachedBots();
     }
 }
 

@@ -20,6 +20,7 @@
 */
 
 #include "map_session_container.h"
+#include "battlefield.h"
 
 #include "map_session.h"
 #include "persist_batch.h"
@@ -197,6 +198,8 @@ void MapSessionContainer::cleanupSessions(IPP mapIPP)
 {
     TracyZoneScoped;
 
+    reapDetachedBots(); // (any closed outside a zone tick)
+
     auto timeoutSetting = settings::get<uint16>("map.MAX_TIME_LASTUPDATE");
 
     auto it = sessions_.begin();
@@ -371,10 +374,43 @@ void MapSessionContainer::destroySession(MapSession* map_session_data)
             // This should already be done in removeCharFromZone, but just to be safe...
             PZone->DecreaseZoneCounter(map_session_data->PChar.get());
         }
+
+        // A world bot: unlinked now, freed after the zone tick (see reapDetachedBots).
+        if (map_session_data->isBotSession)
+        {
+            auto* PChar = map_session_data->PChar.get();
+            PChar->releaseLinks();
+            if (PChar->PBattlefield)
+            {
+                // (normally already done when it left the zone; the battlefield
+                // may be gone before the character is freed)
+                PChar->PBattlefield->RemoveEntity(PChar, BATTLEFIELD_LEAVE_CODE_WARPDC);
+            }
+
+            auto it = sessions_.find(map_session_data->client_ipp);
+            if (it != sessions_.end() && it->second.get() == map_session_data)
+            {
+                detachedBots_.push_back(std::move(it->second));
+                sessions_.erase(it);
+                return;
+            }
+        }
+
         map_session_data->PChar.reset();
     }
 
     sessions_.erase(map_session_data->client_ipp);
+}
+
+void MapSessionContainer::reapDetachedBots()
+{
+    TracyZoneScoped;
+
+    // (moved out first: a character's destructor never closes sessions, but
+    // this way nothing it does can touch the list being cleared)
+    auto detached = std::move(detachedBots_);
+    detachedBots_.clear();
+    detached.clear();
 }
 
 void MapSessionContainer::destroyPendingSession(MapSession* map_session_data)
