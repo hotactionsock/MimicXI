@@ -296,3 +296,4 @@ tools/stream/*.crt
 tools/stream/*.log
 tools/stream/spectator.stop
 losmeshes/
+tools/stream/ffmpeg.*.log

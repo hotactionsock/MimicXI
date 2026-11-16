@@ -543,7 +543,7 @@ void UpdateBotWatch()
 
     std::vector<uint32> watched;
     {
-        const auto rset = db::preparedStmt("SELECT charid FROM world_bot_watch WHERE until_ts >= ? LIMIT ?", now, kMaxWatched);
+        const auto rset = db::preparedStmt("SELECT charid FROM world_bot_watch WHERE until_ts >= ? ORDER BY until_ts DESC LIMIT ?", now, kMaxWatched);
         FOR_DB_MULTIPLE_RESULTS(rset)
         {
             watched.push_back(rset->get<uint32>("charid"));

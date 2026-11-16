@@ -72,6 +72,8 @@ function botcam.onGameIn(player)
     player:setGMHidden(true)
     player:setVisibleGMLevel(math.min(7, player:getGMLevel() + 3))
     player:setCharVar('GMCostume', 50)
+    -- (no arena's gate carried over from before - see setGate)
+    player:delStatusEffectSilent(xi.effect.CONFRONTATION)
 
     -- On the director (a moment later: settled in the zone first). Already
     -- something on camera: straight to it.
@@ -104,6 +106,31 @@ local function followToZone(player, bot, w)
     w.movedAt = now
     player:setPos(bot:getXPos(), bot:getYPos(), bot:getZPos(), bot:getRotPos(), bot:getZoneID())
     return true
+end
+
+-- Seeing into a battlefield: everything inside an arena carries its arena
+-- number as a "gate" id (the confrontation effect's subPower - entity_update.cpp),
+-- and the client draws only what matches its own - 0 for the spectator, so
+-- the team and the boss were invisible to it even standing beside them. The
+-- spectator takes the gate of its bot's arena with a CONFRONTATION effect of
+-- its own: only the gate - it isn't registered, so it's no part of the fight
+-- (battlefield_handler GetBattlefield(checkRegistered)), and mobs ignore it
+-- anyway (GM level).
+local function setGate(player, w, gate)
+    if (w.gate or 0) == gate then
+        return
+    end
+
+    w.gate = gate
+    player:delStatusEffectSilent(xi.effect.CONFRONTATION)
+    if gate > 0 then
+        player:addStatusEffect(xi.effect.CONFRONTATION, { power = 0, subPower = gate, silent = true, origin = player })
+    end
+end
+
+local function gateOf(bot)
+    local battlefield = bot:getBattlefield()
+    return battlefield and battlefield:getArea() or 0
 end
 
 -- The bot on camera (the website's director, or a sponsor's pick, via
@@ -155,6 +182,10 @@ function botcam.zoneTick(zone)
             botcam.watchers[playerId] = nil -- logged out
         else
             player:setLocalVar('BotcamSpectator', 1) -- (re-set: may not survive zoning)
+        end
+
+        if player ~= nil and player:getZoneID() == zoneId then
+            setGate(player, w, (bot ~= nil and bot:getZoneID() == zoneId) and gateOf(bot) or 0)
         end
 
         if player ~= nil and bot ~= nil and player:getZoneID() == zoneId and bot:getZoneID() ~= zoneId then

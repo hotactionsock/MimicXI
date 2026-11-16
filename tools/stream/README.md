@@ -47,7 +47,26 @@ both checksum-verified) is not in git - download them again into `bin/` if it's 
    (xiloader's `--json-file` login file). Only you edit this file - it holds
    the password; it's never in git.
 
-## Running it
+## Running it unattended (once)
+
+```
+powershell -ExecutionPolicy Bypass -File tools\stream\install-spectator-task.ps1
+```
+
+Asks for administrator rights once, then registers the scheduled task
+"MimicXI Spectator": it starts the watchdog below at logon and checks every
+minute that it's running. From then on nothing needs doing at the machine:
+
+- a client left disconnected (the map server restarted under it) is closed
+  after 90 s and logged in again;
+- a watchdog that stopped is started again within a minute;
+- editing `spectator.ps1` takes effect by itself (the running copy notices and
+  exits; the task starts the new one).
+
+For a remote machine, turn on automatic sign-in too: the task runs in your
+desktop session, which must exist after a restart. `-Remove` takes the task away.
+
+## Running it by hand
 
 ```
 powershell -ExecutionPolicy Bypass -File tools\stream\spectator.ps1 -Character <spectator name>

@@ -312,6 +312,10 @@ end
 
 -- Is this bot on a battlefield run (other plans stand aside)?
 function bcnm.busy(charId)
+    if memberOf[charId] ~= nil and bcnm.sweep then
+        bcnm.sweep(GetSystemTime()) -- (a run that's over doesn't hold its members)
+    end
+
     return memberOf[charId] ~= nil
 end
 
@@ -486,6 +490,44 @@ local function endRun(run, outcome, reason)
 end
 
 bcnm.endRun = endRun
+
+-- Every run, every SWEEP_SEC, from whichever bot asks first: the checks in
+-- bcnm.step only happen when a member's own step gets that far, which it
+-- doesn't once they've wandered off (levelling elsewhere, a dormant zone) -
+-- Eira's Petrifying Pair stayed "fighting" for 11 hours that way, and its
+-- members counted as busy (no new runs, no party plans) all that time.
+local SWEEP_SEC        = 30
+local FIGHT_GRACE_SEC  = 60 -- (just entered: the others may still be arriving)
+bcnm._sweptAt = bcnm._sweptAt or 0
+
+local function sweep(now)
+    if now < bcnm._sweptAt + SWEEP_SEC then
+        return
+    end
+
+    bcnm._sweptAt = now
+    for _, run in pairs(runs) do
+        if now >= run.startedAt + RUN_MAX_SEC then
+            endRun(run, 'abandoned', 'it went on too long')
+        elseif run.phase == 'fight' and now >= (run.enteredAt or now) + FIGHT_GRACE_SEC then
+            -- In the fight, and nobody's in the battlefield any more.
+            local inside = false
+            for _, id in ipairs(run.members) do
+                local m = GetPlayerByID(id)
+                if m and m:getZoneID() == run.entry.zoneId and m:getBattlefield() ~= nil then
+                    inside = true
+                    break
+                end
+            end
+
+            if not inside then
+                endRun(run, 'lost', 'everyone fell or left')
+            end
+        end
+    end
+end
+
+bcnm.sweep = sweep
 
 -- Starts a run: leaderId holds (or is given, by a GM) the orb; members (the
 -- leader first) are formed into a party and head for the battlefield.
@@ -806,6 +848,7 @@ function bcnm.keepTogether(run, leader, now)
 end
 
 function bcnm.step(bot, charId, state, now, zoneId)
+    sweep(now)
     local run = bcnm.runOf(charId)
     if run == nil then
         if state.bcnmPlan then

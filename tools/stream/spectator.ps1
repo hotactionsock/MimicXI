@@ -23,9 +23,18 @@
 #   * A launch that never got its window in LAUNCH_GRACE_SEC: the game
 #     processes that appeared since it are closed (never one that was already
 #     running - your own client - nor one with another character's window).
+#   * A client whose window is up but that the server has had no session for
+#     in DisconnectedSec (the map server restarted under it: the window stays,
+#     the game behind it is gone) is closed and started again.
 #
 # Run it as ADMINISTRATOR: the game runs elevated, so only an elevated
-# watchdog can close a client that got stuck.
+# watchdog can close a client that got stuck. Unattended, it's run by the
+# scheduled task install-spectator-task.ps1 sets up (at logon, and checked
+# every minute: started again if it isn't running).
+#
+# One copy at a time (a second one exits). When this file changes, the running
+# copy exits so the task starts the new one within a minute - an update needs
+# nobody at the machine.
 #
 # To stop: create tools\stream\spectator.stop - the stream stops too; the
 # client is left running (close it yourself). Log: tools\stream\spectator.log.
@@ -34,7 +43,8 @@ param(
     [string]$AshitaDir = 'G:\Games\FFXI\Ashita-v4beta-4.16-final',
     [int]$CheckSec = 15,
     [int]$LaunchGraceSec = 240,
-    [int]$StaleSessionWarnSec = 600
+    [int]$StaleSessionWarnSec = 600,
+    [int]$DisconnectedSec = 90
 )
 
 $here     = Split-Path -Parent $MyInvocation.MyCommand.Path
@@ -74,10 +84,15 @@ public static class SpectatorWindow {
 "@
 
 function ClientUp {
-    foreach ($title in [SpectatorWindow]::All().Values) {
-        if ($title -ieq $Character) { return $true }
+    return [bool](ClientPid)
+}
+
+# The process showing the spectator's window, or $null.
+function ClientPid {
+    foreach ($w in [SpectatorWindow]::All().GetEnumerator()) {
+        if ($w.Value -ieq $Character) { return $w.Key }
     }
-    return $false
+    return $null
 }
 
 function SessionState {
@@ -88,6 +103,7 @@ function SessionState {
 $launchedAt   = $null     # when the last launch was made
 $launchBefore = @()       # game processes running before it
 $staleSince   = $null
+$offlineSince = $null     # the client's window up, but no session on the server
 
 function StartClient {
     $script:launchBefore = @(Get-Process xiloader -ErrorAction SilentlyContinue | ForEach-Object { $_.Id })
@@ -115,14 +131,41 @@ function StreamRunning {
         Where-Object { $_.CommandLine -like '*stream.ps1*' })
 }
 
+$mutex = New-Object System.Threading.Mutex($false, 'Global\MimicXISpectatorWatchdog')
+$haveMutex = $false
+try { $haveMutex = $mutex.WaitOne(0) } catch [System.Threading.AbandonedMutexException] { $haveMutex = $true }
+if (-not $haveMutex) { exit 0 }   # (another copy is watching)
+
+$scriptPath = $MyInvocation.MyCommand.Path
+$scriptTime = (Get-Item $scriptPath).LastWriteTimeUtc
+
 Remove-Item $stopFile -ErrorAction SilentlyContinue
 Say "watching the live camera ($Character)"
 $warned = $false
 
 while (-not (Test-Path $stopFile)) {
+    if ((Get-Item $scriptPath).LastWriteTimeUtc -ne $scriptTime) {
+        Say 'this script changed - exiting so the scheduled task starts the new version'
+        $mutex.ReleaseMutex()
+        exit 0
+    }
+
     if (ClientUp) {
         $launchedAt = $null
         $staleSince = $null
+        if ((SessionState) -eq 'offline') {
+            if (-not $offlineSince) {
+                $offlineSince = Get-Date
+            } elseif (((Get-Date) - $offlineSince).TotalSeconds -ge $DisconnectedSec) {
+                $clientPid = ClientPid
+                Say "the client is up but $Character has had no session on the server for $DisconnectedSec s (disconnected - the map server restarted?) - closing it ($clientPid) to log in again"
+                try { Stop-Process -Id $clientPid -Force -ErrorAction Stop }
+                catch { Say "  couldn't close it ($($_.Exception.Message)) - run this watchdog as administrator" }
+                $offlineSince = $null
+            }
+        } else {
+            $offlineSince = $null
+        }
     } elseif ($launchedAt -and ((Get-Date) - $launchedAt).TotalSeconds -lt $LaunchGraceSec) {
         # Logging in - leave it be.
     } else {
