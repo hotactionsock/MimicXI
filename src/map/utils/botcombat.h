@@ -226,6 +226,10 @@ void SetBotCombatRange(uint32 charId, float yalms);
 // Fight from behind its target for this many seconds (Sneak Attack). 0 = stop.
 void SetBotFlank(uint32 charId, uint32 seconds);
 
+// Fight from behind this party member (as the target sees it) for `seconds`:
+// a THF lining up Trick Attack. allyId 0 = stop.
+void SetBotTrickAttack(uint32 charId, uint32 allyId, uint32 seconds);
+
 // ---- Travel safety (Phase 3) -----------------------------------------------
 
 struct BotThreat

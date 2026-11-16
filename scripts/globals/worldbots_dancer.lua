@@ -12,8 +12,14 @@
 --      itself or a party member.
 --   3. A samba, if none is up: Haste Samba in a party, Drain Samba alone -
 --      kept up whatever its TP.
---   4. Steps on its target: Box Step (defense down), then Quickstep (evasion
---      down), then Stutter Step (magic evasion down) - each kept up.
+--   4. Flourishes, spending the finishing moves steps give: Reverse Flourish
+--      (TP back) at a full five when Building Flourish can't use them, Violent
+--      Flourish (a stun) with moves to spare. Building Flourish goes right
+--      before the weapon skill (dancer.beforeWeaponSkill, from worldbots.lua).
+--   5. Steps on its target, STACKED: the main step (Box Step - defense down;
+--      Quickstep below 30) taken up to daze level DAZE_MAX and kept from
+--      wearing off, then the next (Quickstep, Stutter Step). Each step is a
+--      finishing move too. As fast as their shared recast allows.
 -- Steps spend TP only below STEP_MAX_TP, so the weapon skill still comes;
 -- waltzes spend it whenever they're needed. The weapon skill waits for
 -- waltzes only while someone in reach is in trouble (DANGER_HPP) and its TP
@@ -35,7 +41,11 @@ local WALTZ_COVER    = 0.7   -- a waltz that heals this share of what's missing 
 local STEP_MAX_TP    = 900   -- steps only below this TP (save it for the weapon skill)
 local SPARE_TP       = 1500  -- above this, never hold the weapon skill for waltzes
 local DANGER_HPP     = 60    -- someone in waltz reach below this: hold TP for waltzes (under SPARE_TP)
-local STEP_EVERY_SEC = 20    -- no more than one step this often
+local DAZE_MAX       = 5     -- stack each step's daze to this level...
+local DAZE_REFRESH_MS = 15000 -- ...and step again before it has this little left
+local FM_BUILDING_MIN = 1    -- Building Flourish before a weapon skill with at least this many finishing moves
+local FM_SPARE       = 4     -- Violent Flourish only with this many (keeps some for Building Flourish)
+local FM_FULL        = 5     -- Reverse Flourish at this many when Building Flourish can't use them
 local SETTLE_SEC     = 3     -- not in the first seconds of a fight
 
 local ja = xi.jobAbility
@@ -74,6 +84,17 @@ local STEPS =
     { id = ja.STUTTER_STEP, daze = xi.effect.WEAKENED_DAZE_1  },
 }
 
+-- Finishing moves it holds (0-5; the effect's level is the count).
+local function finishingMoves(bot)
+    for n = 5, 1, -1 do
+        if bot:hasStatusEffect(xi.effect.FINISHING_MOVE_1 + n - 1) then
+            return n
+        end
+    end
+
+    return 0
+end
+
 -- target: a party member entity (nil = itself / its enemy target).
 -- state: given for a Curing / Divine Waltz - its waltz set goes on first
 -- (worldbots_gear.lua; the engaged set comes back on the next action check).
@@ -108,6 +129,18 @@ local function readyAbilities(charId)
     end
 
     return ready
+end
+
+-- The daze level a step has put on the target (0 = none), and its time left (ms).
+local function dazeOf(entity, firstEffect)
+    for level = 4, 0, -1 do
+        local effect = entity:getStatusEffect(firstEffect + level)
+        if effect then
+            return level + 1, effect:getTimeRemaining()
+        end
+    end
+
+    return 0, 0
 end
 
 local function hasAnyLevel(entity, firstEffect)
@@ -253,22 +286,68 @@ local function trySamba(bot, charId, ready, inParty)
     return false
 end
 
+-- Stacks steps (they share one short recast): the first step it can use that
+-- isn't at DAZE_MAX yet, or is about to wear off - the main one first.
 local function tryStep(bot, charId, state, ready, now)
     local target = bot:getTarget()
-    if target == nil or bot:getTP() < 100 or now < (state.dncStepAt or 0) + STEP_EVERY_SEC then
+    if target == nil or bot:getTP() < 100 then
         return false
     end
 
     for _, step in ipairs(STEPS) do
-        if step.id and ready[step.id] and not hasAnyLevel(target, step.daze) then
-            if use(bot, charId, step.id, 'a step') then
-                state.dncStepAt = now
-                return true
+        if step.id and ready[step.id] then
+            local level, left = dazeOf(target, step.daze)
+            if level < DAZE_MAX or left < DAZE_REFRESH_MS then
+                if use(bot, charId, step.id, 'a step') then
+                    state.dncStepAt = now
+                    return true
+                end
             end
         end
     end
 
     return false
+end
+
+-- Spending finishing moves mid-fight (Building Flourish waits for the weapon
+-- skill - beforeWeaponSkill): Violent Flourish with moves to spare, Reverse
+-- Flourish at a full five when Building Flourish can't take them.
+local function tryFlourish(bot, charId, ready)
+    local target = bot:getTarget()
+    local fm     = finishingMoves(bot)
+    if target == nil or fm == 0 then
+        return false
+    end
+
+    if fm >= FM_SPARE and ja.VIOLENT_FLOURISH and ready[ja.VIOLENT_FLOURISH] and target:getHPP() > 15 then
+        return use(bot, charId, ja.VIOLENT_FLOURISH, 'Violent Flourish')
+    end
+
+    local buildingSoon = ja.BUILDING_FLOURISH and ready[ja.BUILDING_FLOURISH]
+    if fm >= FM_FULL and not buildingSoon and ja.REVERSE_FLOURISH and ready[ja.REVERSE_FLOURISH] then
+        return use(bot, charId, ja.REVERSE_FLOURISH, 'Reverse Flourish')
+    end
+
+    return false
+end
+
+-- Right before its weapon skill (worldbots.lua, at 1000 TP): Building
+-- Flourish for accuracy, attack and critical hits on it. 'busy' when it used
+-- it (the weapon skill comes next check), else nil.
+function dancer.beforeWeaponSkill(bot, charId, state, now)
+    if bot:getMainJob() ~= xi.job.DNC or not ja.BUILDING_FLOURISH then
+        return nil
+    end
+    if bot:hasStatusEffect(xi.effect.BUILDING_FLOURISH) or finishingMoves(bot) < FM_BUILDING_MIN then
+        return nil
+    end
+
+    local ready = readyAbilities(charId)
+    if ready[ja.BUILDING_FLOURISH] and use(bot, charId, ja.BUILDING_FLOURISH, 'Building Flourish') then
+        return 'busy'
+    end
+
+    return nil
 end
 
 local function isDancer(bot)
@@ -342,6 +421,10 @@ function dancer.act(bot, charId, state, now)
     -- A samba up at all times (Haste in a party, Drain alone), whatever the TP.
     local inParty = #(GetBotParty(charId) or {}) > 1
     if trySamba(bot, charId, ready, inParty) then
+        return true
+    end
+
+    if tryFlourish(bot, charId, ready) then
         return true
     end
 

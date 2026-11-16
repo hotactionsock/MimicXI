@@ -420,6 +420,7 @@ void init(IPP mapIPP, bool isRunningInCI)
     lua.set_function("SetBotAbilityTargets", &luautils::SetBotAbilityTargets);
     lua.set_function("SetBotCombatRange", &luautils::SetBotCombatRange);
     lua.set_function("SetBotFlank", &luautils::SetBotFlank);
+    lua.set_function("SetBotTrickAttack", &luautils::SetBotTrickAttack);
     lua.set_function("IsBotCasting", &luautils::IsBotCasting);
     lua.set_function("ScanBotThreats", &luautils::ScanBotThreats);
     lua.set_function("UseBotItem", &luautils::UseBotItem);
@@ -3601,6 +3602,13 @@ void SetBotCombatRange(uint32 charId, float yalms)
     TracyZoneScoped;
 
     botutils::SetBotCombatRange(charId, yalms);
+}
+
+void SetBotTrickAttack(uint32 charId, uint32 allyId, uint32 seconds)
+{
+    TracyZoneScoped;
+
+    botutils::SetBotTrickAttack(charId, allyId, seconds);
 }
 
 void SetBotFlank(uint32 charId, uint32 seconds)

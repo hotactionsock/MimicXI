@@ -1337,6 +1337,73 @@ commandObj.onTrigger = function(player, args)
             pop.standby, pop.resting, pop.early))
     elseif sub == 'sponsor' then
         sponsorCommand(player, rest)
+    elseif sub == 'cast' then
+        -- !worldbot cast <charid> <spellid> [targetid]: one cast attempt, and
+        -- what the engine said (0 cast, 1 not ready, 2 no MP, 3 no target,
+        -- 4 invalid) - for finding out why a bot never casts something.
+        -- !worldbot cast <charid> urgent: the AI's own in-fight first step
+        -- (magic.urgent: an urgent cure or lost shadows), and what it did.
+        local jid = rest:match('^(%d+)%s+jug$')
+        if jid then
+            local jbot = GetPlayerByID(tonumber(jid))
+            if jbot then
+                player:printToPlayer('cast: ' .. jbot:getName() .. ' ' .. xi.worldbots.pets.debugJug(jbot, tonumber(jid)))
+            end
+            return
+        end
+
+        local sid = rest:match('^(%d+)%s+shadows$')
+        if sid then
+            local sbot = GetPlayerByID(tonumber(sid))
+            local sst  = xi.worldbots.internal.getState(tonumber(sid), GetSystemTime())
+            if sbot and sst then
+                player:printToPlayer('cast: ' .. sbot:getName() .. ' ' .. xi.worldbots.magic.debugShadows(sbot, sst, GetSystemTime()))
+            end
+            return
+        end
+
+        local uid = rest:match('^(%d+)%s+urgent$')
+        if uid then
+            local ubot = GetPlayerByID(tonumber(uid))
+            local ust  = xi.worldbots.internal.getState(tonumber(uid), GetSystemTime())
+            if ubot == nil or ust == nil then
+                player:printToPlayer('cast: no such bot online')
+                return
+            end
+            local ok, acted = pcall(xi.worldbots.magic.urgent, ubot, tonumber(uid), ust, GetSystemTime())
+            player:printToPlayer(string.format('cast: %s urgent -> %s %s | copy image %s, casting %s',
+                ubot:getName(), tostring(ok), tostring(acted), tostring(ubot:hasStatusEffect(xi.effect.COPY_IMAGE)),
+                tostring(IsBotCasting(tonumber(uid)))))
+            return
+        end
+
+        local id, spell, target = rest:match('^(%d+)%s+(%d+)%s*(%d*)$')
+        if id == nil then
+            player:printToPlayer('Usage: !worldbot cast <charid> <spellid> [targetid]')
+            return
+        end
+        local bot = GetPlayerByID(tonumber(id))
+        -- (the bot's own view of the spell first: known to its AI? backed off?)
+        local st = xi.worldbots.internal.getState(tonumber(id), GetSystemTime())
+        local m = st and st.magic
+        if m then
+            local sp = m.spells and m.spells[tonumber(spell)]
+            player:printToPlayer(string.format('cast: AI knows it %s, blocked %ds more, fails %s, spells listed %d',
+                tostring(sp ~= nil), math.max(0, (m.blocked[tonumber(spell)] or 0) - GetSystemTime()),
+                tostring(m.fails[tonumber(spell)] or 0), (function() local n = 0 for _ in pairs(m.spells or {}) do n = n + 1 end return n end)()))
+        else
+            player:printToPlayer('cast: no magic state for this bot')
+        end
+        local tgt = tonumber(target) and GetPlayerByID(tonumber(target))
+        if tgt and bot then
+            player:printToPlayer(string.format('cast: target %s - dead %s, zone %d, %.1f yalms away', tgt:getName(),
+                tostring(tgt:isDead()), tgt:getZoneID(), bot:checkDistance(tgt)))
+        end
+        local result = CastBotSpell(tonumber(id), tonumber(spell), tonumber(target) or 0)
+        local names = { [0] = 'cast', 'not ready', 'no MP', 'no target', 'invalid' }
+        player:printToPlayer(string.format('cast: %s spell %s -> %s (%s)%s', bot and bot:getName() or id, spell,
+            tostring(result), names[result] or '?',
+            bot and string.format(' - MP %d, engaged %s, zone %d', bot:getMP(), tostring(bot:isEngaged()), bot:getZoneID()) or ''))
     elseif sub == 'cam' then
         -- !worldbot cam <charid> [by <who>]: the spectator camera (botcam.lua) -
         -- the website's director and sponsors' picks. Bare: what's on camera.

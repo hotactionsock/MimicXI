@@ -396,6 +396,7 @@ void SetBotSongTargets(uint32 charId, uint16 spellId, sol::table targetIds);
 void SetBotAbilityTargets(uint32 charId, uint16 abilityId, sol::table targetIds);
 void SetBotCombatRange(uint32 charId, float yalms);
 void SetBotFlank(uint32 charId, uint32 seconds);
+void SetBotTrickAttack(uint32 charId, uint32 allyId, uint32 seconds);
 auto IsBotCasting(uint32 charId) -> bool;
 auto ScanBotThreats(uint32 charId, float radius, sol::optional<uint8> partySize) -> sol::table;
 auto UseBotItem(uint32 charId, uint16 itemId) -> bool;

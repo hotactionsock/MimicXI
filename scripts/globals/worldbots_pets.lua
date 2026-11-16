@@ -447,6 +447,36 @@ function pets.needsJug(bot)
     return bstLevel(bot) >= 23 and jugInBag(bot) == nil
 end
 
+-- Containers gear can be equipped from: the bag and the wardrobes. (Jugs end
+-- up in a wardrobe with the rest of its gear - all 202 the bots carried were
+-- there, and equipItem(jug, 0, ...) only looks in the bag: no jug was ever
+-- equipped, so Call Beast never had one and no BST ever had a jug pet.)
+local EQUIP_FROM = { 0, 8, 10, 11, 12, 13, 14, 15, 16 } -- inventory, wardrobes 1-8
+
+local function equipJug(bot, jug)
+    for _, container in ipairs(EQUIP_FROM) do
+        if bot:getEquipID(xi.slot.AMMO) == jug then
+            return true
+        end
+        bot:equipItem(jug, container, xi.slot.AMMO)
+    end
+
+    return bot:getEquipID(xi.slot.AMMO) == jug
+end
+
+-- !worldbot cast <charid> jug: why a BST does or doesn't call a jug pet.
+function pets.debugJug(bot, charId)
+    local jug = jugInBag(bot)
+    local ready = {}
+    for _, a in ipairs(GetBotAbilities(charId) or {}) do
+        ready[a.id] = a.ready
+    end
+    local equipped = jug and equipJug(bot, jug)
+    return string.format('BST lv %d, jug %s (count %d), Call Beast id %s ready %s, equipped now %s (ammo %d), pet %s',
+        bstLevel(bot), tostring(jug), jug and bot:getItemCount(jug) or 0, tostring(xi.jobAbility.CALL_BEAST),
+        tostring(ready[xi.jobAbility.CALL_BEAST]), tostring(equipped), bot:getEquipID(xi.slot.AMMO), tostring(pets.get(bot) ~= nil))
+end
+
 local function callBeast(bot, charId, state, now, ready)
     local jug = jugInBag(bot)
     local id  = xi.jobAbility.CALL_BEAST
@@ -460,8 +490,8 @@ local function callBeast(bot, charId, state, now, ready)
     end
 
     ps.callAt = now + CALL_RETRY_SEC
-    if bot:getEquipID(xi.slot.AMMO) ~= jug then
-        bot:equipItem(jug, 0, xi.slot.AMMO)
+    if not equipJug(bot, jug) then
+        return false
     end
 
     return use(bot, charId, ready, 'CALL_BEAST', now)

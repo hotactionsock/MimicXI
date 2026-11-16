@@ -253,6 +253,99 @@ function skillchain.sneakAttack(bot, charId, state, now)
     return nil -- couldn't get round: weapon skill as it is
 end
 
+-- Trick Attack (THF main 30+): the next hit / weapon skill can't miss, is a
+-- critical hit and adds AGI - but only with a party member standing between
+-- the THF and its target, as the target sees it (the engine: closer to the
+-- target, within a few degrees of the same line - areInLine). Not like Sneak
+-- Attack, which wants the target's back. Called every action check when
+-- Sneak Attack isn't being lined up: from TA_LINEUP_TP it moves behind the
+-- party member the target is attacking (SetBotTrickAttack); at 1000 TP and
+-- lined up, uses Trick Attack, and the weapon skill follows next check.
+-- Returns 'busy' while it's lining up (hold the weapon skill), else nil.
+local TA_LEVEL     = 30
+local TA_LINEUP_TP = 800
+local TA_WAIT_SEC  = 6
+local TA_MAX_DEG   = 5   -- the engine allows about 5.6 degrees off the line
+
+local function trickAttackReady(charId)
+    for _, ability in ipairs(GetBotAbilities(charId) or {}) do
+        if ability.id == xi.jobAbility.TRICK_ATTACK then
+            return ability.ready
+        end
+    end
+
+    return false
+end
+
+-- Is `ally` between the bot and `target` (target -> ally -> bot, in line)?
+local function linedUp(bot, ally, target)
+    local tx, tz = target:getXPos(), target:getZPos()
+    local ax, az = ally:getXPos() - tx, ally:getZPos() - tz
+    local bx, bz = bot:getXPos() - tx, bot:getZPos() - tz
+    local ad, bd = math.sqrt(ax * ax + az * az), math.sqrt(bx * bx + bz * bz)
+    if ad < 0.5 or bd <= ad then
+        return false
+    end
+
+    local diff = math.abs(math.atan2(az, ax) - math.atan2(bz, bx))
+    if diff > math.pi then
+        diff = 2 * math.pi - diff
+    end
+
+    return math.deg(diff) <= TA_MAX_DEG
+end
+
+function skillchain.trickAttack(bot, charId, state, now)
+    if bot:getMainJob() ~= xi.job.THF or bot:getMainLvl() < TA_LEVEL or not SetBotTrickAttack then
+        return nil
+    end
+
+    local target = bot:getTarget()
+    if target == nil or bot:getTP() < TA_LINEUP_TP or bot:getPartySize() < 2 then
+        state.taWaitSince = nil
+        return nil
+    end
+
+    local primed = bot:hasStatusEffect(xi.effect.TRICK_ATTACK)
+    if primed then
+        state.taWaitSince = nil
+        return nil -- weapon skill now
+    end
+    if not trickAttackReady(charId) then
+        state.taWaitSince = nil
+        return nil
+    end
+
+    -- Behind whoever the target is fighting: a party member, not itself.
+    local ally = target:getTarget()
+    if ally == nil or ally:getID() == charId or not ally:isPC() or ally:isDead() then
+        state.taWaitSince = nil
+        return nil
+    end
+
+    SetBotTrickAttack(charId, ally:getID(), TA_WAIT_SEC)
+    if bot:getTP() < 1000 then
+        return nil
+    end
+
+    if linedUp(bot, ally, target) then
+        state.taWaitSince = nil
+        if UseBotAbility(charId, xi.jobAbility.TRICK_ATTACK) then
+            return 'busy'
+        end
+
+        return nil
+    end
+
+    state.taWaitSince = state.taWaitSince or now
+    if now - state.taWaitSince < TA_WAIT_SEC then
+        return 'busy'
+    end
+
+    SetBotTrickAttack(charId, 0, 0) -- couldn't line up: weapon skill as it is
+    return nil
+end
+
 -- The weapon skill that does the most damage now: id, or nil (the engine's
 -- default) if none can be estimated.
 function skillchain.strongest(bot, charId, now)

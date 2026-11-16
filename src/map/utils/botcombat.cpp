@@ -956,8 +956,10 @@ auto GetBotSpells(uint32 charId) -> std::vector<BotSpell>
 
         const bool onCooldown = PChar->PRecastContainer->HasRecast(RECAST_MAGIC, static_cast<Recast>(id), 0s);
 
+        // (ninjutsu: no MP - the spell table holds its tool's item id there,
+        // Shihei's 1179 for Utsusemi; hasMPCost() is what the cast itself checks)
         result.push_back({ id,
-                           PSpell->getMPCost(),
+                           PSpell->hasMPCost() ? PSpell->getMPCost() : static_cast<uint16>(0),
                            static_cast<uint8>(PSpell->getSkillType()),
                            static_cast<uint8>(PSpell->getSpellGroup()),
                            PSpell->canTargetEnemy(),
@@ -1007,6 +1009,17 @@ auto CastBotSpell(uint32 charId, uint16 spellId, uint32 targetId) -> BotCastResu
         }
 
         if (PTarget == nullptr || distance(PChar->loc.p, PTarget->loc.p) > PSpell->getRange())
+        {
+            return BotCastResult::NoTarget;
+        }
+    }
+    else if (targetId != 0 && targetId != PChar->id && (PSpell->getValidTarget() & TARGET_PLAYER_DEAD) != 0)
+    {
+        // A spell for the dead (Raise, Arise - valid target "dead player" only):
+        // anyone dead here, in its party or not. (It used to be party members
+        // only, and alive - so no bot ever raised anyone.)
+        PTarget = PChar->loc.zone ? PChar->loc.zone->GetCharByID(targetId) : nullptr;
+        if (PTarget == nullptr || !PTarget->isDead() || distance(PChar->loc.p, PTarget->loc.p) > PSpell->getRange())
         {
             return BotCastResult::NoTarget;
         }
@@ -1192,6 +1205,20 @@ void SetBotFlank(uint32 charId, uint32 seconds)
     if (auto* controller = dynamic_cast<CWorldBotController*>(PChar->PAI->GetController()))
     {
         controller->SetFlank(std::chrono::seconds(seconds));
+    }
+}
+
+void SetBotTrickAttack(uint32 charId, uint32 allyId, uint32 seconds)
+{
+    auto* PChar = liveBot(charId);
+    if (PChar == nullptr)
+    {
+        return;
+    }
+
+    if (auto* controller = dynamic_cast<CWorldBotController*>(PChar->PAI->GetController()))
+    {
+        controller->SetTrickAttackAlly(allyId, std::chrono::seconds(seconds));
     }
 }
 

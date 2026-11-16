@@ -22,6 +22,7 @@ local roles = xi.worldbots.roles
 local HEAL_IN_FIGHT_HPP     = 70  -- healer cures party members below this in a fight
 local HEAL_BETWEEN_HPP      = 85  -- ...and below this between fights
 local EMERGENCY_HPP         = 40  -- support/anyone with Cure steps in below this
+local RAISE_IN_FIGHT_HPP    = 50  -- a healer raises mid-fight only above this itself
 local TANK_REGEN_HPP        = 85
 local PROVOKE_OPEN_SEC      = 4   -- tank provokes within this long of engaging
 local ROLE_RANGE_YALMS      = 20  -- members further than this are out of reach
@@ -69,6 +70,101 @@ local function fallenMember(bot, charId)
     return nil
 end
 
+-- Raising anyone, not just the party: a dead character in reach - bot or real
+-- player - gets raised by a passing bot that can. One raiser per body at a
+-- time (raiseClaims), so two don't spend a Raise on the same corpse.
+local RAISE_CLAIM_SEC = 15
+local RAISE_SPELLS    = { 12, 13, 140, 494 } -- Raise, Raise II, Raise III, Arise
+roles.raiseClaims     = roles.raiseClaims or {} -- target charid -> { by, untilAt }
+
+local function hidden(p)
+    return p:getGMHidden() -- (a hidden GM - the live camera's spectator - is never raised, nor counted as a raiser)
+end
+
+local function fallenNearby(bot, charId, now)
+    local bx, bz = bot:getXPos(), bot:getZPos()
+    for _, p in pairs(bot:getZone():getPlayers() or {}) do
+        local id = p:getID()
+        if id ~= charId and p:isDead() and not p:hasRaiseTractorMenu() and not hidden(p) then
+            local dx, dz = p:getXPos() - bx, p:getZPos() - bz
+            local claim = roles.raiseClaims[id]
+            if dx * dx + dz * dz <= ROLE_RANGE_YALMS * ROLE_RANGE_YALMS and
+                (claim == nil or claim.by == charId or now >= claim.untilAt)
+            then
+                return p
+            end
+        end
+    end
+
+    return nil
+end
+
+-- Raises a fallen party member within reach - else anyone dead nearby - if
+-- this bot knows Raise. (Also from worldbots.lua between fights whatever the
+-- bot is doing, in a party or not.)
+function roles.raiseFallen(bot, charId, state, now)
+    if not xi.worldbots.magic.knows(state, 'raise') then
+        return false
+    end
+
+    local fallen = fallenMember(bot, charId) or fallenNearby(bot, charId, now)
+    if fallen == nil then
+        return false
+    end
+
+    local claim = roles.raiseClaims[fallen:getID()]
+    if claim and claim.by ~= charId and now < claim.untilAt then
+        return false -- (a party member someone else is already raising)
+    end
+
+    if xi.worldbots.magic.raiseMember(bot, charId, state, now, fallen) then
+        roles.raiseClaims[fallen:getID()] = { by = charId, untilAt = now + RAISE_CLAIM_SEC }
+        return true
+    end
+
+    return false
+end
+
+-- Can this character raise right now? Knows a Raise, has the job and level
+-- for it (WHM 25+, RDM / SCH 35+, a /WHM at 25+) and is alive. Bots and real
+-- players alike.
+local function canRaise(p)
+    if p:isDead() or hidden(p) then
+        return false
+    end
+
+    local main, lvl = p:getMainJob(), p:getMainLvl()
+    local ok = (main == xi.job.WHM and lvl >= 25) or
+               ((main == xi.job.RDM or main == xi.job.SCH) and lvl >= 35) or
+               (p:getSubJob() == xi.job.WHM and p:getSubLvl() >= 25)
+    if not ok then
+        return false
+    end
+
+    for _, spell in ipairs(RAISE_SPELLS) do
+        if p:hasSpell(spell) then
+            return true
+        end
+    end
+
+    return false
+end
+
+-- Is anyone who could raise this dead bot within `radius` yalms?
+function roles.raiserNear(bot, radius)
+    local bx, bz, id = bot:getXPos(), bot:getZPos(), bot:getID()
+    for _, p in pairs(bot:getZone():getPlayers() or {}) do
+        if p:getID() ~= id then
+            local dx, dz = p:getXPos() - bx, p:getZPos() - bz
+            if dx * dx + dz * dz <= radius * radius and canRaise(p) then
+                return true
+            end
+        end
+    end
+
+    return false
+end
+
 -- Can anyone alive in this party raise? (WHM 25+, RDM/SCH 35+, or a /WHM
 -- subjob of 25+.) A dead bot waits for them instead of going home.
 function roles.partyCanRaise(charId)
@@ -80,7 +176,16 @@ function roles.partyCanRaise(charId)
                 ((m.mainJob == xi.job.RDM or m.mainJob == xi.job.SCH) and m.level >= 35) or
                 (m.subJob == xi.job.WHM and sub >= 25)
             then
-                return true
+                -- ...and actually knows a Raise (the job and level alone kept
+                -- the dead waiting 3 minutes for one that never came).
+                local member = GetPlayerByID(m.charId)
+                if member then
+                    for _, spell in ipairs({ 12, 13, 140, 494 }) do
+                        if member:hasSpell(spell) then
+                            return true
+                        end
+                    end
+                end
             end
         end
     end
@@ -271,14 +376,8 @@ function roles.act(bot, charId, state, now, fighting)
 
     -- Between fights, anyone who can Raise brings back a fallen member (a
     -- real player too) - who waits for it rather than heading home.
-    if not fighting and xi.worldbots.magic.knows(state, 'raise') then
-        local fallen = fallenMember(bot, charId)
-        if
-            fallen and
-            xi.worldbots.magic.raiseMember(bot, charId, state, now, fallen)
-        then
-            return true
-        end
+    if not fighting and roles.raiseFallen(bot, charId, state, now) then
+        return true
     end
 
     -- Anyone who can cure steps in for a member about to die, whatever their role.
@@ -300,7 +399,17 @@ function roles.act(bot, charId, state, now, fighting)
     if role == 'tank' then
         return fighting and tankAct(bot, charId, state, now, members)
     elseif role == 'healer' then
-        return healerAct(bot, charId, state, now, members, fighting)
+        if healerAct(bot, charId, state, now, members, fighting) then
+            return true
+        end
+
+        -- Nobody to cure: a fallen member gets raised now, mid-fight, from
+        -- the back (not while it's in melee itself, nor with anyone near death).
+        return fighting and
+            not bot:isEngaged() and
+            bot:getHPP() >= RAISE_IN_FIGHT_HPP and
+            neediest(members, EMERGENCY_HPP) == nil and
+            roles.raiseFallen(bot, charId, state, now)
     elseif role == 'support' then
         return supportAct(bot, charId, state, now, members)
     elseif role == 'damage' then

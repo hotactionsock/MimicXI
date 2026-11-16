@@ -166,8 +166,7 @@ local RULES =
     { 'ELEMENTAL_SEAL',   function(c) return c.engagedFor >= ENGAGE_SETTLE_SEC and c.mpp > 30 and c.mobHpp > 50 end },
     { 'CHI_BLAST',        function(c) return c.engagedFor >= ENGAGE_SETTLE_SEC end },
     { 'SEKKANOKI',        function(c) return c.tp >= 2000 end },
-    -- Trick Attack: in a party, with the mob on someone else and a weapon skill coming.
-    { 'TRICK_ATTACK',     function(c) return c.party and not c.onMe and c.tp >= 900 end },
+    -- (Trick Attack: lined up behind a party member first - worldbots_skillchain.lua trickAttack.)
     -- COR: a Quick Draw shot in the element the mob resists least (one it
     -- has the card for - worldbots_shop.lua keeps them stocked).
     { 'SHOT',             function(c) return c.engagedFor >= ENGAGE_SETTLE_SEC and c.mobHpp > 15 end },

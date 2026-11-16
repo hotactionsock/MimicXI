@@ -71,13 +71,24 @@
     let gearSet = "engaged";
     let itemFilter = "";
     let gearLoading = false;
+    let cards = {};         // item id -> its stats card (/api/character/<id>/item-cards, as the watch page's hover cards)
 
     async function loadGear() {
       if (gearLoading) return;
       gearLoading = true;
       try {
-        gear = await B.getJson(`/api/bots/${charid}/sponsor/gear`);
+        const [g, c] = await Promise.all([
+          B.getJson(`/api/bots/${charid}/sponsor/gear`),
+          B.getJson(`/api/character/${charid}/item-cards`).catch(() => null),
+        ]);
+        gear = g;
         gearJob = gearJob || gear.main_job || (gear.jobs[0] && gear.jobs[0].job);
+        if (c && c.cards) {
+          cards = {};
+          for (const card of Object.values(c.cards)) {
+            if (!cards[card.item_id]) cards[card.item_id] = card;  // (the first copy's augments, if several)
+          }
+        }
       } catch (e) { /* shown as unavailable */ }
       gearLoading = false;
       render();
@@ -85,6 +96,43 @@
 
     function jobInfo() {
       return gear && gear.jobs.find(j => j.job === gearJob);
+    }
+
+    // Stats as the game prints them: "DEF:22", "HP+15", "\"Store TP\"+3".
+    function statText(key, value) {
+      const k = /\s/.test(key) && !/^".*"$/.test(key) ? `"${key}"` : key;
+      if (value === "" || value == null) return k;
+      return /^[+-]/.test(value) ? `${k}${value}` : `${k}:${value}`;
+    }
+    function statList(card) {
+      if (!card) return [];
+      const own = Object.entries(card.stats || {}).map(([k, v]) => statText(k, v));
+      const augs = (card.augments || []).flatMap(a => Object.entries(a).map(([k, v]) => statText(k, v) + " (aug)"));
+      return own.concat(augs);
+    }
+
+    // The set's stats added up (weapon damage and delay aside - per weapon).
+    const NOT_SUMMED = new Set(["DMG", "Delay"]);
+    function setTotals(itemIds) {
+      const sums = new Map();  // "key|unit" -> total
+      for (const id of itemIds) {
+        const card = cards[id];
+        if (!card) continue;
+        const all = [card.stats || {}].concat(card.augments || []);
+        for (const stats of all) {
+          for (const [k, v] of Object.entries(stats)) {
+            const m = /^([+-]?)(\d+(?:\.\d+)?)(%?)$/.exec(String(v).trim());
+            if (!m || NOT_SUMMED.has(k)) continue;
+            const key = k + "|" + m[3];
+            sums.set(key, (sums.get(key) || 0) + (m[1] === "-" ? -1 : 1) * Number(m[2]));
+          }
+        }
+      }
+      return [...sums.entries()].filter(([, v]) => v !== 0).map(([key, v]) => {
+        const [k, unit] = key.split("|");
+        const n = Math.round(v * 10) / 10;
+        return k === "DEF" ? `DEF:${n}` : `${/\s/.test(k) ? `"${k}"` : k}${n > 0 ? "+" : ""}${n}${unit}`;
+      });
     }
 
     function gearSetsHtml() {
@@ -101,16 +149,19 @@
           .sort((a, b) => b.level - a.level || a.name.localeCompare(b.name));
         const current = chosen[String(sl.id)];
         const missing = current && !fits.some(it => it.item_id === current);
+        const stats = current && !missing ? statList(cards[current]) : [];
         return `
           <label class="gear-slot">
             <span class="gear-slot-name">${B.esc(sl.name)}</span>
             <select class="console-select gear-slot-pick" data-gear-slot="${sl.id}">
               <option value="0">Its own choice</option>
               ${missing ? `<option value="${current}" selected>(no longer owned)</option>` : ""}
-              ${fits.map(it => `<option value="${it.item_id}"${it.item_id === current ? " selected" : ""}>${B.esc(it.name)}${it.level ? ` · Lv ${it.level}` : ""}</option>`).join("")}
+              ${fits.map(it => `<option value="${it.item_id}"${it.item_id === current ? " selected" : ""} title="${B.esc(statList(cards[it.item_id]).join("  "))}">${B.esc(it.name)}${it.level ? ` · Lv ${it.level}` : ""}</option>`).join("")}
             </select>
+            ${current && !missing ? `<span class="gear-slot-stats">${stats.length ? stats.map(s => `<span>${B.esc(s)}</span>`).join("") : `<span class="console-meta">no stats listed</span>`}</span>` : ""}
           </label>`;
       }).join("");
+      const totals = setTotals(Object.values(chosen).filter(id => gear.items.some(it => it.item_id === id)));
 
       return `
         <div class="sponsor-row">
@@ -119,7 +170,8 @@
           <select id="gs-set" class="console-select" aria-label="Set">${job.sets.map(st =>
             `<option value="${st.id}"${st.id === gearSet ? " selected" : ""}>${B.esc(st.name)}</option>`).join("")}</select>
         </div>
-        <div class="gear-slots">${rows}</div>`;
+        <div class="gear-slots">${rows}</div>
+        ${totals.length ? `<div class="gear-totals"><span class="gear-totals-label">Set totals</span>${totals.map(s => `<span>${B.esc(s)}</span>`).join("")}</div>` : ""}`;
     }
 
     function itemsHtml() {

@@ -230,6 +230,12 @@ function magic.refresh(bot, charId, state, now, force)
     then
         m.spells = {}
         for _, spell in ipairs(GetBotSpells(charId)) do
+            -- Ninjutsu costs no MP - the spell table keeps its ninja tool's item
+            -- id where the MP cost goes (Utsusemi: Ichi read as "1179 MP", so no
+            -- ninja ever cast it). (GetBotSpells reports 0 itself from the next build.)
+            if spell.skill == xi.skill.NINJUTSU then
+                spell.mpCost = 0
+            end
             m.spells[spell.id] = spell
         end
 
@@ -388,6 +394,18 @@ local function hasShadows(bot)
         bot:hasStatusEffect(xi.effect.COPY_IMAGE_2) or
         bot:hasStatusEffect(xi.effect.COPY_IMAGE_3) or
         bot:hasStatusEffect(xi.effect.COPY_IMAGE_4)
+end
+
+-- !worldbot cast <charid> shadows: why a bot does or doesn't put shadows up.
+function magic.debugShadows(bot, state, now)
+    local m = magicState(state)
+    local fam = families().utsusemi
+    local parts = { string.format('shadows up %s, MP %d, family ids %d', tostring(hasShadows and hasShadows(bot)), bot:getMP(), #fam.ids) }
+    for _, id in ipairs(fam.ids) do
+        local s = m.spells[id]
+        parts[#parts + 1] = string.format('%d: listed %s mp %s blocked %ds', id, tostring(s ~= nil), tostring(s and s.mpCost), math.max(0, (m.blocked[id] or 0) - now))
+    end
+    return table.concat(parts, ' | ')
 end
 
 local function tryShadows(bot, charId, m, now)

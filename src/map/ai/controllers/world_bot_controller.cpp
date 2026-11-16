@@ -154,6 +154,8 @@ constexpr uint32 kUnreachableSec = 180;                     // ...then leave tha
 
 // Melee spacing: stand at the edge of the target's reach, not inside it.
 constexpr float kStandInset     = 1.0f;                     // stand this far inside melee range (the edge, not the centre)
+constexpr float kTrickBehindYalms = 0.7f; // Trick Attack: this far past the ally, on the line from the target
+constexpr float kTrickSpotYalms   = 0.35f; // ...close enough to that spot to hold it
 constexpr float kTooCloseInset  = 2.2f;                     // closer than range minus this = inside its body: step out
 constexpr float kSpreadYalms    = 1.6f;                     // party members closer than this to the spot crowd it
 constexpr auto  kStandOffEvery  = std::chrono::milliseconds(2500); // at most one step out this often
@@ -276,6 +278,57 @@ void CWorldBotController::tickCombatMovement()
     // only follow), and not for casters standing off.
     const bool meleeStance = combatRange_ <= melee;
     const bool targetStill = PTarget->PAI == nullptr || PTarget->PAI->PathFind == nullptr || !PTarget->PAI->PathFind->IsFollowingPath();
+
+    // Trick Attack: on the line from the target through the ally, just past
+    // the ally - so the ally stands between the bot and the target (within
+    // the engine's few degrees: areInLine). Only while the target stands still.
+    if (meleeStance && targetStill && m_Tick < taUntil_ && PChar->PParty != nullptr)
+    {
+        CBattleEntity* PAlly = nullptr;
+        for (auto* PMember : PChar->PParty->members)
+        {
+            if (PMember != nullptr && PMember->id == taAllyId_ && PMember != PChar && !PMember->isDead() &&
+                PMember->loc.zone == PChar->loc.zone)
+            {
+                PAlly = PMember;
+                break;
+            }
+        }
+
+        const float ax = PAlly ? PAlly->loc.p.x - PTarget->loc.p.x : 0.0f;
+        const float az = PAlly ? PAlly->loc.p.z - PTarget->loc.p.z : 0.0f;
+        const float ad = std::sqrt(ax * ax + az * az);
+        if (PAlly != nullptr && ad >= 0.5f && ad < range + 2.0f)
+        {
+            position_t spot = PTarget->loc.p;
+            const float want = ad + kTrickBehindYalms;
+            spot.x += ax / ad * want;
+            spot.z += az / ad * want;
+            spot.y = PAlly->loc.p.y;
+
+            if (distance(PChar->loc.p, spot) <= kTrickSpotYalms)
+            {
+                path->Clear(); // in place: hold it
+                path->LookAt(PTarget->loc.p);
+                return;
+            }
+
+            if (!path->IsFollowingPath() || m_Tick - taMovedAt_ > std::chrono::seconds(1))
+            {
+                taMovedAt_ = m_Tick;
+                if (!path->PathTo(spot, PATHFLAG_NONE))
+                {
+                    taUntil_ = {}; // can't stand there: give it up
+                }
+            }
+
+            if (path->IsFollowingPath())
+            {
+                path->FollowPath(m_Tick);
+                return;
+            }
+        }
+    }
 
     // Flanking (Sneak Attack): in reach but not at its back - walk round to
     // it. Only while it stands still (it faces whoever it's fighting).
@@ -421,6 +474,16 @@ void CWorldBotController::SetCombatRange(float yalms)
 void CWorldBotController::SetFlank(std::chrono::milliseconds duration)
 {
     flankUntil_ = duration.count() > 0 ? m_Tick + duration : timer::time_point{};
+}
+
+void CWorldBotController::SetTrickAttackAlly(uint32 allyId, std::chrono::milliseconds duration)
+{
+    taAllyId_ = allyId;
+    taUntil_  = (allyId != 0 && duration.count() > 0) ? m_Tick + duration : timer::time_point{};
+    if (taUntil_ != timer::time_point{})
+    {
+        flankUntil_ = {}; // (not behind the target as well)
+    }
 }
 
 auto CWorldBotController::SenseDue(const timer::time_point now) -> bool

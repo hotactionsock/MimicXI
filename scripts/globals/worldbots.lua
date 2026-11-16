@@ -159,8 +159,12 @@ local REST_BELOW_HPP             = 50     -- /heal when HP% drops below this bet
 local REST_UNTIL_HPP             = 95     -- ...until back up to this
 local TRAVEL_REST_HPP            = 50     -- below this when not fighting - even mid-journey - stop and rest first
 local LOOT_WINDOW_SEC            = 10     -- keep lotting this long after a fight ends
-local DEATH_WAIT_SEC             = 20     -- lie dead this long before returning to the home point
-local RAISE_WAIT_SEC             = 60     -- ...or this long when someone in the party can raise
+local DEATH_WAIT_SEC             = 60     -- dead, and nobody who could raise within RAISE_NEAR_YALMS this long: home point
+local RAISE_WAIT_SEC             = 180    -- at least this long when someone in the party can raise (it may be mid-fight)
+local RAISE_NEAR_YALMS           = 25     -- a raiser this close (any bot or player) keeps it waiting
+local RAISER_CHECK_SEC           = 5      -- how often a dead bot looks round for one
+local DEATH_MAX_WAIT_SEC         = 600    -- never longer than this, whoever is about
+local RAISE_CHECK_SEC            = 3      -- how often a bot that can Raise looks for a fallen member
 local RAISE_ACCEPT_SEC           = 3      -- a beat before accepting a raise
 local ACTION_CHECK_SEC           = 1      -- in a fight, consider a weapon skill / job ability this often
 local ENGAGE_SETTLE_SEC          = 2      -- start-of-fight abilities wait this long after engaging
@@ -2048,6 +2052,24 @@ local function combatStep(bot, charId, state, now, moving)
         return true
     end
 
+    -- Someone dead nearby (a party member first, else anyone - bot or
+    -- player): anyone who can Raise brings them back between fights, whatever
+    -- it's doing (the hunting check below only covers a party settled at its
+    -- camp - most never got this far, and no bot had ever been raised).
+    if
+        not moving and
+        not bot:isEngaged() and
+        now >= (state.nextRaiseCheckAt or 0)
+    then
+        state.nextRaiseCheckAt = now + RAISE_CHECK_SEC
+        if not IsBotCasting(charId) and xi.worldbots.roles.raiseFallen(bot, charId, state, now) then
+            if state.walk or state.travel then
+                StopBot(charId) -- (stand still for the cast)
+            end
+            return true
+        end
+    end
+
     local goal    = state.goal
     local hunting = goal and goal.kind == 'level' and goal.settled and goal.zoneId == bot:getZoneID() and
                     not state.walk and not state.travel
@@ -2286,13 +2308,32 @@ local function combatActions(bot, charId, state, now)
     end
 
     -- A THF lines up Sneak Attack first: behind the target, then the ability.
-    if xi.worldbots.skillchain.sneakAttack(bot, charId, state, now) == 'busy' then
+    -- Otherwise (Sneak Attack on recast, or not primed) Trick Attack: behind
+    -- the party member the target is on (worldbots_skillchain.lua).
+    local sa = xi.worldbots.skillchain.sneakAttack(bot, charId, state, now)
+    if sa == 'busy' then
+        return
+    end
+    if
+        not bot:hasStatusEffect(xi.effect.SNEAK_ATTACK) and
+        xi.worldbots.skillchain.trickAttack and
+        xi.worldbots.skillchain.trickAttack(bot, charId, state, now) == 'busy'
+    then
         return
     end
 
     -- A Dancer keeps TP for waltzes while someone's in trouble - until it has
     -- plenty (worldbots_dancer.lua holdsForWaltz).
     local saveForWaltz = xi.worldbots.dancer and xi.worldbots.dancer.holdsForWaltz and xi.worldbots.dancer.holdsForWaltz(bot, charId, now)
+
+    -- A Dancer's Building Flourish just before the weapon skill (worldbots_dancer.lua).
+    if
+        bot:getTP() >= 1000 and not saveForWaltz and
+        xi.worldbots.dancer and xi.worldbots.dancer.beforeWeaponSkill and
+        xi.worldbots.dancer.beforeWeaponSkill(bot, charId, state, now) == 'busy'
+    then
+        return
+    end
 
     if bot:getTP() >= 1000 and not saveForWaltz and not (hesitate and bot:getTP() < 2000) then
         -- In a party: close an open skillchain, open one with a ready partner,
@@ -2385,7 +2426,7 @@ local function deathStep(charId, state, now)
         state.raiseSeenAt = state.raiseSeenAt or now
         if now >= state.raiseSeenAt + RAISE_ACCEPT_SEC and AcceptBotRaise(charId) then
             diag(charId, 'accepted a raise')
-            state.deadSince, state.raiseSeenAt = nil, nil
+            state.deadSince, state.raiseSeenAt, state.raiserSeenAt, state.raiserCheckAt = nil, nil, nil, nil
             xi.worldbots.log.event(bot, xi.worldbots.log.NOTABLE, 'death', 'raised',
                 string.format('%s was raised', bot:getName()), { zone_id = bot:getZoneID() })
         end
@@ -2393,19 +2434,30 @@ local function deathStep(charId, state, now)
         return
     end
 
-    -- Someone in the party can raise: wait for it (party etiquette) a while
-    -- before giving up and returning to the home point.
-    local wait = DEATH_WAIT_SEC
-    if
-        bot and
-        bot:getPartySize() > 1 and
-        xi.worldbots.roles.partyCanRaise(charId)
-    then
-        wait = RAISE_WAIT_SEC
+    -- Waiting for a raise, as a player would:
+    --   * someone in its party can raise: at least RAISE_WAIT_SEC (3 minutes -
+    --     the raiser may be mid-fight);
+    --   * anyone who can raise nearby (any bot or player, in the party or
+    --     not): it keeps waiting while they're around;
+    --   * nobody who could raise within RAISE_NEAR_YALMS for DEATH_WAIT_SEC
+    --     (a minute): back to the home point.
+    -- Never past DEATH_MAX_WAIT_SEC, whoever is about.
+    if bot and now >= (state.raiserCheckAt or 0) then
+        state.raiserCheckAt = now + RAISER_CHECK_SEC
+        if xi.worldbots.roles.raiserNear(bot, RAISE_NEAR_YALMS) then
+            state.raiserSeenAt = now
+        end
     end
 
-    if now >= state.deadSince + wait then
-        state.deadSince, state.raiseSeenAt = nil, nil
+    local partyRaiser = bot and bot:getPartySize() > 1 and xi.worldbots.roles.partyCanRaise(charId)
+    local dead        = now - state.deadSince
+    local alone       = now - math.max(state.deadSince, state.raiserSeenAt or 0) -- (with nobody near who could raise)
+    if
+        dead >= DEATH_MAX_WAIT_SEC or
+        (alone >= DEATH_WAIT_SEC and (not partyRaiser or dead >= RAISE_WAIT_SEC))
+    then
+        diag(charId, 'no raise came (%ds dead) - returning to the home point', dead)
+        state.deadSince, state.raiseSeenAt, state.raiserSeenAt, state.raiserCheckAt = nil, nil, nil, nil
         HomepointBot(charId)
     end
 end
@@ -3020,6 +3072,11 @@ xi.worldbots.onZoneTick = function(zone, bots)
 
     -- Group party seekers (throttled globally - whichever zone ticks first).
     xi.worldbots.party.matchmake(now)
+
+    -- What the bots used lately, saved for the job audit (worldbots_usage.lua).
+    if xi.worldbots.usage and xi.worldbots.usage.flush then
+        xi.worldbots.usage.flush(now)
+    end
 
     -- Spectator cameras watching a bot in this zone (botcam.lua).
     if xi.botcam and xi.botcam.zoneTick then

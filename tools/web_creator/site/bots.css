@@ -1495,3 +1495,8 @@ details.sponsor-group[open] > summary { margin-bottom: 0; }
 .clip-player-title a { color: #fff; font-weight: 600; }
 .clip-close { background: none; border: 0; color: #fff; font-size: 1.8rem; line-height: 1; cursor: pointer; padding: 0 6px; }
 .bot-clips { margin: 22px 0; }
+
+/* Gear set designer: each chosen item's stats, and the set's totals */
+.gear-slot-stats { display: flex; flex-wrap: wrap; gap: 1px 9px; font-family: var(--mono); font-size: 0.72rem; color: var(--ink); line-height: 1.45; }
+.gear-totals { display: flex; flex-wrap: wrap; gap: 2px 12px; margin-top: 12px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg-2); font-family: var(--mono); font-size: 0.78rem; }
+.gear-totals-label { flex-basis: 100%; font-family: var(--sans); font-size: 0.66rem; letter-spacing: 0.12em; text-transform: uppercase; color: var(--crystal-amber); }

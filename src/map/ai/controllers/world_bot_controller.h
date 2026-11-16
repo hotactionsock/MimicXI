@@ -57,6 +57,11 @@ public:
     // Attack): its melee spot is at the target's back. 0 = stop.
     void SetFlank(std::chrono::milliseconds duration);
 
+    // Fight from behind this party member, as the target sees it, for this
+    // long (a THF lining up Trick Attack: the ally must stand between it and
+    // the target - battleutils::getAvailableTrickAttackChar). 0 = stop.
+    void SetTrickAttackAlly(uint32 allyId, std::chrono::milliseconds duration);
+
     // Zone line the bot walked into since the last call (0 = none), consumed by
     // botutils::ProcessPendingZoneLines at the start of the zone tick - the bot
     // can't be moved to another zone from inside its own Tick().
@@ -85,6 +90,9 @@ private:
     timer::time_point standOffAt_{};
     timer::time_point flankUntil_{};
     timer::time_point flankMovedAt_{};
+    uint32            taAllyId_{ 0 };
+    timer::time_point taUntil_{};
+    timer::time_point taMovedAt_{};
 
     std::optional<position_t> wanderTarget_;
 
