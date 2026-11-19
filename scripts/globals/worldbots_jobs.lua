@@ -109,11 +109,74 @@ local GEAR_SHARE =
     BRD = { RDM = 69, WHM = 63, BLM = 51 },
 }
 
+-- Mains (endgame plan, docs/worldbots-endgame-plan.md section 1): a bot plays
+-- a small cluster of 2-5 MAIN jobs - its career first, then 1-4 more chosen
+-- once, by one of three styles:
+--   preference - more jobs in the role its career is in (likes dealing damage:
+--                WAR, DRK, SAM...)
+--   gear       - jobs that wear its career's armour (GEAR_SHARE: SAM/NIN/MNK)
+--   random     - any handed-out jobs
+-- A second career it already had is kept as one of them. Each extra main is
+-- levelled once it trails the career by MAIN_LAG, until within MAIN_CATCH_UP
+-- (the furthest behind first). Kept as char vars: MAINS_VAR (the extra mains
+-- packed 5 bits each, MAINS_STYLE_VAR the style).
+local MAINS_VAR          = '[WB]Mains'
+local MAINS_STYLE_VAR    = '[WB]MainStyle'
+local MAINS_COUNT_WEIGHT = { [2] = 35, [3] = 35, [4] = 20, [5] = 10 } -- mains in all, career included
+local MAINS_STYLES       = { { 'preference', 40 }, { 'gear', 35 }, { 'random', 25 } }
+local MAINS_STYLE_ID     = { preference = 1, gear = 2, random = 3 }
+local MAIN_LAG           = 10
+local MAIN_CATCH_UP      = 4
+local MAINS_LEVEL        = 30 -- extra mains are levelled once the career is this high
+
+-- Subjobs its sponsor wants levelled (the website's Career group): packed 5
+-- bits each like MAINS_VAR, each kept at half the main level up to
+-- SPONSOR_SUB_LEVEL (37 - a full sub for a 75 main).
+local SPONSOR_SUBS_VAR  = '[WB]Subs'
+local SPONSOR_SUB_LEVEL = 37
+
+-- Roles, for the "preference" style (as CAREER_WEIGHTS groups them).
+local ROLE_OF =
+{
+    WAR = 'damage', MNK = 'damage', THF = 'damage', BLM = 'damage', DRK = 'damage', SAM = 'damage',
+    DRG = 'damage', DNC = 'damage', BLU = 'damage', RNG = 'damage', SMN = 'damage', BST = 'damage', PUP = 'damage',
+    WHM = 'healer', SCH = 'healer',
+    RDM = 'support', BRD = 'support', COR = 'support', GEO = 'support',
+    PLD = 'tank', NIN = 'tank', RUN = 'tank',
+}
+local ROLE_LIKES = { damage = 'dealing damage', healer = 'healing', support = 'supporting the party', tank = 'holding hate' }
+
+-- Supports: what each subjob brings, for an activity asking for something
+-- (jobs.subForNeed) and for keeping a second support levelled - one that
+-- covers what the first doesn't. (Levels: the sub's own, at half the main.)
+local SUB_BRINGS =
+{
+    WAR = { damage = true, doubleattack = true, provoke = true },
+    MNK = { damage = true, counter = true, hp = true },
+    WHM = { heal = true, raise = true, status = true },
+    BLM = { nuke = true, mp = true },
+    RDM = { heal = true, refresh = true, utility = true },
+    THF = { dualwield = true, evasion = true, treasure = true },
+    PLD = { defense = true, heal = true },
+    DRK = { damage = true, accuracy = true },
+    NIN = { shadows = true, dualwield = true, evasion = true },
+    DNC = { heal = true, dualwield = true, tp = true },
+    SAM = { tp = true, hasso = true, meditate = true, seigan = true },
+    DRG = { accuracy = true, jump = true },
+    SCH = { heal = true, utility = true, mp = true },
+    BRD = { songs = true },
+    RNG = { ranged = true, accuracy = true },
+    BLU = { utility = true },
+    COR = { utility = true, ranged = true },
+    BST = { charm = true },
+}
+local SUPPORTS_KEPT_LEVEL = 40 -- from this main level a second support is kept levelled too
+
 -- Preferred subjobs per main job, best first (the first one available is used).
 local SUBJOB_META =
 {
     WAR = { 'SAM', 'NIN', 'MNK' },
-    MNK = { 'WAR', 'SAM', 'NIN' },
+    MNK = { 'WAR', 'DNC', 'NIN' }, -- (not /SAM: Hasso and Seigan need a two-handed weapon)
     WHM = { 'BLM', 'RDM', 'SCH' },
     BLM = { 'WHM', 'RDM', 'SCH' },
     RDM = { 'WHM', 'BLM', 'NIN' },
@@ -360,6 +423,206 @@ local function secondCareer(bot, charId, state, info, career)
     return choice
 end
 
+local function weightedPick(options)
+    local total = 0
+    for _, o in ipairs(options) do
+        total = total + o.weight
+    end
+
+    if total <= 0 then
+        return nil
+    end
+
+    local roll = math.randomFloat(0, total)
+    for _, o in ipairs(options) do
+        roll = roll - o.weight
+        if roll <= 0 then
+            return o
+        end
+    end
+
+    return options[#options]
+end
+
+local function packMains(list)
+    local packed, mult = 0, 1
+    for _, id in ipairs(list) do
+        packed = packed + id * mult
+        mult   = mult * 32
+    end
+
+    return packed
+end
+
+local function unpackMains(packed)
+    local list = {}
+    while packed > 0 do
+        local id = packed % 32
+        if id > 0 then
+            table.insert(list, id)
+        end
+        packed = math.floor(packed / 32)
+    end
+
+    return list
+end
+
+-- Rolls the extra mains (once): count, style, then jobs - a second career it
+-- already has counts as one. Saved as char vars, logged as a milestone.
+local function rollMains(bot, charId, state, info, career)
+    local count = weightedPick((function()
+        local o = {}
+        for n, w in pairs(MAINS_COUNT_WEIGHT) do
+            table.insert(o, { n = n, weight = w })
+        end
+        return o
+    end)()).n
+
+    local style = weightedPick((function()
+        local o = {}
+        for _, s in ipairs(MAINS_STYLES) do
+            table.insert(o, { name = s[1], weight = s[2] })
+        end
+        return o
+    end)()).name
+
+    local chosen, taken = {}, { [career] = true }
+    local second = bot:getCharVar(SECOND_CAREER_VAR)
+    if second > 0 and second ~= NO_SECOND then
+        table.insert(chosen, second)
+        taken[second] = true
+    end
+
+    local careerName = jobName(career)
+    while #chosen < count - 1 do
+        local options = {}
+        for name, weight in pairs(CAREER_WEIGHTS) do
+            local id = jobId(name)
+            if id and weight > 0 and not taken[id] then
+                if style == 'preference' then
+                    weight = ROLE_OF[name] == ROLE_OF[careerName] and weight or 0
+                elseif style == 'gear' then
+                    local share = (GEAR_SHARE[careerName] or {})[name] or 0
+                    weight = share > 0 and weight * share / 100 or 0
+                end
+
+                -- Levels it already has count (its feeder, an old subjob).
+                weight = weight * (1 + math.min(info.levels[id] or 0, 30) / 30)
+                if weight > 0 then
+                    table.insert(options, { id = id, weight = weight })
+                end
+            end
+        end
+
+        -- A style that runs out of jobs (few share a career's gear) fills up at random.
+        if #options == 0 and style ~= 'random' then
+            style = 'random'
+        elseif #options == 0 then
+            break
+        else
+            local pick = weightedPick(options)
+            table.insert(chosen, pick.id)
+            taken[pick.id] = true
+        end
+    end
+
+    bot:setCharVar(MAINS_VAR, #chosen > 0 and packMains(chosen) or -1) -- (-1: rolled, none)
+    bot:setCharVar(MAINS_STYLE_VAR, MAINS_STYLE_ID[style] or 3)
+    state.extraMains = chosen
+
+    if xi.worldbots.log and xi.worldbots.log.mains then
+        local names = { careerName }
+        for _, id in ipairs(chosen) do
+            table.insert(names, jobName(id))
+        end
+        local why = style == 'preference' and ('they like ' .. (ROLE_LIKES[ROLE_OF[careerName]] or 'it')) or
+                    style == 'gear' and 'one set of gear serves them all' or 'a bit of everything'
+        xi.worldbots.log.mains(bot, names, why)
+    end
+
+    return chosen
+end
+
+-- The bot's mains: { career, extra... } (rolled the first time it's asked).
+function jobs.mains(bot, charId, state)
+    local career = jobs.career(bot, charId, state)
+    if state.extraMains == nil then
+        local packed = bot:getCharVar(MAINS_VAR)
+        if packed > 0 then
+            state.extraMains = unpackMains(packed)
+        elseif packed < 0 then
+            state.extraMains = {}
+        else
+            local info = GetBotJobInfo(charId)
+            state.extraMains = info and rollMains(bot, charId, state, info, career) or {}
+        end
+    end
+
+    local list = { career }
+    for _, id in ipairs(state.extraMains) do
+        table.insert(list, id)
+    end
+
+    -- For the website and the linkshell leader while it's offline
+    -- (worldbots_endgame.lua): career first, packed as MAINS_VAR.
+    if not state.mainsPublished then
+        state.mainsPublished = true
+        local packed = packMains(list)
+        if GetServerVariable('WB_MAINS_' .. charId) ~= packed then
+            SetServerVariable('WB_MAINS_' .. charId, packed)
+        end
+    end
+
+    return list
+end
+
+-- Its sponsor's picks (!worldbot sponsor <id> career): extra mains (nil =
+-- leave them to the bot, {} = none) and the subjobs to level (nil = leave as is).
+function jobs.setSponsorMains(bot, charId, state, extras, subs)
+    if extras then
+        bot:setCharVar(MAINS_VAR, #extras > 0 and packMains(extras) or -1)
+        bot:setCharVar(SECOND_CAREER_VAR, extras[1] or NO_SECOND)
+    else
+        bot:setCharVar(MAINS_VAR, 0) -- (rolled again at its next goal)
+        bot:setCharVar(SECOND_CAREER_VAR, 0)
+    end
+    if subs then
+        bot:setCharVar(SPONSOR_SUBS_VAR, #subs > 0 and packMains(subs) or 0)
+    end
+    if state then
+        state.extraMains, state.secondJob, state.mainsPublished = nil, nil, nil
+    end
+end
+
+-- 'damage' / 'healer' / 'support' / 'tank' (the endgame team builder).
+function jobs.roleOf(job)
+    return ROLE_OF[jobName(job) or ''] or 'damage'
+end
+
+-- A subjob for main that brings `need` (shadows, heal, doubleattack, tp,
+-- accuracy, dualwield...), the highest-levelled one it has unlocked - for an
+-- activity asking for it (the endgame team builder). 0 = none.
+function jobs.subForNeed(charId, main, need)
+    local info = GetBotJobInfo(charId)
+    if info == nil or not info.subjobUnlocked then
+        return 0
+    end
+
+    -- Only a sub levelled enough to matter: one well short of half its main
+    -- level brings next to nothing (Delita went to Serket as DNC72/BLM1).
+    local mainLevel = info.levels[main] or 0
+    local minLevel  = math.max(1, math.floor(mainLevel / 2 * 0.75))
+    local best, bestLevel = 0, minLevel - 1
+    for name, brings in pairs(SUB_BRINGS) do
+        local id = jobId(name)
+        if id and id ~= main and brings[need] and info.unlocked[id] and (info.levels[id] or 0) > bestLevel then
+            best, bestLevel = id, info.levels[id]
+        end
+    end
+
+    return best
+end
+
 -- Best usable subjob for main from the meta list (unlocking it if allowed).
 local function bestSubjob(charId, info, main)
     -- A hand-to-hand weapon in the bag that would out-damage its usual
@@ -381,7 +644,15 @@ local function bestSubjob(charId, info, main)
     local meta = SUBJOB_META[jobName(main)] or {}
     local bot  = GetPlayerByID(charId)
     if main == jobId('WAR') then
-        meta = { 'NIN', 'THF', 'DNC', 'SAM', 'MNK' }
+        -- A Warrior who dual wields (worldbots_gear.lua dualWieldWarrior)
+        -- subs a job that gives it Dual Wield and fights with two one-handed
+        -- weapons; one who swings a two-hander is better off /SAM (Hasso,
+        -- Store TP), /DRK or /DRG - /NIN's shadows don't make up for it.
+        if bot and xi.worldbots.gear and xi.worldbots.gear.dualWieldWarrior(bot) then
+            meta = { 'NIN', 'DNC', 'THF', 'SAM', 'MNK' }
+        else
+            meta = { 'SAM', 'DRK', 'DRG', 'MNK' }
+        end
     elseif main == jobId('RNG') then
         meta = { 'NIN', 'DNC', 'WAR', 'SAM' }
     elseif main == jobId('BLU') then
@@ -398,6 +669,25 @@ local function bestSubjob(charId, info, main)
     return 0
 end
 
+-- A second support for main: the first one in its meta list (unlocked, or
+-- unlockable) bringing something `sub` doesn't - shadows for a melee subbing
+-- /WAR, heals for one subbing /NIN. 0 = none.
+local function secondSupport(charId, info, main, sub)
+    local have = SUB_BRINGS[jobName(sub)] or {}
+    for _, name in ipairs(SUBJOB_META[jobName(main)] or {}) do
+        local id = jobId(name)
+        if id and id ~= main and id ~= sub then
+            for need in pairs(SUB_BRINGS[name] or {}) do
+                if not have[need] then
+                    return ensureUnlocked(charId, info, id) and id or 0
+                end
+            end
+        end
+    end
+
+    return 0
+end
+
 -- What the bot should be playing: { main, sub } (0 = none/keep).
 local function desiredJobs(bot, charId, state)
     local info = GetBotJobInfo(charId)
@@ -406,6 +696,18 @@ local function desiredJobs(bot, charId, state)
     end
 
     local career = jobs.career(bot, charId, state)
+
+    -- 0. Called to a linkshell event as a job (worldbots_endgame.lua): that
+    -- one, with the sub it was asked for (else its best).
+    local call = xi.worldbots.endgame and xi.worldbots.endgame.callOf and xi.worldbots.endgame.callOf(charId)
+    if call and call.main ~= 0 and ensureUnlocked(charId, info, call.main) then
+        local sub = 0
+        if info.subjobUnlocked then
+            sub = (call.sub ~= 0 and ensureUnlocked(charId, info, call.sub)) and call.sub or bestSubjob(charId, info, call.main)
+        end
+
+        return { main = call.main, sub = sub, info = info }
+    end
 
     -- 0. Jobs its sponsor or campaign insists on (worldbots_campaign.lua) -
     -- if it can play them: an advanced job needs any job at 30 first.
@@ -432,34 +734,53 @@ local function desiredJobs(bot, charId, state)
         main = feederFor(career, info)
     end
 
-    -- 1b. A second main job: play it while it trails the career too far
-    -- (keep going once started, until it's caught up). Only decided from the
-    -- career or the second job itself - a subjob being levelled finishes first.
-    if main == career then
-        local second = secondCareer(bot, charId, state, info, career)
-        if
-            second ~= 0 and
-            (info.mainJob == career or info.mainJob == second) and
-            ensureUnlocked(charId, info, second)
-        then
-            local careerLevel = info.levels[career] or 0
-            local secondLevel = info.levels[second] or 0
-            local catchingUp  = info.mainJob == second and secondLevel < careerLevel - SECOND_CATCH_UP
-            if catchingUp or secondLevel < careerLevel - SECOND_LAG then
-                -- With the best subjob it already has: no detour to level one
-                -- for a job it's only catching up.
-                local sub, subLevel = 0, 0
-                if info.subjobUnlocked then
-                    for _, name in ipairs(SUBJOB_META[jobName(second)] or {}) do
-                        local id = jobId(name)
-                        if id and id ~= second and info.unlocked[id] and (info.levels[id] or 0) > subLevel then
-                            sub, subLevel = id, info.levels[id]
-                        end
+    -- 1a. A relic weapon in the making (worldbots_endgame.lua): that job,
+    -- above all else - no other mains, no detours.
+    local relicJob = GetServerVariable('WB_RELIC_JOB_' .. charId)
+    if relicJob > 0 and GetServerVariable('WB_RELIC_' .. charId) >= 1 and ensureUnlocked(charId, info, relicJob) then
+        local sub = info.subjobUnlocked and bestSubjob(charId, info, relicJob) or 0
+        return { main = relicJob, sub = sub, info = info }
+    end
+
+    -- 1b. Its other mains (2-5 in all - jobs.mains): once the career is at
+    -- MAINS_LEVEL, play the one furthest behind while it trails by MAIN_LAG
+    -- (keep going once started, until within MAIN_CATCH_UP). Only decided from
+    -- the career or a main itself - a subjob being levelled finishes first.
+    local mainsList = jobs.mains(bot, charId, state)
+    local isMain = {}
+    for _, id in ipairs(mainsList) do
+        isMain[id] = true
+    end
+
+    local careerLevel = info.levels[career] or 0
+    if main == career and careerLevel >= MAINS_LEVEL and isMain[info.mainJob] then
+        local pick, pickLevel = nil, math.huge
+        for i = 2, #mainsList do
+            local other = mainsList[i]
+            local level = info.levels[other] or 0
+            local catchingUp = info.mainJob == other and level < careerLevel - MAIN_CATCH_UP
+            if (catchingUp or level < careerLevel - MAIN_LAG) and level < pickLevel and ensureUnlocked(charId, info, other) then
+                pick, pickLevel = other, level
+                if catchingUp then
+                    break -- (already on it: finish that one first)
+                end
+            end
+        end
+
+        if pick then
+            -- With the best subjob it already has: no detour to level one
+            -- for a job it's only catching up.
+            local sub, subLevel = 0, 0
+            if info.subjobUnlocked then
+                for _, name in ipairs(SUBJOB_META[jobName(pick)] or {}) do
+                    local id = jobId(name)
+                    if id and id ~= pick and info.unlocked[id] and (info.levels[id] or 0) > subLevel then
+                        sub, subLevel = id, info.levels[id]
                     end
                 end
-
-                return { main = second, sub = sub, info = info, levellingSecond = true }
             end
+
+            return { main = pick, sub = sub, info = info, levellingSecond = true }
         end
     end
 
@@ -499,6 +820,42 @@ local function desiredJobs(bot, charId, state)
         end
     end
 
+    -- 4. A second support, from SUPPORTS_KEPT_LEVEL: one bringing what the
+    -- first doesn't (shadows, heals...), kept at half the main level too - so
+    -- an activity can ask for it (jobs.subForNeed).
+    if mainLevel >= SUPPORTS_KEPT_LEVEL then
+        local support2 = secondSupport(charId, info, main, sub)
+        if support2 ~= 0 then
+            local level2     = info.levels[support2] or 0
+            local levelling2 = info.mainJob == support2 and level2 < target + SUB_CATCH_UP
+            if levelling2 or level2 < target - SUB_LAG then
+                return { main = support2, sub = bestSubjob(charId, info, support2), info = info, levellingSub = true }
+            end
+        end
+    end
+
+    -- 5. The subjobs its sponsor wants (SPONSOR_SUBS_VAR): the same, up to
+    -- SPONSOR_SUB_LEVEL - the furthest behind first, finishing one it's on.
+    if mainLevel >= SUB_MIN_MAIN_LEVEL then
+        local cap  = math.min(SPONSOR_SUB_LEVEL, target)
+        local pick, pickLevel = nil, math.huge
+        for _, id in ipairs(unpackMains(math.max(0, bot:getCharVar(SPONSOR_SUBS_VAR)))) do
+            if id ~= main and id ~= sub then
+                local lv   = info.levels[id] or 0
+                local onIt = info.mainJob == id and lv < math.min(SPONSOR_SUB_LEVEL, target + SUB_CATCH_UP)
+                if (onIt or lv < cap - SUB_LAG) and (onIt or lv < pickLevel) and ensureUnlocked(charId, info, id) then
+                    pick, pickLevel = id, lv
+                    if onIt then
+                        break
+                    end
+                end
+            end
+        end
+        if pick then
+            return { main = pick, sub = bestSubjob(charId, info, pick), info = info, levellingSub = true }
+        end
+    end
+
     return { main = main, sub = sub, info = info }
 end
 
@@ -520,6 +877,53 @@ end
 
 -- The subjob it would play under main (0 = none): for a job change it didn't
 -- plan itself (worldbots_bcnm.lua: changing job to fill a battlefield slot).
+-- A sub worth bringing to an endgame event as main: one bringing `need`
+-- (nil = none in particular), else the first of main's usual subs that's
+-- levelled enough to matter (half the main level, give or take), else the
+-- best-levelled of them / of anything. Never a level-1 job just because it's
+-- unlocked (Delita turned up to Serket as DNC72/BLM1).
+function jobs.levelledSub(charId, main, need)
+    local info = GetBotJobInfo(charId)
+    if info == nil or not info.subjobUnlocked then
+        return 0
+    end
+
+    if need then
+        local s = jobs.subForNeed(charId, main, need)
+        if s ~= 0 then
+            return s
+        end
+    end
+
+    local minLevel = math.max(1, math.floor((info.levels[main] or 0) / 2 * 0.75))
+    local best, bestLevel = 0, 1
+    for _, name in ipairs(SUBJOB_META[jobName(main)] or {}) do
+        local id = jobId(name)
+        local lv = (id and id ~= main and info.unlocked[id]) and (info.levels[id] or 0) or 0
+        if lv >= minLevel then
+            return id
+        elseif lv > bestLevel then
+            best, bestLevel = id, lv
+        end
+    end
+
+    if bestLevel < minLevel then
+        for id, lv in pairs(info.levels) do
+            if id ~= main and info.unlocked[id] and lv > bestLevel then
+                best, bestLevel = id, lv
+            end
+        end
+    end
+
+    return best ~= 0 and best or bestSubjob(charId, info, main)
+end
+
+-- The level of a job it could sub (0 = locked).
+function jobs.subLevel(charId, job)
+    local info = GetBotJobInfo(charId)
+    return (info and info.subjobUnlocked and info.unlocked[job]) and (info.levels[job] or 0) or 0
+end
+
 function jobs.subFor(charId, main)
     local info = GetBotJobInfo(charId)
     if info == nil or not info.subjobUnlocked then
@@ -551,7 +955,10 @@ function jobs.describe(bot, charId, state)
     end
 
     local career = jobs.career(bot, charId, state)
-    local second = secondCareer(bot, charId, state, info, career)
+    local mains  = {}
+    for _, id in ipairs(jobs.mains(bot, charId, state)) do
+        table.insert(mains, jobName(id) or tostring(id))
+    end
     local levels = {}
     for job, level in pairs(info.levels) do
         if level > 0 then
@@ -561,9 +968,8 @@ function jobs.describe(bot, charId, state)
 
     table.sort(levels)
 
-    return string.format('career %s%s - playing %s/%s - subjob %s - %s',
-        jobName(career) or '?',
-        second ~= 0 and (' + ' .. (jobName(second) or '?')) or '',
+    return string.format('mains %s - playing %s/%s - subjob %s - %s',
+        table.concat(mains, ', '),
         jobName(info.mainJob) or '?',
         jobName(info.subJob) or '-',
         info.subjobUnlocked and 'unlocked' or 'locked',

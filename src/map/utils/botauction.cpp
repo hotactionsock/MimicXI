@@ -22,6 +22,7 @@
 #include "botauction.h"
 #include "botinventory.h"
 #include "botlog.h"
+#include "botutils.h"
 
 #include "common/database.h"
 #include "common/earth_time.h"
@@ -43,8 +44,11 @@
 #include "packets/c2s/0x029_item_move.h"
 #include "packets/c2s/0x04e_auc.h"
 #include "utils/itemutils.h"
+#include "utils/charutils.h"
+#include "utils/zoneutils.h"
 
 #include <algorithm>
+#include <cstring>
 #include <bit>
 #include <cmath>
 #include <format>
@@ -650,16 +654,23 @@ auto CollectBotDeliveries(uint32 charId) -> BotDeliveries
         uint16 itemId;
         uint16 subId;
         uint32 quantity;
+        bool   bazaar;
+        uint8  extra[CItem::extra_size];
     };
 
+    // The AH's sales and returns - and the bazaar's (sender "Bazaar"), whose
+    // pieces come back with their bytes: augments and the finder's signature.
     std::vector<Row> rows;
     {
-        const auto rset = db::preparedStmt("SELECT slot, itemid, itemsubid, quantity FROM delivery_box "
-                                           "WHERE charid = ? AND box = 1 AND sender = 'AH-Jeuno' ORDER BY slot ASC",
+        const auto rset = db::preparedStmt("SELECT slot, itemid, itemsubid, quantity, sender, extra FROM delivery_box "
+                                           "WHERE charid = ? AND box = 1 AND sender IN ('AH-Jeuno', 'Bazaar') ORDER BY slot ASC",
                                            charId);
         FOR_DB_MULTIPLE_RESULTS(rset)
         {
-            rows.push_back(Row{ rset->get<uint16>("slot"), rset->get<uint16>("itemid"), rset->get<uint16>("itemsubid"), rset->get<uint32>("quantity") });
+            Row row{ rset->get<uint16>("slot"), rset->get<uint16>("itemid"), rset->get<uint16>("itemsubid"), rset->get<uint32>("quantity"),
+                     rset->get<std::string>("sender") == "Bazaar", {} };
+            db::extractFromBlob(rset, "extra", row.extra);
+            rows.push_back(row);
         }
     }
 
@@ -674,8 +685,8 @@ auto CollectBotDeliveries(uint32 charId) -> BotDeliveries
                 result.sold.emplace_back(row.subId, row.quantity);
 
                 const auto name = itemName(row.subId);
-                LogBotEvent(charId, BotLogLevel::Notable, "item", "ah_sold",
-                            std::format("{} sold {} on the auction house for {} gil", PChar->getName(), name, row.quantity),
+                LogBotEvent(charId, BotLogLevel::Notable, "item", row.bazaar ? "bazaar_sold" : "ah_sold",
+                            std::format("{} sold {} {} for {} gil", PChar->getName(), name, row.bazaar ? "at the augmented bazaar" : "on the auction house", row.quantity),
                             std::format(R"({{"item_id":{},"item":"{}","price":{}}})", row.subId, JsonEscape(name), row.quantity));
             }
 
@@ -689,7 +700,31 @@ auto CollectBotDeliveries(uint32 charId) -> BotDeliveries
         }
 
         auto tx = ItemClaimTransaction::start(PChar);
-        if (tx && tx->give(LOC_INVENTORY, row.itemId, row.quantity, Silence::Yes) && tx->commit())
+        bool given = false;
+        if (tx && row.bazaar)
+        {
+            // A bazaar piece: itself, bytes and all.
+            if (auto PItem = xi::items::spawn(row.itemId))
+            {
+                std::memcpy(PItem->m_extra, row.extra, sizeof(PItem->m_extra));
+                if (auto* PEquip = dynamic_cast<CItemEquipment*>(PItem.get()))
+                {
+                    for (uint8 augSlot = 0; augSlot < 4; ++augSlot)
+                    {
+                        if (PEquip->getAugment(augSlot) != 0)
+                        {
+                            PEquip->ApplyAugment(augSlot);
+                        }
+                    }
+                }
+                given = tx->give(LOC_INVENTORY, std::move(PItem), Silence::Yes).has_value();
+            }
+        }
+        else if (tx)
+        {
+            given = tx->give(LOC_INVENTORY, row.itemId, row.quantity, Silence::Yes).has_value();
+        }
+        if (given && tx->commit())
         {
             db::preparedStmt("DELETE FROM delivery_box WHERE charid = ? AND box = 1 AND slot = ?", charId, row.slot);
             result.returned.push_back(row.itemId);
@@ -753,6 +788,287 @@ void DeleteBotAuctionData(uint32 charId)
     db::preparedStmt("DELETE FROM auction_house WHERE seller = ? AND sale = 0", charId);
     db::preparedStmt("DELETE FROM world_bot_ah WHERE charid = ?", charId);
     ForgetBotAuctionItems(charId);
+}
+
+// ---- The augmented bazaar ------------------------------------------------------
+
+namespace
+{
+
+constexpr uint8 kBazaarSold      = 1;
+constexpr uint8 kBazaarWithdrawn = 2;
+constexpr uint8 kBazaarExpired   = 3;
+
+// A listed piece from its bytes, augments applied (as a char's item is on load).
+auto bazaarItem(uint16 itemId, const uint8* extra) -> std::unique_ptr<CItem>
+{
+    auto PItem = xi::items::spawn(itemId);
+    if (PItem == nullptr)
+    {
+        return nullptr;
+    }
+    std::memcpy(PItem->m_extra, extra, sizeof(PItem->m_extra));
+    if (auto* PEquip = dynamic_cast<CItemEquipment*>(PItem.get()))
+    {
+        for (uint8 augSlot = 0; augSlot < 4; ++augSlot)
+        {
+            if (PEquip->getAugment(augSlot) != 0)
+            {
+                PEquip->ApplyAugment(augSlot);
+            }
+        }
+    }
+    return PItem;
+}
+
+// Into someone's delivery box (the trigger picks the slot). itemId 0xFFFF is
+// gil (quantity = amount, subId = the item sold), as an AH sale's.
+auto deliver(uint32 charId, uint16 itemId, uint16 subId, uint32 quantity, const uint8* extra) -> bool
+{
+    uint8       none[CItem::extra_size]{};
+    std::string name;
+    if (const auto who = db::preparedStmt("SELECT charname FROM chars WHERE charid = ?", charId); who && who->next())
+    {
+        name = who->get<std::string>("charname");
+    }
+    const auto rset = db::preparedStmt("INSERT INTO delivery_box (charid, charname, box, itemid, itemsubid, quantity, extra, senderid, sender) "
+                                       "VALUES (?, ?, 1, ?, ?, ?, ?, 0, 'Bazaar')",
+                                       charId, name, itemId, subId, quantity, extra ? extra : none);
+    return rset && rset->rowsAffected();
+}
+
+} // namespace
+
+auto ListBazaarItem(uint32 charId, uint8 location, uint8 slot, uint32 price, bool junk) -> uint32
+{
+    auto* PChar  = zoneutils::GetChar(charId);
+    auto* PStore = PChar ? PChar->getStorage(location) : nullptr;
+    auto* PItem  = PStore ? PStore->GetItem(slot) : nullptr;
+    auto* PEquip = dynamic_cast<CItemEquipment*>(PItem);
+    if (PEquip == nullptr || PEquip->getAugment(0) == 0 || price == 0 || PItem->getQuantity() != 1)
+    {
+        return 0; // only augmented gear
+    }
+    for (uint8 equipSlot = 0; equipSlot <= SLOT_BACK; ++equipSlot)
+    {
+        if (PChar->getEquip(static_cast<SLOTTYPE>(equipSlot)) == PItem)
+        {
+            return 0; // not while worn
+        }
+    }
+
+    // Unsigned: its seller found it (augmented gear couldn't change hands
+    // before the bazaar) - signed now, so the name goes with it from here on.
+    if (PItem->getSignature().empty())
+    {
+        PItem->setSignature(PChar->getName());
+    }
+
+    const uint16 itemId = PItem->getID();
+    uint8        extra[CItem::extra_size];
+    std::memcpy(extra, PItem->m_extra, sizeof(extra));
+    const auto finder = PItem->getSignature();
+
+    auto tx = ItemClaimTransaction::start(PChar);
+    if (!tx || !tx->take(location, slot, 1) || !tx->commit())
+    {
+        return 0;
+    }
+
+    const auto now  = static_cast<uint32>(earth_time::timestamp());
+    const auto rset = db::preparedStmt("INSERT INTO world_bazaar_listings (seller, seller_name, seller_bot, itemid, extra, finder, price, listed_at, junk) "
+                                       "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                                       charId, PChar->getName(), IsBotEntity(PChar) ? 1 : 0, itemId, extra, finder, price, now, junk ? 1 : 0);
+    if (!rset || !rset->rowsAffected())
+    {
+        deliver(charId, itemId, 0, 1, extra); // (couldn't record it: back to its owner rather than lost)
+        return 0;
+    }
+
+    uint32 id = 0;
+    if (const auto last = db::preparedStmt("SELECT LAST_INSERT_ID() AS id"); last && last->next())
+    {
+        id = last->get<uint32>("id");
+    }
+
+    const auto name = itemName(itemId);
+    LogBotEvent(charId, BotLogLevel::Detail, "item", "bazaar_listed",
+                std::format("{} put {} up at the augmented bazaar for {} gil", PChar->getName(), name, price),
+                std::format(R"({{"item_id":{},"item":"{}","price":{},"listing":{},"junk":{}}})", itemId, JsonEscape(name), price, id, junk));
+    return id;
+}
+
+auto GetBazaarListings(uint16 itemId, uint32 limit) -> std::vector<BazaarListing>
+{
+    std::vector<BazaarListing> out;
+    const auto rset = itemId != 0
+        ? db::preparedStmt("SELECT id, seller, seller_name, seller_bot, itemid, finder, price, listed_at, junk FROM world_bazaar_listings "
+                           "WHERE status = 0 AND itemid = ? ORDER BY price ASC LIMIT ?", itemId, limit)
+        : db::preparedStmt("SELECT id, seller, seller_name, seller_bot, itemid, finder, price, listed_at, junk FROM world_bazaar_listings "
+                           "WHERE status = 0 ORDER BY listed_at DESC LIMIT ?", limit);
+    FOR_DB_MULTIPLE_RESULTS(rset)
+    {
+        BazaarListing l;
+        l.id         = rset->get<uint32>("id");
+        l.seller     = rset->get<uint32>("seller");
+        l.sellerName = rset->get<std::string>("seller_name");
+        l.sellerBot  = rset->get<uint8>("seller_bot") != 0;
+        l.itemId     = rset->get<uint16>("itemid");
+        l.finder     = rset->get<std::string>("finder");
+        l.price      = rset->get<uint32>("price");
+        l.listedAt   = rset->get<uint32>("listed_at");
+        l.junk       = rset->get<uint8>("junk") != 0;
+        out.push_back(std::move(l));
+    }
+    return out;
+}
+
+auto GetBazaarDemand(uint16 itemId) -> BazaarDemand
+{
+    BazaarDemand d;
+    const auto* PEquip = dynamic_cast<const CItemEquipment*>(xi::items::lookup(itemId));
+    if (PEquip != nullptr)
+    {
+        const uint32 jobs  = PEquip->getJobs();
+        const uint8  level = PEquip->getReqLvl();
+        const auto rset = db::preparedStmt("SELECT COUNT(*) AS n FROM world_bots w JOIN char_stats s ON s.charid = w.charid "
+                                           "WHERE (? & (1 << (s.mjob - 1))) <> 0 AND s.mlvl BETWEEN ? AND ?",
+                                           jobs, level, level + 12);
+        if (rset && rset->next())
+        {
+            d.wanters = rset->get<uint32>("n");
+        }
+    }
+    const auto since = static_cast<uint32>(earth_time::timestamp()) - 14 * 86400;
+    if (const auto rset = db::preparedStmt("SELECT COUNT(*) AS n, COALESCE(AVG(price), 0) AS avg FROM world_bazaar_listings "
+                                           "WHERE itemid = ? AND status = 1 AND closed_at >= ?", itemId, since);
+        rset && rset->next())
+    {
+        d.sold     = rset->get<uint32>("n");
+        d.avgPrice = static_cast<uint32>(rset->get<double>("avg"));
+    }
+    if (const auto rset = db::preparedStmt("SELECT COUNT(*) AS n FROM world_bazaar_listings WHERE itemid = ? AND status = 0", itemId);
+        rset && rset->next())
+    {
+        d.listed = rset->get<uint32>("n");
+    }
+    return d;
+}
+
+auto SpawnBazaarItem(uint32 listingId) -> std::unique_ptr<CItem>
+{
+    const auto rset = db::preparedStmt("SELECT itemid, extra FROM world_bazaar_listings WHERE id = ? AND status = 0", listingId);
+    if (!rset || !rset->next())
+    {
+        return nullptr;
+    }
+    uint8 extra[CItem::extra_size]{};
+    db::extractFromBlob(rset, "extra", extra);
+    return bazaarItem(rset->get<uint16>("itemid"), extra);
+}
+
+auto BuyBazaarItem(uint32 charId, uint32 listingId, uint32 maxPrice) -> uint32
+{
+    auto* PChar = zoneutils::GetChar(charId);
+    if (PChar == nullptr || PChar->getStorage(LOC_INVENTORY)->GetFreeSlotsCount() == 0)
+    {
+        return 0;
+    }
+
+    uint32 seller = 0;
+    uint32 price  = 0;
+    uint16 itemId = 0;
+    uint8  extra[CItem::extra_size]{};
+    {
+        const auto rset = db::preparedStmt("SELECT seller, itemid, extra, price FROM world_bazaar_listings WHERE id = ? AND status = 0", listingId);
+        if (!rset || !rset->next())
+        {
+            return 0;
+        }
+        seller = rset->get<uint32>("seller");
+        itemId = rset->get<uint16>("itemid");
+        price  = rset->get<uint32>("price");
+        db::extractFromBlob(rset, "extra", extra);
+    }
+    auto* PGil = PChar->getStorage(LOC_INVENTORY)->GetItem(0);
+    if (seller == charId || price > maxPrice || PGil == nullptr || PGil->getQuantity() < price)
+    {
+        return 0;
+    }
+
+    auto PItem = bazaarItem(itemId, extra);
+    if (PItem == nullptr)
+    {
+        return 0;
+    }
+    // One Rare piece at a time, as anywhere.
+    if (PItem->hasFlag(ItemFlag::Rare) && charutils::HasItem(PChar, itemId))
+    {
+        return 0;
+    }
+
+    // Claim it first (one buyer only), then pay and take it - or let it go again.
+    const auto now   = static_cast<uint32>(earth_time::timestamp());
+    const auto claim = db::preparedStmt("UPDATE world_bazaar_listings SET status = ?, buyer = ?, buyer_name = ?, closed_at = ? WHERE id = ? AND status = 0",
+                                        kBazaarSold, charId, PChar->getName(), now, listingId);
+    if (!claim || !claim->rowsAffected())
+    {
+        return 0;
+    }
+
+    auto tx = ItemClaimTransaction::start(PChar);
+    if (!tx || !tx->pay(price) || !tx->give(LOC_INVENTORY, std::move(PItem), Silence::Yes) || !tx->commit())
+    {
+        db::preparedStmt("UPDATE world_bazaar_listings SET status = 0, buyer = 0, buyer_name = '', closed_at = 0 WHERE id = ?", listingId);
+        return 0;
+    }
+
+    deliver(seller, kGilItemId, itemId, price, nullptr); // the seller's gil
+
+    // Its sponsor's request for this listing (or this item) is met; anyone
+    // else's for this listing is gone.
+    db::preparedStmt("UPDATE world_bazaar_requests SET status = IF(charid = ?, 1, 3), closed_at = ? WHERE listing = ? AND status = 0", charId, now, listingId);
+    db::preparedStmt("UPDATE world_bazaar_requests SET status = 1, closed_at = ?, listing = ? WHERE charid = ? AND listing = 0 AND itemid = ? AND status = 0",
+                     now, listingId, charId, itemId);
+
+    const auto name = itemName(itemId);
+    LogBotEvent(charId, BotLogLevel::Notable, "item", "bazaar_bought",
+                std::format("{} bought {} at the augmented bazaar for {} gil", PChar->getName(), name, price),
+                std::format(R"({{"item_id":{},"item":"{}","price":{},"listing":{}}})", itemId, JsonEscape(name), price, listingId));
+    return price;
+}
+
+auto CloseBazaarListing(uint32 listingId, uint8 status) -> bool
+{
+    if (status != kBazaarWithdrawn && status != kBazaarExpired)
+    {
+        return false;
+    }
+
+    uint32 seller = 0;
+    uint16 itemId = 0;
+    uint8  extra[CItem::extra_size]{};
+    {
+        const auto rset = db::preparedStmt("SELECT seller, itemid, extra FROM world_bazaar_listings WHERE id = ? AND status = 0", listingId);
+        if (!rset || !rset->next())
+        {
+            return false;
+        }
+        seller = rset->get<uint32>("seller");
+        itemId = rset->get<uint16>("itemid");
+        db::extractFromBlob(rset, "extra", extra);
+    }
+
+    const auto now   = static_cast<uint32>(earth_time::timestamp());
+    const auto claim = db::preparedStmt("UPDATE world_bazaar_listings SET status = ?, closed_at = ? WHERE id = ? AND status = 0", status, now, listingId);
+    if (!claim || !claim->rowsAffected())
+    {
+        return false;
+    }
+
+    deliver(seller, itemId, 0, 1, extra); // back to its seller, bytes and all
+    db::preparedStmt("UPDATE world_bazaar_requests SET status = 3, closed_at = ? WHERE listing = ? AND status = 0", now, listingId);
+    return true;
 }
 
 } // namespace botutils

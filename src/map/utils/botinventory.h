@@ -183,6 +183,32 @@ auto BuyBotShopItem(uint32 charId, uint8 index, uint32 quantity) -> bool;
 // (PlanBotGear) - 0 without them.
 auto EvaluateBotGearItem(uint32 charId, uint16 itemId) -> float;
 
+// A bazaar listing's piece - its own augments counted - scored as
+// EvaluateBotGearItem does (0 = no use to it).
+auto EvaluateBotBazaarItem(uint32 charId, uint32 listingId) -> float;
+
+// Its augmented gear, in every bag it equips from: where, and whether it's in
+// use (worn, planned in a set, in a sponsor set) or tagged (1 junk, 2 keep).
+struct BotAugmentedItem
+{
+    uint8       location{};
+    uint8       slot{};
+    uint16      itemId{};
+    uint8       level{};
+    bool        worn{};
+    bool        planned{};
+    bool        inSet{};
+    uint8       tag{};
+    std::string finder;
+    uint32      jobs{};     // job bits that can use it (1 << (job - 1))
+    bool        rare{};
+    bool        ex{};
+    uint8       augCount{};
+    uint16      augTotal{}; // the augments' values added up (their strength)
+    std::vector<std::pair<uint16, uint8>> augments; // { augment id, value as shown (1+) }
+};
+auto GetBotAugmentedItems(uint32 charId) -> std::vector<BotAugmentedItem>;
+
 // Would one of the bot's hand-to-hand weapons out-damage its best other
 // weapon if it subbed MNK for Martial Arts? (False for MNK/PUP mains, and for
 // jobs with no hand-to-hand skill.)
@@ -215,6 +241,8 @@ auto GetBotRanged(uint32 charId) -> BotRanged;
 // planning takes a one-handed main over a slightly better two-handed one and
 // always a weapon over a shield in the off hand (when it has Dual Wield).
 void SetBotDualWieldFocus(uint32 charId, bool on);
+// Never trade its shield for an off-hand weapon (a Paladin tanking an endgame fight).
+void SetBotShieldFirst(uint32 charId, bool on);
 
 // Is itemId ammo for its ranged weapon (or thrown ammo it can use, with none)?
 auto IsBotAmmoFor(uint32 charId, uint16 itemId) -> bool;

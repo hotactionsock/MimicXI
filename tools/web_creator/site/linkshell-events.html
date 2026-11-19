@@ -1,0 +1,180 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Linkshell events — MimicXI</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:ital,wght@0,400;0,500;0,600;1,400&family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="styles.css">
+  <link rel="stylesheet" href="bots.css">
+  <script>window.MIMIC_API_BASE = "";</script>
+</head>
+<body data-screen-label="Linkshell events">
+
+  <section class="page-hero">
+    <div class="container">
+      <a class="back-link" id="ev-back" href="linkshells.html">← The linkshell</a>
+      <span class="eyebrow">Linkshell events</span>
+      <h1 id="ev-title">…</h1>
+      <p class="lede">Endgame events, how they went, who the leader hands each drop to, and what every member is chasing.
+        Drops go to the fewest items had first, then a sponsor's pick, then the <a href="loot-priorities.html">GM's job order</a>,
+        then whoever's job gets most out of the item.</p>
+    </div>
+  </section>
+
+  <section class="bots-shell">
+    <div class="container">
+      <div id="ev-root" aria-live="polite">
+        <div class="bots-loading">Reading the linkshell's records…</div>
+      </div>
+    </div>
+  </section>
+
+  <script src="shell.js"></script>
+  <script src="tweaks.js"></script>
+  <script src="bots-common.js"></script>
+  <script>
+    (function () {
+      const B = window.MimicBots;
+      const REFRESH_MS = 30000;
+      const id = parseInt(new URLSearchParams(location.search).get("id"), 10);
+      const root = document.getElementById("ev-root");
+
+      function duration(e) {
+        if (!e.started || !e.ended) return "";
+        const mins = Math.max(1, Math.round((e.ended - e.started) / 60));
+        return mins < 90 ? `${mins} min` : `${Math.round(mins / 60 * 10) / 10} h`;
+      }
+
+      function eventRow(e) {
+        const state = !e.ended
+          ? `<span class="party-tag is-called">Under way</span>`
+          : e.won ? `<span class="party-tag is-hnm">Beaten</span>`
+          : `<span class="console-meta">${B.esc(e.outcome || "ended")}</span>`;
+        // (repeats together: "Fire Crystal x4 to Testpld")
+        const groups = new Map();
+        for (const l of e.loot || []) {
+          const k = `${l.item}|${l.charid}`;
+          const g = groups.get(k) || { ...l, n: 0 };
+          g.n += 1;
+          groups.set(k, g);
+        }
+        const loot = [...groups.values()].map(l =>
+          `<li><strong>${B.esc(l.item || "?")}</strong>${l.n > 1 ? ` x${l.n}` : ""} to <a href="bot.html?id=${l.charid}">${B.esc(l.name)}</a></li>`).join("");
+        return `
+          <li class="ev-event${e.won ? " is-won" : ""}">
+            <div class="ev-event-head">
+              <strong class="ev-event-name">${B.esc(e.name)}</strong>
+              <span class="console-meta">${B.esc(e.kind)}${e.members ? ` · ${e.members} members` : ""}${duration(e) ? ` · ${duration(e)}` : ""}</span>
+              <time class="console-meta" data-ts="${e.ended || e.started}">${B.ago(e.ended || e.started)}</time>
+              ${state}
+            </div>
+            ${loot ? `<ul class="ev-event-loot">${loot}</ul>` : ""}
+          </li>`;
+      }
+
+      function rankedLine(r) {
+        const why = [];
+        why.push(`${r.had} had`);
+        if (r.wish) why.push("sponsor pick");
+        if (r.gm) why.push(`GM #${r.gm}`);
+        if (r.fit != null) why.push(`fit ${Math.round(r.fit * 100)}%`);
+        return `<li><a href="bot.html?id=${r.charid}">${B.esc(r.name)}</a>
+                  <span class="job-chip" data-job="${B.esc(r.job)}">${B.esc(r.job)}</span>
+                  <span class="ls-loot-had">${why.map(B.esc).join(" · ")}</span></li>`;
+      }
+
+      function councilHtml(loot) {
+        if (!loot) return `<p class="feed-empty">No loot council yet.</p>`;
+        const bosses = (loot.bosses || []).map(b => `
+          <div class="ls-loot-boss">
+            <h3 class="ls-loot-boss-name">${B.esc(b.name)}</h3>
+            <ul class="ls-loot-drops">${b.drops.map(d => `
+              <li class="ls-loot-drop">
+                <span class="ls-loot-item">${B.esc(d.name)}</span>
+                ${d.ranked.length
+                  ? `<ol class="ls-loot-order">${d.ranked.slice(0, 5).map(rankedLine).join("")}</ol>
+                     <span class="ls-loot-when">order set ${B.ago(d.ts)}</span>`
+                  : `<span class="ls-loot-none">No order yet - set when the linkshell takes it on${d.wishers.length ? ` (sponsor picks: ${d.wishers.map(B.esc).join(", ")})` : ""}</span>`}
+              </li>`).join("")}</ul>
+          </div>`).join("");
+        const shares = (loot.shares || []).map(r => `
+          <li><a href="bot.html?id=${r.charid}">${B.esc(r.name)}</a> <span class="job-chip" data-job="${B.esc(r.job || "")}">${B.esc(r.job || "?")}</span> <strong>${r.had}</strong></li>`).join("");
+        const history = (loot.history || []).map(h => `
+          <li><time data-ts="${h.ts}">${B.ago(h.ts)}</time> <a href="bot.html?id=${h.charid}">${B.esc(h.name)}</a> got <strong>${B.esc(h.item || "?")}</strong>${h.mob ? ` from ${B.esc(h.mob)}` : ""}</li>`).join("");
+        return `
+          <h2 class="section-label">Priority by boss</h2>${bosses}
+          <h2 class="section-label">HNM items had</h2>
+          <ul class="ls-loot-shares">${shares}</ul>
+          <h2 class="section-label">Loot history</h2>
+          ${history ? `<ul class="ls-loot-history">${history}</ul>` : `<p class="feed-empty">Nothing handed out yet.</p>`}`;
+      }
+
+      function wantedHtml(rows) {
+        const list = (rows || []).filter(r => r.wants.length);
+        if (!list.length) return `<p class="feed-empty">Nobody's chasing anything - they have it all.</p>`;
+        return `<ul class="ev-wanted">${list.map(r => `
+          <li class="ev-wanted-row">
+            <span class="ev-wanted-who"><a href="bot.html?id=${r.charid}">${B.esc(r.name)}</a>
+              <span class="job-chip" data-job="${B.esc(r.job || "")}">${B.esc(r.job || "?")}</span></span>
+            <span class="ev-wanted-items">${r.wants.map(w => `
+              <span class="ev-want${w.place === 1 ? " is-first" : ""}" title="${B.esc(w.boss)}${w.makes ? ` - becomes ${B.esc(w.makes)}` : ""}${w.place ? ` - GM order #${w.place}` : " - open: by stats"}">
+                ${B.esc(w.name)}${w.place ? ` <b>#${w.place}</b>` : ""}</span>`).join("")}</span>
+          </li>`).join("")}</ul>`;
+      }
+
+      async function load() {
+        if (!id) {
+          root.innerHTML = `<div class="bots-loading">No linkshell chosen. <a href="linkshells.html">See them all</a>.</div>`;
+          return;
+        }
+        let d;
+        try {
+          d = await B.getJson(`/api/linkshells/${id}/events`);
+        } catch (e) {
+          root.innerHTML = `<div class="bots-loading">That linkshell has broken up, or never was. <a href="linkshells.html">See them all</a>.</div>`;
+          return;
+        }
+        document.title = `${d.name} events — MimicXI`;
+        const title = document.getElementById("ev-title");
+        title.textContent = d.name;
+        if (d.color) title.style.color = d.color;
+        document.getElementById("ev-back").href = `linkshell.html?id=${id}`;
+
+        const events = d.events || [];
+        const won = events.filter(e => e.won).length;
+        const items = (d.loot && d.loot.history || []).length;
+        const eg = d.endgame || {};
+        const next = eg.event;
+        root.innerHTML = `
+          <div class="stat-row profile-stats">
+            <div class="stat"><div class="num">${events.length}</div><div class="label">Recent events</div></div>
+            <div class="stat"><div class="num">${won}</div><div class="label">Bosses beaten</div></div>
+            <div class="stat"><div class="num">${items}</div><div class="label">Drops handed out</div></div>
+            <div class="stat"><div class="num">${eg.hnm || 0}</div><div class="label">HNM members</div></div>
+          </div>
+          <p class="ls-prospect-intro">${next
+            ? `Next: <strong>${B.esc(next.type)}</strong> ${next.at > Date.now() / 1000 ? `in ${Math.max(1, Math.round((next.at - Date.now() / 1000) / 60))} min` : "now"}${next.ally ? ` with ${B.esc(next.ally)}` : ""} · ${next.called} called`
+            : "Nothing planned right now."}</p>
+          <div class="ls-columns">
+            <section>
+              <h2 class="section-label">Events</h2>
+              ${events.length ? `<ol class="ev-events">${events.map(eventRow).join("")}</ol>` : `<p class="feed-empty">No endgame events yet.</p>`}
+              <h2 class="section-label">Gear wanted</h2>
+              <p class="ls-prospect-intro">The endgame drops meant for each member's job that they don't have yet. <b>#1</b> is the GM's first pick for that job; the rest are open, decided by the item's stats.</p>
+              ${wantedHtml(d.wanted)}
+            </section>
+            <section>
+              ${councilHtml(d.loot)}
+            </section>
+          </div>`;
+      }
+
+      load();
+      setInterval(load, REFRESH_MS);
+    })();
+  </script>
+</body>
+</html>

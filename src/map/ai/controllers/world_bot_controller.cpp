@@ -165,12 +165,30 @@ constexpr auto  kStandOffEvery  = std::chrono::milliseconds(2500); // at most on
 // so a party fans out round the mob rather than piling into one spot.
 // atBack: right behind it (the way it faces, reversed - worldAngle's
 // convention: rotation r faces atan2 angle -r * pi / 128).
-auto meleeSpot(CCharEntity* PChar, CBattleEntity* PTarget, float standDist, bool atBack = false) -> position_t
+// Is pos at this angle (radians from the target's facing, as meleeSpot
+// measures it) round the target, give or take kStanceArc?
+constexpr float kStanceArc = 0.35f; // about 20 degrees (a tank on a wyrm's front foot: 55 +-20 stays out of its breath and Spike Flail)
+auto inStance(const position_t& pos, const position_t& target, float angle) -> bool
+{
+    const float facing = -static_cast<float>(target.rotation) * 3.14159265f / 128.0f;
+    float       diff   = std::atan2(pos.z - target.z, pos.x - target.x) - (facing + angle);
+    while (diff > 3.14159265f)
+    {
+        diff -= 2.0f * 3.14159265f;
+    }
+    while (diff < -3.14159265f)
+    {
+        diff += 2.0f * 3.14159265f;
+    }
+    return std::fabs(diff) <= kStanceArc;
+}
+
+auto meleeSpot(CCharEntity* PChar, CBattleEntity* PTarget, float standDist, bool atBack = false, float stanceAngle = 3.14159265f) -> position_t
 {
     const float dx    = PChar->loc.p.x - PTarget->loc.p.x;
     const float dz    = PChar->loc.p.z - PTarget->loc.p.z;
     const float facing = -static_cast<float>(PTarget->loc.p.rotation) * 3.14159265f / 128.0f;
-    const float base  = atBack                       ? facing + 3.14159265f
+    const float base  = atBack                       ? facing + stanceAngle
                         : (dx * dx + dz * dz) > 0.01f ? std::atan2(dz, dx)
                                                       : static_cast<float>(PChar->id % 628) / 100.0f;
     const auto  spotAt = [&](float angle)
@@ -330,14 +348,16 @@ void CWorldBotController::tickCombatMovement()
         }
     }
 
-    // Flanking (Sneak Attack): in reach but not at its back - walk round to
-    // it. Only while it stands still (it faces whoever it's fighting).
-    const bool flanking = meleeStance && m_Tick < flankUntil_;
-    if (flanking && targetStill && dist <= range + 1.0f && !behind(PChar->loc.p, PTarget->loc.p, 64) &&
+    // A stance (Sneak Attack, a boss's flanks - SetFlank): in reach but not at
+    // its angle round the target - walk round to it. Only while it stands
+    // still (it faces whoever it's fighting). At melee range, or standing off
+    // (a caster held at a boss's side, out of its breath).
+    const bool flanking = m_Tick < flankUntil_;
+    if (flanking && targetStill && dist <= range + 1.0f && !inStance(PChar->loc.p, PTarget->loc.p, flankAngle_) &&
         (!path->IsFollowingPath() || m_Tick - flankMovedAt_ > std::chrono::seconds(2)))
     {
         flankMovedAt_ = m_Tick;
-        if (path->PathTo(meleeSpot(PChar, PTarget, range - kStandInset, true), PATHFLAG_NONE))
+        if (path->PathTo(meleeSpot(PChar, PTarget, range - kStandInset, true, flankAngle_), PATHFLAG_NONE))
         {
             path->FollowPath(m_Tick);
             return;
@@ -355,7 +375,7 @@ void CWorldBotController::tickCombatMovement()
 
     if (dist <= range - 0.3f)
     {
-        if (path->IsFollowingPath() && dist >= range - kTooCloseInset && (!flanking || behind(PChar->loc.p, PTarget->loc.p, 64)))
+        if (path->IsFollowingPath() && dist >= range - kTooCloseInset && (!flanking || inStance(PChar->loc.p, PTarget->loc.p, flankAngle_)))
         {
             path->Clear(); // in reach and clear of its body - stop here
         }
@@ -374,10 +394,10 @@ void CWorldBotController::tickCombatMovement()
     if (!path->IsFollowingPath() || distance(chaseAim_, PTarget->loc.p) > 2.0f)
     {
         chaseAim_ = PTarget->loc.p;
-        if (meleeStance && dist < 12.0f)
+        if ((meleeStance && dist < 12.0f) || flanking)
         {
-            // Close: run to a spot of its own on the reach circle.
-            if (!path->PathTo(meleeSpot(PChar, PTarget, range - kStandInset, flanking), PATHFLAG_RUN))
+            // Close (or holding a stance): run to a spot of its own on the reach circle.
+            if (!path->PathTo(meleeSpot(PChar, PTarget, range - kStandInset, flanking, flankAngle_), PATHFLAG_RUN))
             {
                 path->PathAround(PTarget->loc.p, std::max(range - kStandInset, 0.5f), PATHFLAG_RUN);
             }
@@ -471,9 +491,10 @@ void CWorldBotController::SetCombatRange(float yalms)
     combatRange_ = std::max(yalms, 0.0f);
 }
 
-void CWorldBotController::SetFlank(std::chrono::milliseconds duration)
+void CWorldBotController::SetFlank(std::chrono::milliseconds duration, float angle)
 {
     flankUntil_ = duration.count() > 0 ? m_Tick + duration : timer::time_point{};
+    flankAngle_ = angle;
 }
 
 void CWorldBotController::SetTrickAttackAlly(uint32 allyId, std::chrono::milliseconds duration)

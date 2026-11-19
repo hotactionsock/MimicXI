@@ -46,6 +46,14 @@ auto FormBotParty(uint32 leaderId, const std::vector<uint32>& memberIds) -> uint
 // Takes a bot out of its party (the engine disbands a party left with one).
 void LeaveBotParty(uint32 charId);
 
+// Alliances: the parties led by otherLeaderIds join leaderId's (each must
+// lead a party already; up to three parties). Returns how many joined.
+auto FormBotAlliance(uint32 leaderId, const std::vector<uint32>& otherLeaderIds) -> uint8;
+// Its party leaves its alliance (the alliance leader's leaving dissolves it).
+void LeaveBotAlliance(uint32 charId);
+// The leaders of its alliance's parties, its alliance leader first (empty: none).
+auto GetBotAlliance(uint32 charId) -> std::vector<uint32>;
+
 struct BotPartyMember
 {
     uint32     charId;

@@ -91,7 +91,7 @@ def existing_maps(folder):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument('pack', help='the Remapster DAT pack (.zip)')
+    parser.add_argument('pack', help='the Remapster DAT pack (.zip), or a folder of its DATs (e.g. Ashita polplugins/DATs)')
     parser.add_argument('--out', default=SITE_MAPS, help='maps folder (default: the website\'s)')
     parser.add_argument('--zones', help='comma-separated zone ids to extract')
     parser.add_argument('--overwrite', action='store_true', help='replace maps already in the folder')
@@ -102,16 +102,32 @@ def main():
     os.makedirs(args.out, exist_ok=True)
     have = existing_maps(args.out)
 
-    pack = zipfile.ZipFile(args.pack)
+    # A zip pack, or a folder the pack was extracted into (only the DATs
+    # holding a map texture count - the rest of an overlay is skipped quietly).
+    if os.path.isdir(args.pack):
+        entries = [os.path.join(root, n) for root, _, names in os.walk(args.pack) for n in names if n.upper().endswith('.DAT')]
+        def head_of(entry):
+            with open(entry, 'rb') as f:
+                return f.read(DATA_AT)
+        def read(entry):
+            with open(entry, 'rb') as f:
+                return f.read()
+        quiet = True
+    else:
+        pack = zipfile.ZipFile(args.pack)
+        entries = [e for e in pack.namelist() if e.upper().endswith('.DAT')]
+        def head_of(entry):
+            with pack.open(entry) as f:
+                return f.read(DATA_AT)
+        read = pack.read
+        quiet = False
     wanted = {}
-    for entry in pack.namelist():
-        if not entry.upper().endswith('.DAT'):
-            continue
-        with pack.open(entry) as f:
-            head = f.read(DATA_AT)
-        m = NAME_RE.search(texture_name(head))
+    for entry in entries:
+        head = head_of(entry)
+        m = NAME_RE.search(texture_name(head)) if len(head) >= NAME_AT + 16 else None
         if not m:
-            print(f'skip {entry}: no map name ({texture_name(head)!r})')
+            if not quiet:
+                print(f'skip {entry}: no map name ({texture_name(head)!r})')
             continue
         key = (int(m.group(1)), int(m.group(2)))
         if zones is not None and key[0] not in zones:
@@ -128,7 +144,7 @@ def main():
             print(f'  {zone}_{floor}.png  <- {entry}')
             continue
         try:
-            decode(pack.read(entry)).save(target, optimize=True)
+            decode(read(entry)).save(target, optimize=True)
             print(f'  {zone}_{floor}.png  <- {entry}')
         except ValueError as error:
             failed += 1

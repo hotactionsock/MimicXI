@@ -5,6 +5,7 @@
     { href: "changes.html", label: "Changes" },
     { href: "jobs.html", label: "Jobs" },
     { href: "bots.html", label: "Adventurers" },
+    { href: "bazaar.html", label: "Bazaar" },
     { href: "rules.html", label: "Rules" },
     { href: "join.html", label: "Join" },
   ];
@@ -41,7 +42,7 @@
   function renderHeader() {
     const navLinks = PAGES.map(p => {
       // A bot's own page, its live view, the leaderboards and linkshells count as the Adventurers section.
-      const page = ["bot.html", "leaderboards.html", "hall-of-fame.html", "watch.html", "linkshells.html", "linkshell.html", "chronicle.html", "hunts.html", "friends.html", "spotlight.html", "battlefields.html"].includes(here) ? "bots.html" : here;
+      const page = ["bot.html", "leaderboards.html", "hall-of-fame.html", "watch.html", "linkshells.html", "linkshell.html", "linkshell-events.html", "loot-priorities.html", "chronicle.html", "hunts.html", "friends.html", "spotlight.html", "battlefields.html"].includes(here) ? "bots.html" : here;
       const cls = p.href.toLowerCase() === page ? "active" : "";
       return `<a href="${p.href}" class="nav-link ${cls}">${p.label}</a>`;
     }).join("");

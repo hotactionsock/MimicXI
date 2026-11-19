@@ -229,7 +229,10 @@ auto fxJson(CBattleEntity* PEntity) -> std::string
             left = std::max<int64>(0, std::chrono::duration_cast<std::chrono::seconds>(effect.GetStartTime() + effect.GetDuration() - now).count());
         }
 
-        out += std::format("{}[{},{}]", out.empty() ? "" : ",", static_cast<uint16>(effect.GetStatusID()), left);
+        // The icon, as the client shows it: finishing moves all sit on
+        // Finishing Move 1 with the count as power - only the icon says
+        // 2, 3, 4, 5+ (job_utils/dancer.lua setFinishingMoves).
+        out += std::format("{}[{},{}]", out.empty() ? "" : ",", static_cast<uint16>(effect.GetIcon()), left);
     });
 
     return out;

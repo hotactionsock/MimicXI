@@ -18,7 +18,7 @@
       <a class="back-link" href="bots.html">← All adventurers</a>
       <span class="eyebrow">The living world</span>
       <h1>Linkshells</h1>
-      <p class="lede">Adventurers who get on band together. Friends found linkshells, newcomers join where they have a friend, and members who stop fitting in drift away. Linkshell mates party together first.</p>
+      <p class="lede">Adventurers who get on band together. Friends found linkshells, newcomers join where they have a friend, and members who stop fitting in drift away. Linkshell mates party together first. Who gets which endgame drop: <a href="loot-priorities.html">loot priorities</a>.</p>
     </div>
   </section>
 
@@ -26,6 +26,18 @@
     <div class="container">
       <div id="shells" class="ls-grid" aria-live="polite">
         <div class="bots-loading">Gathering the linkshells…</div>
+      </div>
+
+      <div class="ls-moves-head">
+        <h2>Comings and goings</h2>
+        <div class="ls-moves-days" id="moves-days">
+          <button type="button" data-days="1">24 hours</button>
+          <button type="button" data-days="7" class="is-active">7 days</button>
+          <button type="button" data-days="30">30 days</button>
+        </div>
+      </div>
+      <div id="moves" class="ls-moves" aria-live="polite">
+        <div class="bots-loading">Reading the linkshell news…</div>
       </div>
     </div>
   </section>
@@ -66,8 +78,56 @@
         }
       }
 
+      // Joiners, movers (lured from one linkshell to another) and leavers.
+      let days = 7;
+      const shellLink = (ls) => ls && ls.id
+        ? `<a href="linkshell.html?id=${ls.id}" style="color:${B.esc(ls.color || "")}">${B.esc(ls.name)}</a>`
+        : B.esc((ls && ls.name) || "?");
+      const botLink = (b) => b && b.name ? `<a href="bot.html?id=${b.charid}">${B.esc(b.name)}</a>` : "someone";
+      const arrow = `<span class="ls-move-arrow">&rarr;</span>`;
+
+      function column(title, list, total, row, empty) {
+        return `
+          <div class="ls-moves-col">
+            <h3>${title}<span>${total}</span></h3>
+            ${list.length ? `<ul>${list.map(row).join("")}</ul>` : `<p class="feed-empty">${empty}</p>`}
+          </div>`;
+      }
+
+      async function loadMoves() {
+        const root = document.getElementById("moves");
+        try {
+          const d = await B.getJson(`/api/linkshells/movement?days=${days}`);
+          const c = d.counts || {};
+          root.innerHTML =
+            column("Joiners", d.joiners || [], c.joiners || 0, (j) => `
+              <li>${botLink(j.bot)} joined ${shellLink(j.to)}
+                <span class="ls-move-meta">${B.ago(j.ts)}${j.invited_by && j.invited_by.name ? ` · invited by ${B.esc(j.invited_by.name)}` : ""}</span></li>`,
+              "Nobody joined a linkshell in this time.") +
+            column("Movers", d.movers || [], c.movers || 0, (m) => `
+              <li>${botLink(m.bot)}: ${shellLink(m.from)}${arrow}${shellLink(m.to)}
+                <span class="ls-move-meta">${B.ago(m.ts)}${m.invited_by && m.invited_by.name ? ` · lured by ${B.esc(m.invited_by.name)}` : ""}</span></li>`,
+              "Nobody changed linkshells in this time.") +
+            column("Leavers", d.leavers || [], c.leavers || 0, (l) => `
+              <li>${botLink(l.bot)} left ${shellLink(l.from)}
+                <span class="ls-move-meta ${l.kicked ? "is-kicked" : ""}">${B.ago(l.ts)}${l.reason ? ` · ${B.esc(l.reason)}` : ""}</span></li>`,
+              "Nobody left a linkshell in this time.");
+        } catch (e) {
+          root.innerHTML = `<div class="bots-loading">The linkshell news is unavailable right now.</div>`;
+        }
+      }
+
+      document.getElementById("moves-days").addEventListener("click", (e) => {
+        const btn = e.target.closest("button[data-days]");
+        if (!btn) return;
+        days = Number(btn.dataset.days);
+        document.querySelectorAll("#moves-days button").forEach((b) => b.classList.toggle("is-active", b === btn));
+        loadMoves();
+      });
+
       load();
-      setInterval(load, REFRESH_MS);
+      loadMoves();
+      setInterval(() => { load(); loadMoves(); }, REFRESH_MS);
     })();
   </script>
 </body>

@@ -1,0 +1,229 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Augmented Bazaar - MimicXI</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:ital,wght@0,400;0,500;0,600;1,400&family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="styles.css">
+  <link rel="stylesheet" href="bots.css">
+  <script>window.MIMIC_API_BASE = "";</script>
+</head>
+<body data-screen-label="Augmented Bazaar">
+
+  <section class="page-hero">
+    <div class="container">
+      <span class="eyebrow">The living world</span>
+      <h1>Augmented Bazaar</h1>
+      <p class="lede">Augmented gear can't go on the Auction House - this is where it changes hands. Adventurers list what they've outgrown; others buy what makes them stronger. Every piece carries the name of whoever found it.</p>
+    </div>
+  </section>
+
+  <section class="bots-shell">
+    <div class="container">
+      <div class="bz-filters">
+        <select id="bz-slot" class="console-select" aria-label="Slot"><option value="">Any slot</option></select>
+        <select id="bz-job" class="console-select" aria-label="Job"><option value="">Any job</option></select>
+        <input id="bz-stat" class="console-select" type="search" placeholder="Augment (e.g. STR, Accuracy)" aria-label="Augment stat">
+        <input id="bz-finder" class="console-select" type="search" placeholder="Found by" aria-label="Found by">
+        <label class="console-meta bz-lv">Lv <input id="bz-lvmin" class="sponsor-num" type="number" min="1" max="99" placeholder="1">
+          - <input id="bz-lvmax" class="sponsor-num" type="number" min="1" max="99" placeholder="99"></label>
+        <span class="console-meta" id="bz-count"></span>
+      </div>
+      <p class="console-meta" id="bz-sponsor-note" hidden></p>
+
+      <h2 class="boards-section">For sale</h2>
+      <div class="bz-table-wrap">
+        <table class="bz-table">
+          <thead><tr id="bz-head">
+            <th data-sort="name">Item</th><th data-sort="level" class="bz-num">Lv</th><th data-sort="slot">Slot</th>
+            <th data-sort="augs">Augments</th><th data-sort="jobs">Jobs</th><th data-sort="finder">Found by</th>
+            <th data-sort="seller">Seller</th><th data-sort="price" class="bz-num">Price</th><th></th>
+          </tr></thead>
+          <tbody id="bz-listings"><tr><td colspan="9" class="bots-loading">Opening the stalls…</td></tr></tbody>
+        </table>
+      </div>
+
+      <h2 class="boards-section">Recently sold</h2>
+      <ol class="chron-feed" id="bz-sales"></ol>
+    </div>
+  </section>
+
+  <script src="shell.js"></script>
+  <script src="tweaks.js"></script>
+  <script src="bots-common.js"></script>
+  <script>
+    (function () {
+      const B = window.MimicBots;
+      let data = { listings: [], slots: [], jobs: [] };
+      let mine = null;          // the bot this account sponsors: { charid, name }
+      let flash = {};           // listing id -> message after asking
+
+      const gil = n => `${Number(n).toLocaleString()} gil`;
+      const who = p => p && p.charid ? `<a class="feed-name" href="bot.html?id=${p.charid}">${B.esc(p.name)}</a>` : B.esc((p && p.name) || "someone");
+      const stats = a => Object.entries(a || {}).map(([k, v]) => `<span class="bz-aug">${B.esc(k)}${B.esc(v)}</span>`).join("");
+
+      async function post(path, body) {
+        const r = await fetch(path, { method: "POST", credentials: "include",
+          headers: { "Content-Type": "application/json", Accept: "application/json" }, body: JSON.stringify(body) });
+        let j = {}; try { j = await r.json(); } catch (e) { /* none */ }
+        return { ok: r.ok, status: r.status, body: j };
+      }
+
+      let askOpen = null;       // listing id with its "ask my bot" row open
+
+      function jobsText(jobs) {
+        return jobs.join(" ");
+      }
+
+      function row(l) {
+        const open = askOpen === l.id;
+        const ask = mine ? `<button type="button" class="filter-chip bz-ask-btn${open ? " is-active" : ""}" data-ask="${l.id}" title="Ask ${B.esc(mine.name)} to buy it">Ask</button>` : "";
+        const askRow = open ? `
+          <tr class="bz-ask-row"><td colspan="9">
+            <form class="bz-ask" data-listing="${l.id}">
+              <span class="console-meta">Ask ${B.esc(mine.name)} to buy ${B.esc(l.name)}, paying up to</span>
+              <input class="sponsor-num" type="number" min="1" step="1" value="${l.price}" name="max"> <span class="console-meta">gil</span>
+              <button type="submit" class="btn btn-primary">Ask</button>
+              ${flash[l.id] ? `<span class="console-meta">${B.esc(flash[l.id])}</span>` : ""}
+            </form>
+          </td></tr>` : "";
+        return `
+          <tr>
+            <td class="bz-name">${B.esc(l.name)}${l.junk ? ` <span class="console-meta">clearance</span>` : ""}</td>
+            <td class="bz-num">${l.level || ""}</td>
+            <td>${B.esc(l.slots.join("/"))}</td>
+            <td class="bz-augs">${stats(l.augments) || `<span class="console-meta">-</span>`}</td>
+            <td class="console-meta" title="${B.esc(l.jobs.join(" "))}">${B.esc(jobsText(l.jobs))}</td>
+            <td>${B.esc(l.finder || "")}</td>
+            <td>${who(l.seller)} <span class="console-meta">${B.ago(l.listed_at)}</span></td>
+            <td class="bz-num bz-price">${gil(l.price)}</td>
+            <td>${ask}</td>
+          </tr>${askRow}`;
+      }
+
+      // Sorting: click a column header (again to reverse). Newest first until then.
+      let sortKey = null, sortDir = 1;
+      const KEYS = {
+        name:   l => l.name.toLowerCase(),
+        level:  l => l.level || 0,
+        slot:   l => l.slots.join("/"),
+        augs:   l => Object.keys(l.augments || {}).length,
+        jobs:   l => l.jobs.length,
+        finder: l => (l.finder || "").toLowerCase(),
+        seller: l => (l.seller.name || "").toLowerCase(),
+        price:  l => l.price,
+      };
+
+      function shown() {
+        const lo = Number(document.getElementById("bz-lvmin").value) || 0;
+        const hi = Number(document.getElementById("bz-lvmax").value) || 999;
+        const list = data.listings.filter(l => (l.level || 0) >= lo && (l.level || 0) <= hi);
+        if (!sortKey) return list.sort((a, b) => b.listed_at - a.listed_at);
+        const key = KEYS[sortKey];
+        return list.sort((a, b) => {
+          const x = key(a), y = key(b);
+          return (x < y ? -1 : x > y ? 1 : b.listed_at - a.listed_at) * sortDir;
+        });
+      }
+
+      function paintHead() {
+        document.querySelectorAll("#bz-head th[data-sort]").forEach(th => {
+          th.classList.toggle("is-sorted", th.dataset.sort === sortKey);
+          th.dataset.dir = th.dataset.sort === sortKey ? (sortDir > 0 ? "asc" : "desc") : "";
+        });
+      }
+
+      function draw() {
+        const el = document.getElementById("bz-listings");
+        const list = shown();
+        el.innerHTML = list.length ? list.map(row).join("")
+          : `<tr><td colspan="9" class="rel-empty">Nothing for sale${filtersOn() ? " that matches" : " right now"}.</td></tr>`;
+        B.setText("bz-count", `${list.length} piece${list.length === 1 ? "" : "s"}`);
+      }
+
+      function filtersOn() {
+        return ["bz-slot", "bz-job", "bz-stat", "bz-finder", "bz-lvmin", "bz-lvmax"].some(id => document.getElementById(id).value.trim());
+      }
+
+      async function load() {
+        const q = new URLSearchParams();
+        const add = (k, id) => { const v = document.getElementById(id).value.trim(); if (v) q.set(k, v); };
+        add("slot", "bz-slot"); add("job", "bz-job"); add("stat", "bz-stat"); add("finder", "bz-finder");
+        try { data = await B.getJson(`/api/bazaar?${q}`); } catch (e) { data = { listings: [], slots: [], jobs: [] }; }
+        fillSelect("bz-slot", data.slots, "Any slot");
+        fillSelect("bz-job", data.jobs, "Any job");
+        draw();
+      }
+
+      function fillSelect(id, values, blank) {
+        const sel = document.getElementById(id);
+        if (sel.options.length > 1 || !values || !values.length) return;
+        sel.innerHTML = `<option value="">${blank}</option>` + values.map(v => `<option>${B.esc(v)}</option>`).join("");
+      }
+
+      async function loadSales() {
+        let sales = [];
+        try { sales = (await B.getJson("/api/bazaar/sales")).sales || []; } catch (e) { /* none */ }
+        document.getElementById("bz-sales").innerHTML = sales.length ? sales.slice(0, 30).map(s => `
+          <li class="chron-item">${who(s.buyer)} bought <strong>${B.esc(s.name)}</strong> from ${who(s.seller)} for ${gil(s.price)}${s.finder ? ` <span class="console-meta">(found by ${B.esc(s.finder)})</span>` : ""} <span class="console-meta">${B.ago(s.closed_at)}</span></li>`).join("")
+          : `<li class="rel-empty">No sales yet.</li>`;
+      }
+
+      async function loadSponsor() {
+        try {
+          const r = await B.getJson("/api/me/sponsorship");
+          mine = r.sponsoring || null;
+        } catch (e) { mine = null; }
+        const note = document.getElementById("bz-sponsor-note");
+        if (mine) {
+          note.hidden = false;
+          note.innerHTML = `You sponsor <a href="bot.html?id=${mine.charid}">${B.esc(mine.name)}</a>: ask it to buy a piece and it will on its next Auction Counter visit, gil permitting (up to 3 requests at a time).`;
+        }
+      }
+
+      document.getElementById("bz-listings").addEventListener("submit", async ev => {
+        const form = ev.target.closest(".bz-ask");
+        if (!form || !mine) return;
+        ev.preventDefault();
+        const listing = Number(form.dataset.listing);
+        const max = Number(form.querySelector("[name=max]").value);
+        const r = await post(`/api/bots/${mine.charid}/sponsor/actions`, { action: "bazaar", listing, max_price: max });
+        flash[listing] = r.ok ? "Asked - see its sponsor panel for progress." : (r.body.error || `That didn't work (HTTP ${r.status}).`);
+        draw();
+      });
+
+      document.getElementById("bz-listings").addEventListener("click", ev => {
+        const btn = ev.target.closest("[data-ask]");
+        if (!btn) return;
+        const id = Number(btn.dataset.ask);
+        askOpen = askOpen === id ? null : id;
+        draw();
+      });
+
+      let timer = null;
+      ["bz-slot", "bz-job"].forEach(id => document.getElementById(id).addEventListener("change", load));
+      document.getElementById("bz-head").addEventListener("click", ev => {
+        const th = ev.target.closest("th[data-sort]");
+        if (!th) return;
+        const k = th.dataset.sort;
+        // Numbers start highest first; text A-Z.
+        if (sortKey === k) sortDir = -sortDir;
+        else { sortKey = k; sortDir = ["level", "price", "augs", "jobs"].includes(k) ? -1 : 1; }
+        paintHead();
+        draw();
+      });
+      ["bz-lvmin", "bz-lvmax"].forEach(id => document.getElementById(id).addEventListener("input", draw));
+      ["bz-stat", "bz-finder"].forEach(id => document.getElementById(id).addEventListener("input", () => {
+        clearTimeout(timer); timer = setTimeout(load, 300);
+      }));
+
+      loadSponsor().then(load);
+      loadSales();
+      setInterval(() => { if (!document.hidden) { load(); loadSales(); } }, 60000);
+    })();
+  </script>
+</body>
+</html>

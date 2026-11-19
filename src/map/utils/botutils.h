@@ -37,6 +37,42 @@
 namespace botutils
 {
 
+// The keys (items that open locked doors - botutils.cpp keyDoors) a route
+// worked out while this is alive may use: a bot's own (what it carries),
+// every key (shared data: hunt spots, the zone graph), or none.
+class BotKeysScope
+{
+public:
+    enum Mode
+    {
+        None,
+        All,
+    };
+
+    explicit BotKeysScope(CCharEntity* PChar);
+    explicit BotKeysScope(uint32 charId);
+    explicit BotKeysScope(Mode mode);
+    BotKeysScope(uint32 charId, uint16 extraKey); // its own and one more (what would a key open?)
+    ~BotKeysScope();
+    BotKeysScope(const BotKeysScope&)            = delete;
+    BotKeysScope& operator=(const BotKeysScope&) = delete;
+
+    auto has(uint16 key) const -> bool;
+    auto all() const -> bool { return m_all; }
+
+private:
+    void load(CCharEntity* PChar);
+
+    bool                m_all = false;
+    std::vector<uint16> m_held;
+    const BotKeysScope* m_prev = nullptr;
+};
+
+// Which key would let this bot walk to (x, y, z) in toZone from where it
+// stands - 0 when it can already, or no key would.
+auto GetBotDoorKeyNeeded(uint32 charId, xi::ZoneId toZone, const position_t& spot) -> uint16;
+
+
 struct BotAppearance
 {
     CharRace    race;

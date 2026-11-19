@@ -766,6 +766,11 @@ function relations.tick(bot, charId, state, now)
         xi.worldbots.linkshell.manage(now)
     end
 
+    -- Linkshells at endgame: HNM roster, alliances (worldbots_endgame.lua; throttled).
+    if xi.worldbots.endgame and xi.worldbots.endgame.manage then
+        xi.worldbots.endgame.manage(now)
+    end
+
     -- Mentorships end with their party (worldbots_mentor.lua; throttled).
     if xi.worldbots.mentor then
         xi.worldbots.mentor.manage(now)

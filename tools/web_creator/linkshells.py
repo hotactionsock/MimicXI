@@ -14,6 +14,8 @@ and names each one from its number - the word lists below must match the Lua.
     GET /api/linkshells                       every linkshell, biggest first
     GET /api/linkshells/<id>                  members, leader, potential members and recent goings-on
 """
+import time
+
 from flask import Blueprint, jsonify
 
 import bots as bots_module
@@ -40,7 +42,7 @@ NOUNS = [
 ACTIVITY_SHOWN = 40
 # What a linkshell's page shows from its members' stories: their linkshell
 # and friendship news, and the big moments (levels, campaigns, NM kills).
-ACTIVITY_CATEGORIES = ('linkshell', 'social', 'level', 'campaign')
+ACTIVITY_CATEGORIES = ('linkshell', 'social', 'level', 'campaign', 'endgame')
 ACTIVITY_EVENTS = ('nm_defeated',)  # from other categories
 
 
@@ -71,7 +73,30 @@ def linkshell_color(cur, ls_id):
     return _css(r, g, b)
 
 
+_testers_ls = {'at': 0.0, 'id': 0}
+
+
+def _testers_shell():
+    """The testers' linkshell (WB_TESTERS_LS - worldbots_testers.lua), cached a minute."""
+    if time.time() - _testers_ls['at'] >= 60:
+        try:
+            conn = get_connection()
+            try:
+                cur = conn.cursor()
+                cur.execute("SELECT value FROM server_variables WHERE name = 'WB_TESTERS_LS'")
+                row = cur.fetchone()
+                _testers_ls['id'] = int(row[0]) if row else 0
+            finally:
+                conn.close()
+        except Exception:
+            pass
+        _testers_ls['at'] = time.time()
+    return _testers_ls['id']
+
+
 def linkshell_name(ls_id):
+    if ls_id and ls_id == _testers_shell():
+        return 'Testers'  # (worldbots_linkshell.lua names it the same)
     k = max(0, (ls_id or 1) - 1)
     n = len(ADJECTIVES)
     adj = k % n
@@ -140,7 +165,7 @@ INVITE_LIKE_EG  = 8    # ...or this much, an endgame linkshell recruiting a 50+
 INVITE_RIVAL    = -30  # never someone a member feels this badly about
 INVITE_SOCIABLE = 10   # loners mostly turn invitations down
 ENDGAME_LEVEL   = 50
-SIZE_CAPS       = ((30, 8), (50, 12), (70, 18), (999, 30))
+SIZE_CAPS       = ((30, 12), (50, 20), (70, 30), (999, 50))
 CLOSE_AT        = 0.6  # "close": this far towards the nearest way in
 CLOSE_SHOWN     = 12
 
@@ -357,7 +382,9 @@ def api_linkshell(ls_id):
                 'achievement_score': scores.get(charid, 0),
             })
         members.sort(key=lambda m: (not m['leader'], not m['officer'], not m['online'], -m['main_level'], m['name']))
+        out['endgame'] = _endgame(cur, ls_id, members, shells)
         out['member_list'] = members
+        out['loot'] = loot_council(cur, {m['charid']: m for m in members})
         out['prospects'] = _prospects(cur, shell, shells, profiles)
         out['rivals'] = [{'id': o, 'name': shells[o]['name'], 'color': linkshell_color(cur, o),
                           'value': r['value'], 'declared': r['declared']}
@@ -383,6 +410,376 @@ def api_linkshell(ls_id):
     if data is None:
         return jsonify(error='No such linkshell'), 404
     return jsonify(data)
+
+
+EVENTS_SHOWN = 30
+
+
+def _event_history(cur, ls_id, members):
+    """Its endgame events, newest first: what, when, how many, how it ended,
+    and what the loot council handed out in it."""
+    import json
+    # (any key order: an ended line has "ls" last - '"ls":30}' - and the
+    # old '"ls":30,' match missed every one; the JSON check below is exact)
+    cur.execute("SELECT l.ts, l.event, l.data FROM world_bot_log l WHERE l.event IN ('ls_event_started', 'ls_event_ended') "
+                "AND l.data LIKE ? ORDER BY l.id DESC LIMIT 600", ('%%"ls":%d%%' % ls_id,))
+    rows = []
+    for ts, event, data in cur.fetchall():
+        try:
+            d = json.loads(data)
+        except (TypeError, ValueError):
+            continue
+        if d.get('ls') == ls_id:
+            rows.append((ts, event, d))
+    rows.reverse()  # oldest first, to pair each start with its end
+
+    events, open_ = [], {}
+    for ts, event, d in rows:
+        key = d.get('key') or '?'
+        if event == 'ls_event_started':
+            open_[key] = {'key': key, 'kind': EVENT_NAMES.get(d.get('kind'), 'Event'), 'started': ts,
+                          'members': d.get('members'), 'ended': None, 'outcome': None}
+        else:
+            ev = open_.pop(key, None) or {'key': key, 'kind': EVENT_NAMES.get(d.get('kind'), 'Event'),
+                                          'started': None, 'members': None}
+            ev['ended'], ev['outcome'] = ts, d.get('outcome')
+            events.append(ev)
+    events += list(open_.values())  # (under way)
+    events.sort(key=lambda e: e['ended'] or e['started'] or 0, reverse=True)
+    events = events[:EVENTS_SHOWN]
+
+    names = {k: v[0] for k, v in ENDGAME_DROPS.items()}
+    ids = list(members.keys())
+    loot = []
+    if ids and events:
+        marks = ','.join('?' * len(ids))
+        oldest = min((e['started'] or e['ended'] or 0) for e in events)
+        cur.execute("SELECT l.ts, l.charid, l.data FROM world_bot_log l WHERE l.event = 'ls_loot_awarded' AND l.charid IN (%s) "
+                    "AND l.ts >= ? ORDER BY l.ts" % marks, ids + [oldest])
+        for ts, cid, data in cur.fetchall():
+            try:
+                d = json.loads(data)
+            except (TypeError, ValueError):
+                d = {}
+            loot.append((ts, {'charid': cid, 'name': members.get(cid, {}).get('name', '?'), 'item': d.get('item'),
+                              'item_id': d.get('item_id')}))
+    for e in events:
+        e['name'] = names.get(e['key'], e['key'].replace('_', ' ').title())
+        # (the boss it actually fought - its HQ form, King Behemoth, is the
+        # same plan: "took King Behemoth")
+        if (e['outcome'] or '').startswith('took '):
+            e['name'] = e['outcome'][5:]
+        # (only one that set out: called off before it started, nothing fell)
+        if e['started']:
+            hi = (e['ended'] or int(time.time())) + 120
+            e['loot'] = [x for t, x in loot if e['started'] <= t <= hi]
+        else:
+            e['loot'] = []
+        e['won'] = bool(e['loot'])  # (the council only hands out a boss it beat)
+    return events
+
+
+def _gear_wanted(cur, members):
+    """Each member: the endgame drops meant for its job (a GM's order, or open)
+    that it doesn't have yet - what it's chasing."""
+    import loot_priority
+    cat = loot_priority._catalogue(cur)
+    ids = list(members.keys())
+    held = {}
+    if ids:
+        marks = ','.join('?' * len(ids))
+        items = {d['item_id'] for b in cat for d in b['drops']}
+        abj = loot_priority.abjurations()
+        armour = {a for i in items if i in abj for a in abj[i] if a}
+        want = list(items | armour)
+        if want:
+            cur.execute('SELECT charid, itemId FROM char_inventory WHERE charid IN (%s) AND itemId IN (%s)'
+                        % (marks, ','.join('?' * len(want))), ids + want)
+            for cid, item in cur.fetchall():
+                held.setdefault(cid, set()).add(int(item))
+    out = []
+    for cid, m in members.items():
+        job = m.get('main_abbr')
+        mine = held.get(cid, set())
+        wants = []
+        for b in cat:
+            for d in b['drops']:
+                if job in d['never'] or (d['jobs'] and job not in d['jobs']) or d['item_id'] in mine:
+                    continue
+                if d['kind'] == 'abjuration':
+                    pair = loot_priority.abjurations().get(d['item_id'], ())
+                    if any(a in mine for a in pair if a):
+                        continue
+                if d['order'] and job not in d['order']:
+                    continue  # (meant for other jobs)
+                place = d['order'].index(job) + 1 if d['order'] else None
+                wants.append({'item_id': d['item_id'], 'name': d['name'], 'boss': b['name'], 'place': place,
+                              'makes': d['makes']})
+        wants.sort(key=lambda w: (w['place'] is None, w['place'] or 0, w['boss']))
+        out.append({'charid': cid, 'name': m['name'], 'job': job, 'wants': wants})
+    out.sort(key=lambda r: (-len(r['wants']), r['name']))
+    return out
+
+
+@linkshells.route('/api/linkshells/<int:ls_id>/events')
+def api_linkshell_events(ls_id):
+    """Its own Events page: endgame summary, events, the loot council and
+    what each member is chasing."""
+    def load(cur):
+        shells, profiles, totals = _load_all(cur)
+        shell = shells.get(ls_id)
+        if shell is None:
+            return None
+        members = []
+        for charid, joined in shell['members'].items():
+            p = profiles.get(charid)
+            if p is None:
+                continue
+            members.append({'charid': charid, 'name': p['name'], 'main_abbr': p['main_abbr'],
+                            'main_level': p['main_level'], 'race': p['race'], 'face': p['face'],
+                            'online': p['online'], 'zone': p['zone'], 'joined': joined,
+                            'leader': charid == shell['leader'], 'officer': charid in shell['officers']})
+        by_id = {m['charid']: m for m in members}
+        return {
+            'id': ls_id,
+            'name': shell['name'],
+            'color': linkshell_color(cur, ls_id),
+            'endgame': _endgame(cur, ls_id, members, shells),
+            'events': _event_history(cur, ls_id, by_id),
+            'loot': loot_council(cur, by_id),
+            'wanted': _gear_wanted(cur, by_id),
+        }
+
+    data = _with_cursor(load)
+    if data is None:
+        return jsonify(error='No such linkshell'), 404
+    return jsonify(data)
+
+
+# ── Endgame (scripts/globals/worldbots_endgame.lua) ─────────────────────────
+# The HNM roster, standing, the bank, the next event and allies - server
+# variables the map server keeps (see that file's header for the names).
+
+ENDGAME_LEVEL = 66
+EVENT_NAMES = {1: 'Endgame NM', 2: 'Dynamis', 3: 'KSNM', 4: 'HNM', 5: 'KSNM (18)'}
+# The NM board: worldbots_endgame.lua endgame.NMS, in its order - name, zone,
+# HQ form, what it takes (shown as its requirement).
+ENDGAME_NMS = [
+    ('King Arthro', 'Jugner Forest', None, 'Lv 60+, 3-6'),
+    ('Roc', 'Sauromugue Champaign', None, 'Lv 70+, gear 55+, 6'),
+    ('Serket', 'Garlaige Citadel', None, 'Lv 70+, gear 55+, 6'),
+    ('Guivre', 'Kuftal Tunnel', None, 'Lv 75, gear 62+, 6'),
+    ('Charybdis', 'Sea Serpent Grotto', None, 'Lv 70+, 3-6'),
+    ('Simurgh', 'Rolanberry Fields', None, 'Lv 70+, gear 55+, 6'),
+    ('Adamantoise', 'Valley of Sorrows', 'Aspidochelone', 'Lv 75, gear 62+, alliance of 18'),
+    ('Behemoth', "Behemoth's Dominion", 'King Behemoth', 'Lv 75, gear 62+, alliance of 18'),
+    ('Fafnir', "Dragon's Aery", 'Nidhogg', 'Lv 75, gear 62+, alliance of 18'),
+    ('King Vinegarroon', 'Western Altepa Desert', None, 'Lv 75, gear 62+, 6, earth weather'),
+]
+NM_STATES = {1: 'up', 2: 'hq_up', 3: 'due', 4: 'pops_now', 5: 'unknown', 6: 'weather'}
+
+# Each endgame boss's drops the loot council hands out (worldbots_endgame.lua
+# endgame.NMS drops - keep in step): key -> (name, [item names]).
+ENDGAME_DROPS = {
+    'king_arthro':      ('King Arthro', ['Velocious Belt', 'Magic Cuisses']),
+    'roc':              ('Roc', ['Dryad Staff', 'Crimson Blade']),
+    'serket':           ('Serket', ['Serket Ring', 'Triple Dagger', 'Serket Shield']),
+    'charybdis':        ('Charybdis', ['Joyeuse']),
+    'simurgh':          ('Simurgh', ['Arcana Breaker', 'Trotter Boots']),
+    'adamantoise':      ('Adamantoise', ['Sipar', 'Heavy Cuirass']),
+    'behemoth':         ('Behemoth', ['Defending Ring', 'Pixie Earring']),
+    'fafnir':           ('Fafnir', ['Ridill', 'Balmung', 'Hrotti', 'Aegishjalmr', 'Andvaranauts']),
+    'king_vinegarroon': ('King Vinegarroon', ["Ace's Helm"]),
+}
+_drop_ids = {}
+
+
+def _item_key(name):
+    import re
+    return re.sub(r'[^a-z0-9]+', '_', name.lower().replace("'", '')).strip('_')
+
+
+def drop_items(cur, key):
+    """[(item_id, name)] for a boss's drops."""
+    if key not in _drop_ids:
+        out = []
+        for name in ENDGAME_DROPS.get(key, (None, []))[1]:
+            cur.execute('SELECT itemid FROM item_basic WHERE name = ? LIMIT 1', (_item_key(name),))
+            row = cur.fetchone()
+            if row:
+                out.append((int(row[0]), name))
+        _drop_ids[key] = out
+    return _drop_ids[key]
+
+
+def drop_item_ids(key):
+    conn = get_connection()
+    try:
+        return {i for i, _ in drop_items(conn.cursor(), key)}
+    finally:
+        conn.close()
+
+
+def loot_council(cur, members):
+    """The linkshell's Events tab: its members' HNM shares and sponsor picks,
+    the council's latest priority order for each boss drop, and who got what."""
+    import json
+    ids = list(members.keys())
+    if not ids:
+        return {'bosses': [], 'history': [], 'shares': []}
+    marks = ','.join('?' * len(ids))
+    cur.execute("SELECT charid, varname, value FROM char_vars WHERE charid IN (%s) AND "
+                r"(varname = '[WB]HnmLoot' OR varname LIKE 'WB\_S\_HNMWISH\_%%')" % marks, ids)
+    had, wishes = {}, {}
+    for cid, var, value in cur.fetchall():
+        if var == '[WB]HnmLoot':
+            had[cid] = int(value)
+        elif int(value) > 0:
+            wishes.setdefault(cid, {})[var[len('WB_S_HNMWISH_'):]] = int(value)
+
+    # The council's latest order per drop (ls_loot_priority, newest first).
+    cur.execute("SELECT data, ts FROM world_bot_log WHERE event = 'ls_loot_priority' AND charid IN (%s) "
+                "ORDER BY id DESC LIMIT 200" % marks, ids)
+    orders = {}
+    for data, ts in cur.fetchall():
+        try:
+            d = json.loads(data)
+        except (TypeError, ValueError):
+            continue
+        k = (d.get('boss'), d.get('item'))
+        if k[0] and k not in orders and d.get('order'):
+            ranked = []
+            for part in d['order'].split(','):
+                bits = part.split(':')
+                if len(bits) in (5, 6, 7) and bits[0].isdigit():
+                    cid = int(bits[0])
+                    ranked.append({'charid': cid, 'name': members.get(cid, {}).get('name', '?'), 'job': bits[1],
+                                   'had': int(bits[2]), 'wish': bits[3] == '1', 'value': float(bits[4]),
+                                   'fit': float(bits[5]) if len(bits) >= 6 else None,
+                                   'gm': int(bits[6]) if len(bits) == 7 and bits[6] != '0' else None})
+            orders[k] = {'ts': ts, 'ranked': ranked}
+
+    bosses = []
+    for key, (name, _) in ENDGAME_DROPS.items():
+        drops = []
+        for item_id, item_name in drop_items(cur, key):
+            o = orders.get((key, item_id))
+            drops.append({'item_id': item_id, 'name': item_name, 'ranked': o['ranked'] if o else [],
+                          'ts': o['ts'] if o else None,
+                          'wishers': [members[c]['name'] for c, w in wishes.items() if w.get(key) == item_id and c in members]})
+        bosses.append({'key': key, 'name': name, 'drops': drops})
+
+    cur.execute("SELECT l.ts, l.charid, l.data FROM world_bot_log l WHERE l.event = 'ls_loot_awarded' AND l.charid IN (%s) "
+                "ORDER BY l.id DESC LIMIT 40" % marks, ids)
+    history = []
+    for ts, cid, data in cur.fetchall():
+        try:
+            d = json.loads(data)
+        except (TypeError, ValueError):
+            d = {}
+        history.append({'ts': ts, 'charid': cid, 'name': members.get(cid, {}).get('name', '?'),
+                        'item': d.get('item'), 'item_id': d.get('item_id'), 'mob': d.get('mob')})
+
+    shares = sorted(({'charid': c, 'name': m['name'], 'job': m.get('main_abbr'), 'had': had.get(c, 0)}
+                     for c, m in members.items()), key=lambda r: (-r['had'], r['name']))
+    return {'bosses': bosses, 'history': history, 'shares': shares}
+FEAS_WHY = {0: None, 1: 'already taken or done lately', 2: 'needs an alliance of 18', 3: 'levels too low',
+            4: 'gear too weak', 5: 'not enough members or healing', 6: 'not up in time', 7: 'out of reach',
+            8: 'not enough gil for the hourglass'}
+PLAN_NAMES = {0: "Leader's pick", 1: 'NM hunt', 2: 'HNM', 3: 'KSNM', 4: 'Dynamis'}  # endgame.PLAN_NAMES
+BANK_ACCOUNTS = (('gil', 'GIL'), ('bills', 'BILLS'), ('coins', 'COINS'), ('shells', 'SHELLS'))
+
+
+def _unpack_mains(packed):
+    out = []
+    while packed > 0:
+        if packed % 32:
+            out.append(bots_module._abbr(packed % 32))
+        packed //= 32
+    return out
+
+
+def _endgame(cur, ls_id, members, shells):
+    """Adds each member's endgame fields (hnm, mains, best main level, standing,
+    called) and returns the linkshell's (bank, event, allies, counts)."""
+    now = int(time.time())
+    names = ['WB_LS_%d_%s' % (ls_id, k) for _, k in BANK_ACCOUNTS] + \
+            ['WB_LS_%d_%s' % (ls_id, k) for k in ('EVT', 'EVT_AT', 'EVT_TGT', 'EVT_ALLY',
+                                                  'SESS1_AT', 'SESS1_PLAN', 'SESS2_AT', 'SESS2_PLAN', 'SESS_AT',
+                                                  'EGF', 'SESS1_TGT', 'EGKS', 'EGDYN')] +             ['WB_EGNM_%d_%s' % (i, k) for i in range(1, len(ENDGAME_NMS) + 1) for k in ('ST', 'DUE')]
+    for m in members:
+        names += ['%s%d' % (k, m['charid']) for k in ('WB_LSH_', 'WB_LSA_', 'WB_LSC_', 'WB_MAINS_', 'WB_MLV_')]
+    cur.execute("SELECT name, value FROM server_variables WHERE name LIKE 'WB_LSALLY_%'")
+    allies = []
+    for name, value in cur.fetchall():
+        if value != 1:
+            continue
+        try:
+            a, b = (int(x) for x in name[len('WB_LSALLY_'):].split('_'))
+        except ValueError:
+            continue
+        other = b if a == ls_id else a if b == ls_id else None
+        if other and other in shells:
+            allies.append({'id': other, 'name': shells[other]['name'], 'color': linkshell_color(cur, other)})
+    v = {}
+    for i in range(0, len(names), 400):
+        chunk = names[i:i + 400]
+        cur.execute('SELECT name, value FROM server_variables WHERE name IN (%s)' % ','.join('?' * len(chunk)), tuple(chunk))
+        v.update(dict(cur.fetchall()))
+
+    for m in members:
+        c = m['charid']
+        m['hnm'] = v.get('WB_LSH_%d' % c, 0) == 1
+        m['mains'] = _unpack_mains(v.get('WB_MAINS_%d' % c, 0))
+        m['mains_level'] = v.get('WB_MLV_%d' % c, 0)
+        m['called'] = v.get('WB_LSC_%d' % c, 0) > 0
+        m['standing'] = round(max(0, now - (m['joined'] or now)) / 86400 + 2 * v.get('WB_LSA_%d' % c, 0), 1)
+
+    kind = v.get('WB_LS_%d_EVT' % ls_id, 0)
+    event = None
+    if kind:
+        ally = v.get('WB_LS_%d_EVT_ALLY' % ls_id, 0)
+        event = {'type': EVENT_NAMES.get(kind, 'Event'), 'at': v.get('WB_LS_%d_EVT_AT' % ls_id, 0),
+                 'target': v.get('WB_LS_%d_EVT_TGT' % ls_id, 0),
+                 'ally': shells[ally]['name'] if ally in shells else None,
+                 'called': sum(1 for m in members if m['called'])}
+    # Its posted endgame nights (worldbots_endgame.lua endgame.sessions).
+    nights = []
+    one_off = v.get('WB_LS_%d_SESS_AT' % ls_id, 0)
+    for i in (1, 2):
+        at = v.get('WB_LS_%d_SESS%d_AT' % (ls_id, i), 0)
+        if at:
+            nights.append({'at': at, 'plan': PLAN_NAMES.get(v.get('WB_LS_%d_SESS%d_PLAN' % (ls_id, i), 0), 'Endgame'),
+                           'one_off': at == one_off})
+    # The NM board: each endgame NM's state, and whether this linkshell could take it.
+    feas = v.get('WB_LS_%d_EGF' % ls_id)  # (stored + 1: worldbots_endgame.lua publishFeasibility)
+    feas = feas - 1 if feas else None
+    nms = []
+    for i, (name, zone, hq, needs) in enumerate(ENDGAME_NMS, start=1):
+        code = (feas // (8 ** (i - 1))) % 8 if feas is not None else None
+        nms.append({'name': name, 'zone': zone, 'hq': hq, 'needs': needs,
+                    'state': NM_STATES.get(v.get('WB_EGNM_%d_ST' % i, 0), 'unknown'),
+                    'due': v.get('WB_EGNM_%d_DUE' % i) or None,
+                    'feasible': code == 0 if code is not None else None,
+                    'why': FEAS_WHY.get(code) if code else None})
+    # Dynamis and the KSNMs: whether it could run one now (and if not, why).
+    for key, name, needs in (('EGDYN', 'Dynamis', '3+, a healer, the hourglass'), ('EGKS', 'KSNM', '4-6, a tank and a healer')):
+        code = v.get('WB_LS_%d_%s' % (ls_id, key))
+        code = code - 1 if code else None
+        nms.append({'name': name, 'zone': None, 'hq': None, 'needs': needs, 'state': 'event', 'due': None,
+                    'feasible': code == 0 if code is not None else None, 'why': FEAS_WHY.get(code) if code else None})
+    tgt = v.get('WB_LS_%d_SESS1_TGT' % ls_id, 0)
+    if nights and 0 < tgt <= len(ENDGAME_NMS):
+        nights[0]['target'] = ENDGAME_NMS[tgt - 1][0]
+    return {
+        'bank': {name: v.get('WB_LS_%d_%s' % (ls_id, key), 0) for name, key in BANK_ACCOUNTS},
+        'event': event,
+        'nights': nights,
+        'nms': nms,
+        'allies': allies,
+        'hnm': sum(1 for m in members if m['hnm']),
+        'ready': sum(1 for m in members if max(m['mains_level'], m['main_level']) >= ENDGAME_LEVEL),
+    }
 
 
 # ── Linkshell appeal in game ─────────────────────────────────────────────────
@@ -430,3 +827,98 @@ def start_publisher(get_conn, every_sec=300):
     t = threading.Thread(target=loop, name='linkshell-scores', daemon=True)
     t.start()
     return t
+
+
+MOVEMENT_DAYS_MAX = 30
+MOVEMENT_SHOWN = 60
+
+
+@linkshells.route('/api/linkshells/movement')
+def api_linkshell_movement():
+    """Who joined, left and moved between linkshells lately (the linkshell
+    log events): ?days=N (default 7). Founding members aren't joiners, and a
+    bot lured from one shell to another is a mover, not a leaver."""
+    import json
+
+    from flask import request
+    try:
+        days = max(1, min(MOVEMENT_DAYS_MAX, int(request.args.get('days', 7))))
+    except ValueError:
+        days = 7
+    since = int(time.time()) - days * 86400
+
+    def load(cur):
+        cur.execute("SELECT l.ts, l.charid, c.charname, l.event, l.data FROM world_bot_log l "
+                    "JOIN chars c ON c.charid = l.charid "
+                    "WHERE l.category = 'linkshell' AND l.event IN ('founded', 'joined', 'left', 'poached') AND l.ts >= ? "
+                    "ORDER BY l.ts DESC, l.id DESC", (since - 60,))
+        rows = []
+        for ts, charid, name, event, data in cur.fetchall():
+            try:
+                d = json.loads(data) if data else {}
+            except ValueError:
+                d = {}
+            rows.append((ts, charid, name, event, d))
+
+        founded = {}  # linkshell -> founding time (its founders' joins aren't news)
+        for ts, _, _, event, d in rows:
+            if event == 'founded' and d.get('linkshell'):
+                founded[d['linkshell']] = ts
+
+        def shell(ls_id, fallback=None):
+            if not ls_id:
+                return {'id': None, 'name': fallback or '?'}
+            return {'id': ls_id, 'name': linkshell_name(ls_id), 'color': linkshell_color(cur, ls_id)}
+
+        names = {}
+
+        def who(charid):
+            if charid and charid not in names:
+                cur.execute('SELECT charname FROM chars WHERE charid = ?', (charid,))
+                r = cur.fetchone()
+                names[charid] = r[0] if r else None
+            return names.get(charid)
+
+        joiners, leavers, movers = [], [], []
+        for ts, charid, name, event, d in rows:
+            if ts < since:
+                continue
+            bot = {'charid': charid, 'name': name}
+            ls_id = d.get('linkshell')
+            if event == 'joined':
+                if ls_id in founded and abs(ts - founded[ls_id]) <= 5:
+                    continue
+                inviter = d.get('invited_by')
+                joiners.append({'ts': ts, 'bot': bot, 'to': shell(ls_id, d.get('name')),
+                                'invited_by': {'charid': inviter, 'name': who(inviter)} if inviter else None})
+            elif event == 'poached':
+                inviter = d.get('invited_by')
+                movers.append({'ts': ts, 'bot': bot, 'from': shell(d.get('from'), d.get('from_name')),
+                               'to': shell(ls_id, d.get('name')),
+                               'invited_by': {'charid': inviter, 'name': who(inviter)} if inviter else None})
+            elif event == 'left':
+                reason = d.get('reason') or ''
+                if reason.startswith('lured away'):
+                    continue  # (a mover)
+                leavers.append({'ts': ts, 'bot': bot, 'from': shell(ls_id, d.get('name')), 'reason': reason,
+                                'kicked': reason.startswith('removed by')})
+
+        return {'days': days, 'joiners': joiners[:MOVEMENT_SHOWN], 'leavers': leavers[:MOVEMENT_SHOWN],
+                'movers': movers[:MOVEMENT_SHOWN],
+                'counts': {'joiners': len(joiners), 'leavers': len(leavers), 'movers': len(movers)}}
+
+    return jsonify(_with_cursor(load))
+
+
+@linkshells.route('/api/endgame/drops')
+def api_endgame_drops():
+    """Each endgame boss and the drops its loot council hands out (for a
+    sponsor's priority pick)."""
+    def load(cur):
+        import loot_priority
+        return {'bosses': [{'key': b['key'], 'name': b['name'],
+                            'drops': [{'item_id': d['item_id'],
+                                       'name': d['name'] + (' (becomes %s)' % d['makes'] if d['makes'] else '')}
+                                      for d in b['drops']]}
+                           for b in loot_priority._catalogue(cur)]}
+    return jsonify(_with_cursor(load))

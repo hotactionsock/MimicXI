@@ -61,6 +61,19 @@ local CON_TOUGH     = 5
 local CON_VERY      = 6
 
 -- Hardest con a group of this size takes on for an NM.
+
+-- Claimed by its own side? GetBotMobStatus counts only its own party as
+-- "ours"; the engine's claim check (hasClaim) counts the whole alliance - in
+-- an HNM alliance the claim is anyone's in it (Fafnir's fight was called off
+-- as "claimed by someone else" when the claimer was in another party).
+local function claimedByUs(bot, status, mobId)
+    if not status.claimed or status.ours then
+        return status.ours
+    end
+    local mob = mobId and GetMobByID(mobId)
+    return mob ~= nil and bot:hasClaim(mob)
+end
+
 local function maxCon(partySize)
     if partySize >= 5 then
         return CON_VERY
@@ -70,6 +83,9 @@ local function maxCon(partySize)
 
     return CON_DECENT
 end
+
+-- (worldbots_endgame.lua picks only NMs its team would be let camp.)
+nm.maxCon = maxCon
 
 -- The NM's placeholder mob ids, from its script's phList.
 local function placeholdersOf(nmId)
@@ -173,7 +189,12 @@ end
 -- Decides how to camp this NM now, or nil if it can't be got right now.
 local function campPlan(bot, target)
     if target.claimed then
-        return nil
+        -- Claimed by its own side already (an aggressive NM that jumped the
+        -- team as it arrived): carry on. Anyone else's: not this one.
+        local mob = GetMobByID(target.mobId)
+        if not (mob and bot:hasClaim(mob)) then
+            return nil
+        end
     end
 
     if target.spawned then
@@ -213,6 +234,7 @@ end
 function nm.maybeCamp(bot, charId, state, now, force)
     if
         bot:getMainLvl() < NM_MIN_LEVEL or
+        (xi.worldbots.endgame and xi.worldbots.endgame.busy and xi.worldbots.endgame.busy(charId)) or
         xi.worldbots.hire.isHired(state) or
         (not force and now < (state.nextNMCheckAt or 0))
     then
@@ -283,7 +305,11 @@ end
 -- waitAnyway: an NM-hunting campaign - with nothing to camp yet (not up, its
 -- window far off or no timer at all - Argus while it's Leech King's turn), go
 -- and wait at its spawn rather than level elsewhere and miss the pop.
-function nm.campChosen(bot, charId, state, now, mobId, waitAnyway)
+-- opts (optional): { phs = { mob ids } } - what to kill to bring it up when
+-- the NM data doesn't know (King Arthro: its ten Knight Crabs); endgame =
+-- true: a linkshell's endgame camp - no level check (HNMs are nearly all 80+:
+-- Guivre is 84, incredibly tough to any 75, and it's what they came for).
+function nm.campChosen(bot, charId, state, now, mobId, waitAnyway, opts)
     if xi.worldbots.hire.isHired(state) then
         return false
     end
@@ -295,12 +321,14 @@ function nm.campChosen(bot, charId, state, now, mobId, waitAnyway)
 
     local target = GetBotNMTarget(charId, mobId)
     local mem    = xi.worldbots.memory
-    if target == nil or mem.avoid(bot, mem.NM, target.mobId, now) then
+    -- (A linkshell's endgame call overrides what killed it before: it goes
+    -- with the team, and a strategy, this time.)
+    if target == nil or (not (opts and opts.endgame) and mem.avoid(bot, mem.NM, target.mobId, now)) then
         return false
     end
 
     local size = xi.worldbots.party.huntSize(bot)
-    if target.con > maxCon(size) then
+    if target.con > maxCon(size) and not (opts and opts.endgame) then
         if not inParty then
             xi.worldbots.party.maybeSeek(bot, charId, now)
         end
@@ -308,7 +336,13 @@ function nm.campChosen(bot, charId, state, now, mobId, waitAnyway)
         return false
     end
 
-    local plan = campPlan(bot, target)
+    local plan = nil
+    if opts and opts.phs and #opts.phs > 0 then
+        plan = { mode = 'lottery', phs = opts.phs, spot = { x = target.x, y = target.y, z = target.z } }
+    else
+        plan = campPlan(bot, target)
+    end
+
     if plan == nil and target.lottery then
         -- Its own spawn point has no placeholders: try its other spawn points'.
         local phs = {}
@@ -339,9 +373,13 @@ function nm.campChosen(bot, charId, state, now, mobId, waitAnyway)
     xi.worldbots.internal.setGoal(charId, state, 'nm', target.zoneId)
     state.goal.nm        = plan
     state.goal.untilTime = plan.untilAt
+    -- Routed to the piece of the zone the NM is on, not the nearest entrance:
+    -- King Arthro's shore is only reached through King Ranperre's Tomb.
+    state.goal.reachSpot = plan.spot
     joinCamp(charId, target.name) -- (a sponsor's pick: counted, never turned away)
     if inParty then
         xi.worldbots.party.setDestination(bot, charId, target.zoneId, now)
+        xi.worldbots.party.setCampSpot(bot, charId, plan.spot, now)
     end
 
     xi.worldbots.log.nmCamp(bot, target.name, nil, GetBotZoneName(target.zoneId), plan.mode)
@@ -369,6 +407,7 @@ local function endCamp(bot, charId, state, now, outcome)
         end
 
         leaveCamp(charId, plan.name)
+        state.lastCamp = { name = plan.name, mobId = plan.mobId, outcome = outcome, at = now } -- (a linkshell event's result - worldbots_endgame.lua)
         state.nmCooldown = state.nmCooldown or {}
         state.nmCooldown[plan.mobId] = now + NM_COOLDOWN_SEC
         xi.worldbots.log.nmResult(bot, plan.name, outcome)
@@ -493,6 +532,16 @@ local function opportunityOver(bot, state, now, outcome)
     end
 end
 
+-- Can it walk to this spot without leaving the zone? (the route graph's
+-- islands: GetBotRouteToSpot says "here" for its own side of the zone)
+local function reachableHere(charId, zoneId, target)
+    if GetBotRouteToSpot == nil or target.x == nil then
+        return true
+    end
+    local ok, r = pcall(GetBotRouteToSpot, zoneId, zoneId, target.x, target.y, target.z, charId)
+    return ok and r ~= nil and r.here == true
+end
+
 -- Per tick, ahead of the NM camp step. True = handled (going for an NM).
 function nm.opportunity(bot, charId, state, now, zoneId)
     local chase = state.nmChase
@@ -512,9 +561,36 @@ function nm.opportunity(bot, charId, state, now, zoneId)
             return false
         end
 
-        if status.claimed and not status.ours then
+        if status.claimed and not claimedByUs(bot, status, chase.mobId) then
             opportunityOver(bot, state, now, 'claimed by someone else')
             return false
+        end
+
+        -- Something else on it (aggro picked up on the way): the chase waits
+        -- while the combat step fights back - it went first every tick, so
+        -- Viridescent walked to Calchas with Anticans hitting her.
+        local attacker = FindBotAttacker and FindBotAttacker(charId)
+        if attacker and attacker.mobId ~= chase.mobId then
+            return false
+        end
+
+        -- Only while it's still just out levelling here: a campaign or any
+        -- other goal since (a sponsor's NM, an errand, travel) comes first -
+        -- unless it's already fighting it. (Viridescent chased Calchas for
+        -- 13 minutes across the desert after her Picolaton campaign began.)
+        local goal = state.goal
+        if not chase.engaged and (state.travel or (goal and (goal.kind ~= 'level' or goal.zoneId ~= zoneId))) then
+            opportunityOver(bot, state, now, 'had other plans')
+            return false
+        end
+
+        -- (Checked once: one it can't walk to is dropped - see reachableHere.)
+        if not chase.reachChecked and status.x then
+            chase.reachChecked = true
+            if not chase.engaged and not reachableHere(charId, zoneId, status) then
+                opportunityOver(bot, state, now, 'no way to it')
+                return false
+            end
         end
 
         chase.engaged = chase.engaged or status.distance <= ENGAGE_RANGE
@@ -548,15 +624,28 @@ function nm.opportunity(bot, charId, state, now, zoneId)
     local cooldown = state.nmCooldown or {}
     local mem      = xi.worldbots.memory
     for _, target in ipairs(GetBotNearbyNMs(charId, OPPORTUNITY_RADIUS)) do
+        -- A testimony (the job-unlock Rare item) is no reason to go: as no
+        -- prize at all - and one it has beaten before has nothing else to offer.
+        local prizeName = target.prizeId > 0 and target.prizeName or nil
+        if prizeName and string.find(string.lower(prizeName), 'testimony', 1, true) then
+            prizeName = nil
+        end
+        local worthIt = prizeName ~= nil or target.prizeId == 0 or bot:getCharVar(NM_KILL_VAR .. target.mobId) == 0
         if
+            worthIt and
             target.con <= limit and
             now >= (cooldown[target.mobId] or 0) and
             not mem.avoid(bot, mem.NM, target.mobId, now) and
             -- Claim etiquette: a real player nearby gets it.
-            not IsRealPlayerNearMob(target.mobId, zoneId, PLAYER_NEAR_YALMS)
+            not IsRealPlayerNearMob(target.mobId, zoneId, PLAYER_NEAR_YALMS) and
+            -- One it can walk to from where it is: not behind a locked door
+            -- or on another part of the zone. (Viridescent stood for 10
+            -- minutes in Sea Serpent Grotto "going for" Abyss Sahagin
+            -- behind its Sahagin-key doors.)
+            reachableHere(charId, zoneId, target)
         then
             state.nmChase = { mobId = target.mobId, name = target.name, untilAt = now + OPPORTUNITY_MAX_SEC }
-            xi.worldbots.log.nmSpotted(bot, target.name, target.prizeId > 0 and target.prizeName or nil)
+            xi.worldbots.log.nmSpotted(bot, target.name, prizeName)
             return true
         end
     end
@@ -575,7 +664,8 @@ function nm.campTargetUp(charId, state, zoneId)
     end
 
     local status = GetBotMobStatus(charId, plan.mobId)
-    return status.found and status.alive and (not status.claimed or status.ours)
+    local bot = GetPlayerByID(charId)
+    return status.found and status.alive and (not status.claimed or (bot ~= nil and claimedByUs(bot, status, plan.mobId)))
 end
 
 -- Per tick while the bot's goal is an NM camp in this zone. True = handled.
@@ -618,7 +708,7 @@ function nm.step(bot, charId, state, now, zoneId)
     end
 
     if status.alive then
-        if status.claimed and not status.ours then
+        if status.claimed and not claimedByUs(bot, status, plan.mobId) then
             -- Someone else's: hands off.
             endCamp(bot, charId, state, now, 'claimed by someone else')
             return false

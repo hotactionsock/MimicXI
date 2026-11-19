@@ -61,6 +61,11 @@ spellObject.onSpellCast = function(caster, target, spell)
     -- Handle Enmity.
     target:updateEnmityFromDamage(caster, damage)
 
+    -- A world bot linkshell's boss (King Behemoth): on its fight record.
+    if caster:isMob() and xi.worldbots and xi.worldbots.endgame and xi.worldbots.endgame.noteBossSkill then
+        pcall(xi.worldbots.endgame.noteBossSkill, caster, target, spell, damage, 'spell')
+    end
+
     return damage
 end
 

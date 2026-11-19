@@ -4,8 +4,8 @@
 -- While a bot walks somewhere (a trip across zones, or across a zone to its
 -- camp), it watches for mobs that would aggro it and are too strong to fight
 -- (ScanBotThreats - the engine's own aggression and detection rules):
---   * Mobs that detect by sound: it puts Sneak on (spell, or Silent Oil).
---   * Mobs that detect by sight: it puts Invisible on (spell, or Prism Powder).
+--   * Mobs that detect by sound: it puts Sneak on (Spectral Jig, spell, or Silent Oil).
+--   * Mobs that detect by sight: it puts Invisible on (Spectral Jig, spell, or Prism Powder).
 --   * Mobs it can't hide from (true sight/sound, or no Sneak/Invisible to hand):
 --     it stops and waits for the mob to roam away, backing off if the mob comes
 --     closer. After WAIT_MAX_SEC it gives up waiting and carries on anyway, so
@@ -50,6 +50,26 @@ local function applyCover(bot, charId, state, now, family, items)
         end
     end
 
+    return false
+end
+
+-- Spectral Jig, if it knows it and it's ready: both covers at once.
+local function spectralJig(bot, charId, state, now)
+    local jig = xi.jobAbility and xi.jobAbility.SPECTRAL_JIG
+    if jig == nil or GetBotAbilities == nil or UseBotAbility == nil then
+        return false
+    end
+    for _, ability in ipairs(GetBotAbilities(charId) or {}) do
+        if ability.id == jig then
+            if ability.ready and UseBotAbility(charId, jig, 0) then
+                safetyState(state).busyUntil = now + ITEM_USE_PAUSE_SEC
+                xi.worldbots.log.event(bot, xi.worldbots.log.DETAIL, 'travel', 'cover',
+                    string.format('%s used Spectral Jig to slip past', bot:getName()), {})
+                return true
+            end
+            return false
+        end
+    end
     return false
 end
 
@@ -116,7 +136,13 @@ function travel.step(bot, charId, state, now)
         end
     end
 
-    -- Hide from what can be hidden from.
+    -- Hide from what can be hidden from: Spectral Jig first (a Dancer, or
+    -- /DNC at 25+: Sneak and Invisible together, free), then spells, then items.
+    if (needSneak or needInvisible) and spectralJig(bot, charId, state, now) then
+        safety.holding = true
+        return true
+    end
+
     if needSneak then
         if applyCover(bot, charId, state, now, 'sneak', SNEAK_ITEMS) then
             safety.holding = true

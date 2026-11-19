@@ -19,6 +19,7 @@
 ===========================================================================
 */
 
+#include <cctype>
 #include <filesystem>
 #include <fstream>
 #include <queue>
@@ -1295,6 +1296,65 @@ auto lineApproach(CZone* PZone, const zoneLine_t& line) -> position_t
 
 } // namespace
 
+namespace
+{
+
+// Transports a bot takes as if they were zone lines (so routes, NM targets and
+// levelling zones see what's past them): walk to `origin` and it's moved to
+// `arrival` in `to` - no flight, no pass. The Kazham airship: Port Jeuno's
+// Kazham dock <-> Kazham's dock, the way to Kazham, Norg, the Elshimo jungles
+// and Sea Serpent Grotto (Charybdis) - bots can't ride airships.
+struct BotTransport
+{
+    uint32     id; // never a real zone line id ('bt' + n)
+    uint16     from;
+    position_t origin;
+    uint16     to;
+    position_t arrival;
+};
+
+const std::vector<BotTransport>& botTransports()
+{
+    static const std::vector<BotTransport> transports = {
+        { 0x74620001, 246, position_t(-24.0f, 12.0f, 112.0f, 0, 0), 250, position_t(-4.0f, -3.0f, 14.0f, 0, 66) },  // Port Jeuno -> Kazham
+        { 0x74620002, 250, position_t(-4.0f, -3.0f, 18.0f, 0, 0), 246, position_t(-24.0f, 12.0f, 116.0f, 0, 128) }, // Kazham -> Port Jeuno
+    };
+    return transports;
+}
+
+auto findTransport(uint16 from, uint32 id) -> const BotTransport*
+{
+    for (const auto& t : botTransports())
+    {
+        if (t.id == id && t.from == from)
+        {
+            return &t;
+        }
+    }
+    return nullptr;
+}
+
+// Where a bot stands to take a transport: the nearest walkable point by its origin.
+auto transportApproach(CZone* PZone, const BotTransport& t) -> position_t
+{
+    if (const auto it = g_lineApproach.find(t.id); it != g_lineApproach.end())
+    {
+        return it->second;
+    }
+    position_t approach = t.origin;
+    if (auto* navMesh = PZone->navMesh())
+    {
+        if (const auto floor = navMesh->findClosestValidPoint(t.origin); floor && distance(*floor, t.origin, true) <= kMaxApproachShift)
+        {
+            approach = *floor;
+        }
+    }
+    g_lineApproach[t.id] = approach;
+    return approach;
+}
+
+} // namespace
+
 auto GetBotZoneLines(xi::ZoneId zoneId) -> std::vector<BotZoneLine>
 {
     std::vector<BotZoneLine> result;
@@ -1311,6 +1371,16 @@ auto GetBotZoneLines(xi::ZoneId zoneId) -> std::vector<BotZoneLine>
         {
             result.push_back({ line->zoneLineId, static_cast<uint16>(line->destinationZoneId), line->originPos, zoneLineRadius(*line),
                                lineApproach(PZone, *line), line->destinationPos });
+        }
+    }
+
+    // Transports (botTransports): to a zone this process hosts, not closed to bots.
+    for (const auto& t : botTransports())
+    {
+        if (t.from == static_cast<uint16>(zoneId) && zoneutils::GetZone(static_cast<xi::ZoneId>(t.to)) != nullptr &&
+            !closedZones().contains(t.to))
+        {
+            result.push_back({ t.id, t.to, t.origin, 4.0f, transportApproach(PZone, t), t.arrival });
         }
     }
 
@@ -1364,7 +1434,52 @@ struct DoorLink
     position_t from;   // standing spot this side
     uint32     toIsland;
     position_t to;     // standing spot the other side
+    uint16     key      = 0;     // item it takes to open (0 = anyone can)
+    bool       consumed = false; // ...and the door keeps it
 };
+
+// Doors that take an item - bots may use them while they carry it (a player
+// with the item could too). oneWay: opened only from the side nearest
+// `outside` (Sea Serpent Grotto's Sahagin door: "once you enter, you may not
+// be able to get out the way you came in").
+struct KeyDoor
+{
+    uint16     zoneId;
+    const char* npc;
+    uint16     key;
+    bool       consumed;
+    bool       oneWay;
+    float      outsideX, outsideY, outsideZ;
+};
+
+const std::vector<KeyDoor>& keyDoors()
+{
+    static const std::vector<KeyDoor> doors = {
+        { 176, "_4wa", 1197, true, true, 100.0f, -2.2f, 46.0f }, // Sea Serpent Grotto: Sahagin Key (breaks), from the Norg side
+    };
+    return doors;
+}
+
+auto keyDoorFor(uint16 zoneId, const std::string& npc) -> const KeyDoor*
+{
+    for (const auto& door : keyDoors())
+    {
+        if (door.zoneId == zoneId && npc == door.npc)
+        {
+            return &door;
+        }
+    }
+    return nullptr;
+}
+
+// The keys the route being worked out may use (BotKeysScope): none, by
+// default - only doors anyone can open.
+thread_local const BotKeysScope* g_keysScope = nullptr;
+
+auto linkUsable(const DoorLink& link) -> bool
+{
+    return link.key == 0 || (g_keysScope != nullptr && g_keysScope->has(link.key));
+}
 
 std::unordered_map<uint16, std::vector<DoorLink>> g_doorLinks; // zone -> links (both directions)
 
@@ -1385,6 +1500,61 @@ struct OpenDoor
 
 std::vector<OpenDoor> g_openDoors;
 
+// A door script that only opens the door for whoever touches it - nothing
+// asked of them (Sea Serpent Grotto's beastcoin doors: "return
+// npc:openDoor(5)") - is as free as a door with no script. Comments,
+// whitespace and the type annotation aside, the file must be exactly
+// that; anything more (a key, a mission, a side check) leaves it alone.
+auto plainDoorScript(const std::string& path) -> bool
+{
+    std::ifstream file(path);
+    if (!file)
+    {
+        return false;
+    }
+
+    std::string code;
+    std::string line;
+    while (std::getline(file, line))
+    {
+        if (const auto dash = line.find("--"); dash != std::string::npos)
+        {
+            line.erase(dash);
+        }
+        for (const char c : line)
+        {
+            if (!std::isspace(static_cast<unsigned char>(c)))
+            {
+                code.push_back(c);
+            }
+        }
+    }
+
+    // local entity = {} / entity.onTrigger = function(player, npc) [return] npc:openDoor(n) end / return entity
+    const std::string head = "localentity={}entity.onTrigger=function(player,npc)";
+    const std::string tail = "endreturnentity";
+    if (code.size() < head.size() + tail.size() || code.compare(0, head.size(), head) != 0 ||
+        code.compare(code.size() - tail.size(), tail.size(), tail) != 0)
+    {
+        return false;
+    }
+
+    std::string body = code.substr(head.size(), code.size() - head.size() - tail.size());
+    if (body.rfind("return", 0) == 0)
+    {
+        body.erase(0, 6);
+    }
+
+    const std::string open = "npc:openDoor(";
+    if (body.rfind(open, 0) != 0 || body.back() != ')')
+    {
+        return false;
+    }
+
+    const std::string arg = body.substr(open.size(), body.size() - open.size() - 1);
+    return arg.empty() || std::all_of(arg.begin(), arg.end(), [](char c) { return std::isdigit(static_cast<unsigned char>(c)) != 0; });
+}
+
 void buildDoorLinks(CZone* PZone)
 {
     auto* nav = PZone->navMesh();
@@ -1404,13 +1574,20 @@ void buildDoorLinks(CZone* PZone)
             return;
         }
 
-        // Has a script: what it takes to open is up to the script - not ours to judge.
-        if (std::filesystem::exists(std::format("./scripts/zones/{}/npcs/{}.lua", zoneName, PNpc->getName())))
+        // Has a script: what it takes to open is up to the script - not ours
+        // to judge, unless all it does is open the door (plainDoorScript) or
+        // it's a door we know the key to (keyDoors).
+        const KeyDoor* keyed = keyDoorFor(zoneId, PNpc->getName());
+        if (const auto script = std::format("./scripts/zones/{}/npcs/{}.lua", zoneName, PNpc->getName());
+            keyed == nullptr && std::filesystem::exists(script) && !plainDoorScript(script))
         {
             return;
         }
 
-        g_freeDoors[zoneId].push_back({ PNpc->targid, PNpc->loc.p });
+        if (keyed == nullptr)
+        {
+            g_freeDoors[zoneId].push_back({ PNpc->targid, PNpc->loc.p });
+        }
 
         // The walkable spots around it, by island: the nearest of each.
         std::map<uint32, std::pair<float, position_t>> sides;
@@ -1449,15 +1626,49 @@ void buildDoorLinks(CZone* PZone)
             return; // one room (or none) - nothing to join
         }
 
+        // One-way: only from the side nearest its "outside" point.
+        uint32 outsideIsland = 0;
+        if (keyed != nullptr && keyed->oneWay)
+        {
+            position_t outside{};
+            outside.x = keyed->outsideX;
+            outside.y = keyed->outsideY;
+            outside.z = keyed->outsideZ;
+            float best = 0.0f;
+            for (const auto& [island, side] : sides)
+            {
+                const float d = distance(side.second, outside, true);
+                if (outsideIsland == 0 || d < best)
+                {
+                    outsideIsland = island;
+                    best          = d;
+                }
+            }
+        }
+
         for (const auto& [a, sideA] : sides)
         {
             for (const auto& [b, sideB] : sides)
             {
-                if (a != b)
+                if (a == b || (outsideIsland != 0 && a != outsideIsland))
                 {
-                    g_doorLinks[zoneId].push_back({ PNpc->targid, a, sideA.second, b, sideB.second });
+                    continue;
                 }
+
+                DoorLink link{ PNpc->targid, a, sideA.second, b, sideB.second };
+                if (keyed != nullptr)
+                {
+                    link.key      = keyed->key;
+                    link.consumed = keyed->consumed;
+                }
+                g_doorLinks[zoneId].push_back(link);
             }
+        }
+
+        if (keyed != nullptr)
+        {
+            ShowInfoFmt("botutils: {} - {} opens with item {} ({} island link(s){})", zoneName, PNpc->getName(), keyed->key,
+                        g_doorLinks[zoneId].size(), keyed->oneWay ? ", one way" : "");
         }
     });
     // clang-format on
@@ -1480,7 +1691,7 @@ auto islandsViaDoors(uint16 zoneId, uint32 island) -> std::set<uint32>
         todo.pop_back();
         for (const auto& link : it->second)
         {
-            if (link.fromIsland == at && seen.insert(link.toIsland).second)
+            if (link.fromIsland == at && linkUsable(link) && seen.insert(link.toIsland).second)
             {
                 todo.push_back(link.toIsland);
             }
@@ -1515,7 +1726,7 @@ auto firstDoor(uint16 zoneId, uint32 from, uint32 to) -> const DoorLink*
         {
             for (const auto& link : it->second)
             {
-                if (link.fromIsland != at || via.contains(link.toIsland))
+                if (link.fromIsland != at || !linkUsable(link) || via.contains(link.toIsland))
                 {
                     continue;
                 }
@@ -1592,6 +1803,21 @@ auto routeIsland(uint16 zoneId, uint32 island) -> uint32
         if (it->second.contains(joined))
         {
             return island;
+        }
+    }
+
+    // Cut off from every way in only for want of a key: a room of its own
+    // (joined to nothing it can open), not "unknown" - unknown counts as
+    // reachable, and a bot without the key would be sent to it.
+    if (g_keysScope == nullptr || !g_keysScope->all())
+    {
+        const BotKeysScope allKeys(BotKeysScope::All);
+        for (const uint32 joined : islandsViaDoors(zoneId, island))
+        {
+            if (it->second.contains(joined))
+            {
+                return island;
+            }
         }
     }
 
@@ -1780,6 +2006,7 @@ void loadLegCache()
 
 void ensureGraph()
 {
+    const BotKeysScope allKeys(BotKeysScope::All); // (islands behind a keyed door count as reachable in the shared graph)
     if (g_graphBuilt)
     {
         return;
@@ -1999,6 +2226,20 @@ auto campReachable(xi::ZoneId zoneId, const position_t& from, const position_t& 
         return true; // no navmesh to judge by
     }
 
+    // Through a door only its keys open: yes for it - not kept for everyone.
+    {
+        const uint32 a = PZone->navMesh()->islandOf(from);
+        const uint32 b = PZone->navMesh()->islandOf(spot);
+        if (g_keysScope != nullptr && a != 0 && b != 0 && a != b && islandsJoined(static_cast<uint16>(zoneId), a, b))
+        {
+            const BotKeysScope none(BotKeysScope::None);
+            if (!islandsJoined(static_cast<uint16>(zoneId), a, b))
+            {
+                return true;
+            }
+        }
+    }
+
     const auto now = static_cast<uint32>(earth_time::timestamp());
     const auto key = campReachKey(static_cast<uint16>(zoneId), spot);
     if (const auto it = g_campReach.find(key); it != g_campReach.end() && now < it->second.at + kCampReachKeepSec)
@@ -2029,6 +2270,7 @@ void ensureHuntData()
     {
         return;
     }
+    const BotKeysScope allKeys(BotKeysScope::All);
 
     // Which parts of each zone (navmesh islands) a zone line leads into: a mob
     // living anywhere else can't be walked to from any way in (Outer
@@ -2225,6 +2467,7 @@ void OpenBotDoorsNear(CCharEntity* PChar)
 auto walkViaDoor(CCharEntity* PChar, CWorldBotController* controller, const position_t& dest) -> bool
 {
     closeDueDoors();
+    const BotKeysScope keys(PChar);
 
     auto* PZone = PChar->loc.zone;
     if (PZone == nullptr || PZone->navMesh() == nullptr)
@@ -2260,6 +2503,20 @@ auto walkViaDoor(CCharEntity* PChar, CWorldBotController* controller, const posi
         return true;
     }
 
+    // A door that takes its key: traded, as a player would (and kept by the
+    // door if it breaks - the Sahagin Key does).
+    if (door->key != 0 && door->consumed)
+    {
+        auto* PInventory = PChar->getStorage(LOC_INVENTORY);
+        const uint8 slot = PInventory ? PInventory->SearchItem(door->key) : ERROR_SLOTID;
+        if (slot == ERROR_SLOTID)
+        {
+            return false; // (lost it on the way - the route is re-planned without it)
+        }
+        charutils::DropItem(PChar, LOC_INVENTORY, slot, 1, door->key);
+        ShowInfoFmt("botutils: {} used item {} on a door in {}", PChar->getName(), door->key, PZone->getName());
+    }
+
     // At the door: open it (as anyone clicking it would - it closes again after
     // a few seconds) and step through.
     openDoorFor(PZone, door->targId);
@@ -2277,6 +2534,93 @@ auto walkViaDoor(CCharEntity* PChar, CWorldBotController* controller, const posi
 
     controller->SetWanderTarget(dest);
     return true;
+}
+
+// ---- keys in scope (BotKeysScope) ----
+
+BotKeysScope::BotKeysScope(CCharEntity* PChar)
+: m_prev(g_keysScope)
+{
+    load(PChar);
+    g_keysScope = this;
+}
+
+BotKeysScope::BotKeysScope(uint32 charId)
+: m_prev(g_keysScope)
+{
+    load(zoneutils::GetChar(charId));
+    g_keysScope = this;
+}
+
+BotKeysScope::BotKeysScope(Mode mode)
+: m_all(mode == All)
+, m_prev(g_keysScope)
+{
+    g_keysScope = this;
+}
+
+BotKeysScope::BotKeysScope(uint32 charId, uint16 extraKey)
+: m_prev(g_keysScope)
+{
+    load(zoneutils::GetChar(charId));
+    m_held.push_back(extraKey);
+    g_keysScope = this;
+}
+
+BotKeysScope::~BotKeysScope()
+{
+    g_keysScope = m_prev;
+}
+
+auto BotKeysScope::has(uint16 key) const -> bool
+{
+    return m_all || std::find(m_held.begin(), m_held.end(), key) != m_held.end();
+}
+
+void BotKeysScope::load(CCharEntity* PChar)
+{
+    auto* PInventory = PChar ? PChar->getStorage(LOC_INVENTORY) : nullptr;
+    if (PInventory == nullptr)
+    {
+        return;
+    }
+    for (const auto& door : keyDoors())
+    {
+        if (PInventory->SearchItem(door.key) != ERROR_SLOTID &&
+            std::find(m_held.begin(), m_held.end(), door.key) == m_held.end())
+        {
+            m_held.push_back(door.key);
+        }
+    }
+}
+
+auto GetBotDoorKeyNeeded(uint32 charId, xi::ZoneId toZone, const position_t& spot) -> uint16
+{
+    auto* PChar = zoneutils::GetChar(charId);
+    if (PChar == nullptr || PChar->loc.zone == nullptr)
+    {
+        return 0;
+    }
+
+    const auto from = PChar->getZone();
+    {
+        const BotKeysScope own(PChar);
+        if (GetBotRouteNextLineToSpot(from, toZone, &PChar->loc.p, spot))
+        {
+            return 0; // it can already
+        }
+    }
+
+    for (const auto& door : keyDoors())
+    {
+        const BotKeysScope withKey(charId, door.key);
+        if (GetBotRouteNextLineToSpot(from, toZone, &PChar->loc.p, spot))
+        {
+            return door.key;
+        }
+    }
+
+    return 0;
 }
 
 auto BotPreyValue(uint8 botLevel, int32 mobLevel) -> float
@@ -2872,6 +3216,22 @@ auto ZoneBotThroughLine(uint32 charId, uint32 zoneLineId) -> CCharEntity*
     }
 
     auto* PChar = session->PChar.get();
+
+    // A transport (the Kazham airship): moved straight to its arrival point.
+    if (const auto* t = findTransport(static_cast<uint16>(PChar->getZone()), zoneLineId))
+    {
+        const auto approach = transportApproach(PChar->loc.zone, *t);
+        if (distance(PChar->loc.p, approach, true) > kZoneLineReachYalms)
+        {
+            ShowWarning("botutils::ZoneBotThroughLine: %s too far from transport %u (%.1fy)", PChar->getName(), zoneLineId,
+                        distance(PChar->loc.p, approach, true));
+            return nullptr;
+        }
+        const auto to      = t->to;
+        const auto arrival = t->arrival;
+        return TeleportBotCharacter(charId, static_cast<xi::ZoneId>(to), arrival.x, arrival.y, arrival.z, arrival.rotation);
+    }
+
     auto* line  = PChar->loc.zone->GetZoneLine(zoneLineId);
     if (line == nullptr || !isBotUsableZoneLine(*line))
     {

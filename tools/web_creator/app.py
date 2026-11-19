@@ -18,7 +18,9 @@ from bots import bots as bots_blueprint
 from maps import maps as maps_blueprint
 from console import console as console_blueprint
 from sponsors import sponsors as sponsors_blueprint
+import bazaar as bazaar_module
 from linkshells import linkshells as linkshells_blueprint
+from loot_priority import loot_priority as loot_priority_blueprint
 from sponsor_gear import sponsor_gear as sponsor_gear_blueprint
 from hall_of_fame import hall as hall_of_fame_blueprint
 from chronicle import chronicle as chronicle_blueprint
@@ -31,7 +33,9 @@ app.register_blueprint(bots_blueprint)  # /bots, /api/bots - world bots and thei
 app.register_blueprint(maps_blueprint)  # /api/maps - zone map images (e.g. Remapster) and their calibration
 app.register_blueprint(console_blueprint)  # /api/console - GM console: !worldbot commands run by the map server
 app.register_blueprint(sponsors_blueprint)  # sponsors directing bots, and admin assignment (sponsors.py)
+app.register_blueprint(bazaar_module.bazaar)  # /api/bazaar - the augmented bazaar (bazaar.py)
 app.register_blueprint(linkshells_blueprint)  # /api/linkshells - bots' social circles (linkshells.py)
+app.register_blueprint(loot_priority_blueprint)  # /api/loot - GM job order for endgame drops (loot_priority.py)
 app.register_blueprint(sponsor_gear_blueprint)  # sponsors' item tags and gear sets (sponsor_gear.py)
 app.register_blueprint(hall_of_fame_blueprint)  # /api/bots/hall-of-fame - the first bots to each milestone (hall_of_fame.py)
 app.register_blueprint(chronicle_blueprint)  # /api/chronicle - news feed, daily awards, hunt board (chronicle.py)
@@ -193,6 +197,7 @@ _MOD_NAMES = {
     28: 'Magic Atk. Bonus',   29: 'Magic Def. Bonus',
     30: 'Magic Accuracy',     31: 'Magic Evasion',
     48: 'Weaponskill Acc.',
+    840: 'Weapon Skill Damage',  # ALL_WSDMG_ALL_HITS: % on every hit of the weapon skill
     62: 'Attack%',  63: 'Defense%',  66: 'Rng.Atk.%',
     68: 'Evasion',  69: 'Rng.Def.',  70: 'Rng.Eva.',
     71: 'MP Regen While Healing',  72: 'HP Regen While Healing',
@@ -1119,17 +1124,21 @@ def api_character(charid):
         except Exception:
             pass
 
+        # Limit points and merits (char_exp, per character): shown at 75.
+        try:
+            cur.execute("SELECT limits, merits FROM char_exp WHERE charid = ?", (charid,))
+            lp_row = cur.fetchone()
+        except Exception:
+            lp_row = None
+
         jobs = []
         for i, ((col, name_, abbr), lvl) in enumerate(zip(_JOB_COLS, jobs_row)):
-            exp_total = exp_row[i] if i < len(exp_row) else 0
-            if lvl >= 75:
-                exp_earned  = 0
-                exp_to_next = 0
-            elif lvl > 0 and exp_base:
-                base_now  = exp_base.get(lvl,     0)
-                base_next = exp_base.get(lvl + 1, base_now)
-                exp_earned  = max(0, exp_total - base_now)
-                exp_to_next = max(0, base_next  - exp_total)
+            # char_exp holds the EXP into the current level; exp_base row N+1
+            # is what level N takes. At 75 it still fills, to one short of that.
+            exp_now = int(exp_row[i] or 0) if i < len(exp_row) else 0
+            if lvl > 0 and exp_base and (lvl + 1) in exp_base:
+                exp_earned  = exp_now
+                exp_to_next = max(0, exp_base[lvl + 1] - exp_now)
             else:
                 exp_earned  = 0
                 exp_to_next = None
@@ -1146,7 +1155,7 @@ def api_character(charid):
         cur.execute(
             "SELECT rank_sandoria, rank_bastok, rank_windurst,"
             "  fame_sandoria, fame_bastok, fame_windurst,"
-            "  fame_norg, fame_jeuno, fame_adoulin"
+            "  fame_norg, FLOOR((fame_sandoria + fame_bastok + fame_windurst) / 3), fame_adoulin"  # (no fame_jeuno column: Jeuno's is the three nations' average)
             " FROM char_profile WHERE charid = ?",
             (charid,),
         )
@@ -1301,6 +1310,7 @@ def api_character(charid):
             'sub_job':          _JOB_BY_ID.get(sjob_id) if sjob_id else None,
             'sub_job_level':    slvl if sjob_id else None,
             'jobs':             jobs,
+            'limits':           {'points': int(lp_row[0] or 0), 'merits': int(lp_row[1] or 0)} if lp_row else None,
             'ranks':            ranks,
             'fame':             fame,
             'currencies':       currencies,
@@ -1748,7 +1758,9 @@ def _augment_stat_dict(pairs, aug_mods) -> dict:
 
 
 # Mods the server keeps in hundredths of a percent (Haste+1% is 100).
-_HUNDREDTHS_PERCENT_MODS = {'Haste'}
+_HUNDREDTHS_PERCENT_MODS = {'Haste', 'Dmg. Taken', 'Phys. Dmg. Taken', 'Breath Dmg. Taken', 'Magic Dmg. Taken', 'Rng. Dmg. Taken'}
+# Mods that are plain percentages (Weapon Skill Damage+3 is 3%).
+_PERCENT_MODS = {'Weapon Skill Damage'}
 
 
 def _format_augment_stats(combined: dict) -> dict:
@@ -1758,6 +1770,8 @@ def _format_augment_stats(combined: dict) -> dict:
         if k in _HUNDREDTHS_PERCENT_MODS:
             pct = v / 100
             out[k] = f"{sign}{pct:g}%"
+        elif k in _PERCENT_MODS:
+            out[k] = f"{sign}{v}%"
         else:
             out[k] = f"{sign}{v}"
     return out
@@ -1809,9 +1823,11 @@ def api_item_cards(charid):
         conn.close()
 
     cards = {}
-    for loc, slot, item_id, name, req, ilvl, su, mask, _extra in rows:
-        cards[f'{loc}:{slot}'] = _gear_card(item_id, name or f'Item #{item_id}', int(req), int(ilvl), int(su),
-                                            _slot_name_from_mask(int(mask)), _augment_stat_dict(augs[(loc, slot)], aug_mods))
+    for loc, slot, item_id, name, req, ilvl, su, mask, extra in rows:
+        card = _gear_card(item_id, name or f'Item #{item_id}', int(req), int(ilvl), int(su),
+                          _slot_name_from_mask(int(mask)), _augment_stat_dict(augs[(loc, slot)], aug_mods))
+        card['finder'] = bazaar_module.decode_signature(extra)  # who found it (signed gear: caskets, the bazaar)
+        cards[f'{loc}:{slot}'] = card
     return jsonify({'cards': cards})
 
 
@@ -1846,11 +1862,13 @@ def api_equipment(charid):
         #   bytes 2-11: Augments[5], each uint16 = Id(11 bits) | Value(5 bits)
         #   bytes 12-23: Signature
         slot_augs: dict[int, list[tuple[int, int]]] = {}  # slot_id → [(aug_id, aug_val), ...]
+        slot_finder: dict[int, str] = {}                  # slot_id → who found it (its signature)
         all_aug_ids: set[int] = set()
         for r in rows:
             extra_raw = r[6]
             if extra_raw is None:
                 continue
+            slot_finder[r[0]] = bazaar_module.decode_signature(extra_raw)
             extra_b = bytes(extra_raw) if not isinstance(extra_raw, (bytes, bytearray)) else bytes(extra_raw)
             if len(extra_b) < 4:
                 continue
@@ -1953,6 +1971,7 @@ def api_equipment(charid):
             'rarity':      rarity,
             'stats':       base_stats,
             'augments':    aug_list,
+            'finder':      slot_finder.get(slot_id, ''),
             'description': (sf.get('description') or '') if sf else '',
             'jobs':        (sf.get('jobs') or []) if sf else [],
         })
@@ -2073,6 +2092,10 @@ def item_debug(item_id):
                for k, v in raw.items()}
     return jsonify({'item_id': item_id, 'keys': list(raw.keys()), 'values': summary})
 
+
+# The bazaar labels augments as the gear cards do (bazaar.py).
+bazaar_module.augment_stats = lambda cur, extra: _augment_stat_dict(
+    _parse_augments(extra), _augment_mods(cur, {a for a, _ in _parse_augments(extra)}))
 
 if __name__ == '__main__':
     port = int(sys.argv[1]) if len(sys.argv) > 1 else 5000

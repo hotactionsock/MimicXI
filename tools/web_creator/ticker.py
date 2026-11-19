@@ -153,8 +153,13 @@ def _build(cur):
             seen.add((cid, job))
             items.append({'ts': ts, 'charid': cid, 'kind': 'level', 'text': message})
 
+    # The tester bots (testers.py) are never news: no firsts, kills or drops.
+    import testers
+    skip = testers.tester_ids(cur)
+    items = [i for i in items if i['charid'] not in skip]
+
     items.sort(key=lambda i: -i['ts'])
-    out = [{'ts': i['ts'], 'charid': i['charid'], 'kind': i['kind'], 'text': i['text']} for i in items[:TICKER_MAX]]
+    out =[{'ts': i['ts'], 'charid': i['charid'], 'kind': i['kind'], 'text': i['text']} for i in items[:TICKER_MAX]]
     return {'items': out, 'now': int(time.time())}
 
 

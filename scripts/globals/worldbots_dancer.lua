@@ -16,10 +16,11 @@
 --      (TP back) at a full five when Building Flourish can't use them, Violent
 --      Flourish (a stun) with moves to spare. Building Flourish goes right
 --      before the weapon skill (dancer.beforeWeaponSkill, from worldbots.lua).
---   5. Steps on its target, STACKED: the main step (Box Step - defense down;
---      Quickstep below 30) taken up to daze level DAZE_MAX and kept from
---      wearing off, then the next (Quickstep, Stutter Step). Each step is a
---      finishing move too. As fast as their shared recast allows.
+--   5. ONE step on its target, picked per target: Quickstep (evasion down -
+--      as good as accuracy) while it struggles to hit, Box Step (defense
+--      down) once it hits reliably (HIT_RATE_OK). Taken to a few stacks
+--      (DAZE_STACKS) and refreshed only as it's about to wear off - the rest
+--      of its TP goes on the weapon skill. Each step is a finishing move too.
 -- Steps spend TP only below STEP_MAX_TP, so the weapon skill still comes;
 -- waltzes spend it whenever they're needed. The weapon skill waits for
 -- waltzes only while someone in reach is in trouble (DANGER_HPP) and its TP
@@ -41,8 +42,11 @@ local WALTZ_COVER    = 0.7   -- a waltz that heals this share of what's missing 
 local STEP_MAX_TP    = 900   -- steps only below this TP (save it for the weapon skill)
 local SPARE_TP       = 1500  -- above this, never hold the weapon skill for waltzes
 local DANGER_HPP     = 60    -- someone in waltz reach below this: hold TP for waltzes (under SPARE_TP)
-local DAZE_MAX       = 5     -- stack each step's daze to this level...
-local DAZE_REFRESH_MS = 15000 -- ...and step again before it has this little left
+local DAZE_STACKS    = 3     -- its one step's daze to this level (2 as a sub)...
+local DAZE_STACKS_SUB = 2
+local DAZE_REFRESH_MS = 10000 -- ...and stepped again only when it has this little left
+local HIT_RATE_OK    = 0.85  -- hitting this reliably: Box Step (defense down) over Quickstep
+local STEP_MIN_HPP   = 30    -- not on a target nearly dead
 local FM_BUILDING_MIN = 1    -- Building Flourish before a weapon skill with at least this many finishing moves
 local FM_SPARE       = 4     -- Violent Flourish only with this many (keeps some for Building Flourish)
 local FM_FULL        = 5     -- Reverse Flourish at this many when Building Flourish can't use them
@@ -76,23 +80,17 @@ local CLEARABLE =
 
 local SAMBA_EFFECTS = { xi.effect.DRAIN_SAMBA, xi.effect.ASPIR_SAMBA, xi.effect.HASTE_SAMBA }
 
--- Steps: the ability and the first of its five daze levels on the target.
-local STEPS =
-{
-    { id = ja.BOX_STEP,     daze = xi.effect.SLUGGISH_DAZE_1  },
-    { id = ja.QUICKSTEP,    daze = xi.effect.LETHARGIC_DAZE_1 },
-    { id = ja.STUTTER_STEP, daze = xi.effect.WEAKENED_DAZE_1  },
-}
+-- Steps: the ability and the first of its daze levels on the target.
+local QUICKSTEP = { id = ja.QUICKSTEP, daze = xi.effect.LETHARGIC_DAZE_1, name = 'Quickstep' } -- evasion down
+local BOX_STEP  = { id = ja.BOX_STEP,  daze = xi.effect.SLUGGISH_DAZE_1,  name = 'Box Step'  } -- defense down
 
--- Finishing moves it holds (0-5; the effect's level is the count).
+-- Finishing moves it holds. The game keeps them all on Finishing Move 1,
+-- the count as its power (job_utils/dancer.lua setFinishingMoves: only the
+-- icon changes) - reading FINISHING_MOVE_2..5 always came back 1, so the
+-- flourishes that wait for 4-5 never came and steps piled moves up unspent.
 local function finishingMoves(bot)
-    for n = 5, 1, -1 do
-        if bot:hasStatusEffect(xi.effect.FINISHING_MOVE_1 + n - 1) then
-            return n
-        end
-    end
-
-    return 0
+    local effect = bot:getStatusEffect(xi.effect.FINISHING_MOVE_1)
+    return effect and effect:getPower() or 0
 end
 
 -- target: a party member entity (nil = itself / its enemy target).
@@ -131,13 +129,14 @@ local function readyAbilities(charId)
     return ready
 end
 
--- The daze level a step has put on the target (0 = none), and its time left (ms).
+-- The daze level a step has put on the target (0 = none), and its time left
+-- (ms). Like finishing moves, all of a step's stacks sit on its level-1 daze
+-- effect as the power (useStepAbility) - read per effect id it was always 1,
+-- under DAZE_MAX for ever, so it stepped every recast and bled its TP away.
 local function dazeOf(entity, firstEffect)
-    for level = 4, 0, -1 do
-        local effect = entity:getStatusEffect(firstEffect + level)
-        if effect then
-            return level + 1, effect:getTimeRemaining()
-        end
+    local effect = entity:getStatusEffect(firstEffect)
+    if effect then
+        return math.max(1, effect:getPower()), effect:getTimeRemaining()
     end
 
     return 0, 0
@@ -286,24 +285,60 @@ local function trySamba(bot, charId, ready, inParty)
     return false
 end
 
--- Stacks steps (they share one short recast): the first step it can use that
--- isn't at DAZE_MAX yet, or is about to wear off - the main one first.
+-- How reliably it hits the target (0..1; nil = can't tell).
+local function hitRate(bot, target)
+    local ok, rate = pcall(function()
+        return xi.combat.physicalHitRate.getPhysicalHitRate(bot, target, 0, xi.attackAnimation.RIGHT_ATTACK, false)
+    end)
+    return ok and type(rate) == 'number' and rate or nil
+end
+
+-- Its step for this target, chosen once: Box Step if it already hits well
+-- (or has no Quickstep), else Quickstep.
+local function stepFor(bot, state, target, ready)
+    local pick = state.dncStep
+    if pick and pick.targetId == target:getID() then
+        return pick.step
+    end
+
+    local known = {}
+    for _, ability in ipairs(GetBotAbilities(bot:getID()) or {}) do
+        known[ability.id] = true
+    end
+
+    local step
+    local rate = hitRate(bot, target)
+    if known[BOX_STEP.id] and (not known[QUICKSTEP.id] or (rate and rate >= HIT_RATE_OK)) then
+        step = BOX_STEP
+    elseif known[QUICKSTEP.id] then
+        step = QUICKSTEP
+    end
+
+    state.dncStep = { targetId = target:getID(), step = step }
+    return step
+end
+
+-- One step, a few stacks, then left alone until it's about to wear off.
 local function tryStep(bot, charId, state, ready, now)
     local target = bot:getTarget()
-    if target == nil or bot:getTP() < 100 then
+    if target == nil or bot:getTP() < 100 or target:getHPP() < STEP_MIN_HPP then
         return false
     end
 
-    for _, step in ipairs(STEPS) do
-        if step.id and ready[step.id] then
-            local level, left = dazeOf(target, step.daze)
-            if level < DAZE_MAX or left < DAZE_REFRESH_MS then
-                if use(bot, charId, step.id, 'a step') then
-                    state.dncStepAt = now
-                    return true
-                end
-            end
-        end
+    local step = stepFor(bot, state, target, ready)
+    if step == nil or not ready[step.id] then
+        return false
+    end
+
+    local stacks = bot:getMainJob() == xi.job.DNC and DAZE_STACKS or DAZE_STACKS_SUB
+    local level, left = dazeOf(target, step.daze)
+    if level >= stacks and left >= DAZE_REFRESH_MS then
+        return false -- (enough on it: TP for the weapon skill)
+    end
+
+    if use(bot, charId, step.id, step.name) then
+        state.dncStepAt = now
+        return true
     end
 
     return false
@@ -319,7 +354,12 @@ local function tryFlourish(bot, charId, ready)
         return false
     end
 
-    if fm >= FM_SPARE and ja.VIOLENT_FLOURISH and ready[ja.VIOLENT_FLOURISH] and target:getHPP() > 15 then
+    -- Violent Flourish is a stun: only to interrupt - the target readying a TP
+    -- move (action 34, its mob skill) or casting (30). Otherwise the moves are
+    -- saved for Reverse Flourish (Helena spent hers stunning King Arthro's
+    -- plain swings).
+    local action = target.getCurrentAction and target:getCurrentAction() or 0
+    if (action == 34 or action == 30) and ja.VIOLENT_FLOURISH and ready[ja.VIOLENT_FLOURISH] then
         return use(bot, charId, ja.VIOLENT_FLOURISH, 'Violent Flourish')
     end
 
@@ -401,6 +441,40 @@ function dancer.holdsForWaltz(bot, charId, now)
     return false
 end
 
+-- The party's only healer (no WHM/RDM/SCH... beside it): its TP is the
+-- party's cures first. Keeps back enough for its best Curing Waltz; sambas
+-- and steps only spend above that, and steps only while everyone's healthy
+-- (Helena stepped her TP away as King Arthro's only healer).
+local STEP_HEALTHY_HPP = 75
+
+local function onlyHealer(bot, charId)
+    if bot:getMainJob() ~= xi.job.DNC or bot:getPartySize() <= 1 then
+        return false
+    end
+    return not (xi.worldbots.party.otherHealer and xi.worldbots.party.otherHealer(charId))
+end
+
+local function waltzReserve(bot)
+    local lv = bot:getMainLvl()
+    return lv >= 70 and 650 or lv >= 45 and 500 or lv >= 30 and 350 or 200
+end
+
+-- Keeping its TP for the party's cures (its only healer)? (worldbots_skillchain.lua:
+-- not a partner to wait for.)
+function dancer.reservesTp(charId)
+    local bot = GetPlayerByID(charId)
+    return bot ~= nil and onlyHealer(bot, charId)
+end
+
+local function everyoneHealthy(bot, charId)
+    for _, t in ipairs(waltzTargets(bot, charId)) do
+        if t.hpp < STEP_HEALTHY_HPP then
+            return false
+        end
+    end
+    return true
+end
+
 -- Sambas and steps (and waltzes, if heal didn't run). True if it used an
 -- ability (one per action check).
 function dancer.act(bot, charId, state, now)
@@ -420,7 +494,10 @@ function dancer.act(bot, charId, state, now)
 
     -- A samba up at all times (Haste in a party, Drain alone), whatever the TP.
     local inParty = #(GetBotParty(charId) or {}) > 1
-    if trySamba(bot, charId, ready, inParty) then
+    local healer  = onlyHealer(bot, charId)
+    local reserve = healer and waltzReserve(bot) or 0
+
+    if (not healer or bot:getTP() >= reserve + 350) and trySamba(bot, charId, ready, inParty) then
         return true
     end
 
@@ -428,5 +505,9 @@ function dancer.act(bot, charId, state, now)
         return true
     end
 
-    return bot:getTP() < STEP_MAX_TP and tryStep(bot, charId, state, ready, now)
+    if healer and (bot:getTP() < reserve + 100 or not everyoneHealthy(bot, charId)) then
+        return false
+    end
+
+    return bot:getTP() < STEP_MAX_TP + reserve and tryStep(bot, charId, state, ready, now)
 end

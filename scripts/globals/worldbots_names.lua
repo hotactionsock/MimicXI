@@ -203,6 +203,11 @@ local PLAYER_POOL =
     'Rook', 'Knox', 'Cole', 'Finn', 'Gage', 'Jett', 'Nash', 'Reed', 'Zane',
     'Vale', 'Skye', 'Jinx', 'Echo', 'Pixie', 'Mochi', 'Tofu', 'Kiwi', 'Mango',
     'Pepper', 'Ginger', 'Biscuit', 'Waffle', 'Muffin', 'Pudding', 'Sprout',
+	-- Custom names, often from real players or made up by GMs
+	'Sans', 'Papyrus', 'Frisk', 'Chara', 'Asgore', 'Toriel', 'Atomos', 'Carver',
+	'Driftwood', 'Jackyl', 'Kaliasin', 'Zett', 'Lorddocster', 'Malean', 'Maomm',
+	'Baobao', 'Hitoshi', 'Fade', 'Fallyn', 'Chiaka', 'Sixseven', 'Twobee', 'Nines',
+	'Azem',
 }
 
 -- Names that belong to one gender (the character, god or given name they

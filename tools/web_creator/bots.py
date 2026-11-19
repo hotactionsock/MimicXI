@@ -643,7 +643,9 @@ def leaderboards(cur, period='all', limit=10, now=None):
     week    = period == 'week'
     since   = (now or int(time.time())) - WEEK_SEC if week else 0
     limit   = max(1, min(int(limit), 50))
-    bots    = {p['charid']: p for p in _bot_profiles(cur)}
+    import testers
+    skip    = testers.tester_ids(cur)  # (never on a leaderboard)
+    bots    = {p['charid']: p for p in _bot_profiles(cur) if p['charid'] not in skip}
     totals  = _period_totals(cur, since)
     counts  = _achievement_counts(cur)
     best, job_totals = _best_jobs(cur) if not week else ({}, {})
@@ -937,6 +939,8 @@ def _with_connection(fn):
 
 
 def _all_bots(cur):
+    import testers
+    skip     = testers.tester_ids(cur)  # (testers: no titles)
     profiles = _bot_profiles(cur)
     latest   = _latest_events_by_bot(cur)
     counts   = _achievement_counts(cur)
@@ -944,8 +948,9 @@ def _all_bots(cur):
         events      = latest.get(p['charid'], [])
         p['status'] = describe_now(events)
         p['latest'] = events[0]['message'] if events else None
-        p['title'], achievements = achievements_for(counts.get(p['charid']))
+        p['title'], achievements = achievements_for(None if p['charid'] in skip else counts.get(p['charid']))
         p['title_rarity'] = title_rarity(achievements)
+        p['tester'] = p['charid'] in skip
     return profiles
 
 
@@ -1112,7 +1117,10 @@ def _one_bot(cur, charid):
     bot['level_cap'] = LEVEL_CAP  # the job bars fill to this
     bot['stats']  = _stats(cur, charid)
     bot['events'] = events
-    bot['title'], bot['achievements'] = achievements_for(_achievement_counts(cur, charid).get(charid))
+    import testers
+    tester = testers.is_tester(cur, charid)
+    bot['tester'] = tester
+    bot['title'], bot['achievements'] = achievements_for(None if tester else _achievement_counts(cur, charid).get(charid))
     bot['title_rarity'] = title_rarity(bot['achievements'])
     # The full catalogue (achievements.py): score, rank and the rarest earned,
     # for the profile's summary - the Achievements tab has the rest.
@@ -1251,6 +1259,10 @@ def _live(cur, charid):
         result['thoughts'] = [dict(t, text=battle_log.humanize_thought(t['text'], names, line_dest))
                               for t in _thoughts(snapshot.get('ai'), live[0]) if not _REDUNDANT_THOUGHT.match(t['text'])]
         result['battle'] = battle_log.render(cur, snapshot.pop('battle', None), charid)
+        # What it's trying to do, in a sentence ("doing=..." at the head of its
+        # AI trace - worldbots.lua doingText): its goal and why.
+        result['doing'] = next((p.strip()[6:] for p in str(snapshot.get('ai') or '').split(' | ')
+                                if p.strip().startswith('doing=')), None)
     result['exp'] = _exp_progress(cur, charid)
     result['jobs'] = _job_summary(cur, charid)
     result['bonds'] = _bonds(cur, charid)
@@ -1386,7 +1398,16 @@ def _exp_progress(cur, charid):
     level = int(row[1])
     cur.execute('SELECT exp FROM exp_base WHERE level = ?', (level + 1,))  # exp_base row N+1 = TNL at level N
     tnl = cur.fetchone()
-    return {'level': level, 'exp': int(row[2]), 'tnl': int(tnl[0]) if tnl and level < LEVEL_CAP else 0}
+    out = {'level': level, 'exp': int(row[2]), 'tnl': int(tnl[0]) if tnl and level < LEVEL_CAP else 0}
+    if level >= LEVEL_CAP:
+        # At the cap EXP still fills, to one short of the next level (the
+        # game holds it there), and limit points earn merits: 10,000 a merit.
+        cur.execute('SELECT limits, merits FROM char_exp WHERE charid = ?', (charid,))
+        lp = cur.fetchone()
+        out['cap_tnl'] = int(tnl[0]) if tnl else 0
+        out['limits'] = int(lp[0] or 0) if lp else 0
+        out['merits'] = int(lp[1] or 0) if lp else 0
+    return out
 
 
 def _zone_layout(cur, zone_id):

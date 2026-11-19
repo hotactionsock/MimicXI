@@ -96,6 +96,8 @@ class _Filler:
         for milestone, charid in cur.fetchall():
             self.taken.setdefault(milestone, set()).add(charid)
         self.who = {}
+        import testers
+        self.testers = testers.tester_ids(cur)  # (never in the Hall of Fame)
 
     def _identity(self, charid):
         if charid not in self.who:
@@ -110,7 +112,7 @@ class _Filler:
 
     def take(self, milestone, charid, ts, detail=''):
         holders = self.taken.setdefault(milestone, set())
-        if len(holders) >= PLACES or charid in holders:
+        if len(holders) >= PLACES or charid in holders or charid in self.testers:
             return
         who = self._identity(charid)
         if who is None:
@@ -123,6 +125,8 @@ class _Filler:
 
     def bump(self, charid, key, by=1):
         """Adds to a running count; returns the new total."""
+        if charid in self.testers:
+            return 0
         self.cur.execute(
             'INSERT INTO world_bot_hall_counts (season, charid, k, n) VALUES (?, ?, ?, ?) '
             'ON DUPLICATE KEY UPDATE n = n + VALUES(n)', (SEASON, charid, key, by))

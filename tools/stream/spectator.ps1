@@ -49,6 +49,12 @@ param(
 
 $here     = Split-Path -Parent $MyInvocation.MyCommand.Path
 $stopFile = Join-Path $here 'spectator.stop'
+# The spectator client's process, once its window has shown the character -
+# kept in a file so a restarted watchdog still knows its own client from
+# yours. (Logged out by the server, a client drops back to the character
+# screen and sits there: only one known to be the spectator is closed then.)
+$pidFile  = Join-Path $here 'spectator.pid'
+$AtLoginCloseSec = 120
 $log      = Join-Path $here 'spectator.log'
 $login    = Join-Path $AshitaDir 'config\spectator-login.json'
 $python   = Join-Path $here '..\web_creator\.venv\Scripts\python.exe'
@@ -153,6 +159,8 @@ while (-not (Test-Path $stopFile)) {
     if (ClientUp) {
         $launchedAt = $null
         $staleSince = $null
+        $upPid = ClientPid
+        if ($upPid) { try { Set-Content -Path $pidFile -Value $upPid -NoNewline -ErrorAction Stop } catch {} }
         if ((SessionState) -eq 'offline') {
             if (-not $offlineSince) {
                 $offlineSince = Get-Date
@@ -184,9 +192,16 @@ while (-not (Test-Path $stopFile)) {
             # another beside it (two logins for one account kick each other).
             $atLogin = @([SpectatorWindow]::All().GetEnumerator() | Where-Object { $_.Value -ieq 'FINAL FANTASY XI' } | ForEach-Object { $_.Key })
             if ($atLogin.Count -gt 0) {
+                $ours = $null
+                try { $ours = [uint32](Get-Content $pidFile -ErrorAction Stop | Select-Object -First 1) } catch {}
                 if (-not $staleSince) {
                     $staleSince = Get-Date
                     Say "a game client is at the login/character screen (process $($atLogin -join ', ')) - not starting another; close it if it's a stuck spectator"
+                } elseif ($ours -and ($atLogin -contains $ours) -and ((Get-Date) - $staleSince).TotalSeconds -ge $AtLoginCloseSec) {
+                    Say "it's the spectator's own client ($ours), still at the character screen after $AtLoginCloseSec s - closing it to log in again"
+                    try { Stop-Process -Id $ours -Force -ErrorAction Stop }
+                    catch { Say "  couldn't close it ($($_.Exception.Message)) - run this watchdog as administrator" }
+                    $staleSince = $null
                 }
             } elseif ($state -eq 'offline') {
                 $staleSince = $null

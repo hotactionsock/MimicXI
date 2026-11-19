@@ -54,6 +54,16 @@ bcnm.ORBS =
     [xi.item.MOON_ORB]   = 60,
 }
 
+-- Kindred's Seal orbs (KSNMs): endgame only - run by a linkshell
+-- (worldbots_endgame.lua), never picked by a bot on its own (bestFight).
+bcnm.KS_ORBS =
+{
+    [xi.item.CLOTHO_ORB]   = 6,
+    [xi.item.LACHESIS_ORB] = 6,
+    [xi.item.ATROPOS_ORB]  = 6,
+    [xi.item.THEMIS_ORB]   = 18,
+}
+
 -----------------------------------
 -- Catalogue: the Beastmen's Seal battlefields, from the live definitions.
 -----------------------------------
@@ -64,7 +74,7 @@ function bcnm.catalogue()
         catalogue = {}
         for id, content in pairs(xi.battlefield.contents or {}) do
             local orb = content.requiredItems and content.requiredItems[1]
-            if orb and bcnm.ORBS[orb] then
+            if orb and (bcnm.ORBS[orb] or bcnm.KS_ORBS[orb]) then
                 -- Drop chance of every item: weight / group total, per group.
                 local drops = {}
                 for _, group in ipairs(content.loot or {}) do
@@ -86,9 +96,10 @@ function bcnm.catalogue()
                     content  = content,
                     name     = content.name or string.lower(GetBattlefieldName and GetBattlefieldName(id) or tostring(id)),
                     orb      = orb,
-                    seals    = bcnm.ORBS[orb],
+                    seals    = bcnm.ORBS[orb] or 0,
+                    ks       = bcnm.KS_ORBS[orb] ~= nil,
                     zoneId   = content.zoneId,
-                    levelCap = content.levelCap,
+                    levelCap = content.levelCap or 0,
                     size     = content.maxPlayers,
                     drops    = drops,
                 }
@@ -310,6 +321,32 @@ function bcnm.runOf(charId)
     return leaderId and runs[leaderId] or nil
 end
 
+-- Off the battlefield run it's on, before it's gone in (called to a
+-- linkshell event): the run goes on without it - or ends, with nobody left
+-- to lead or follow.
+function bcnm.release(charId)
+    local run = bcnm.runOf(charId)
+    if run == nil or run.area then
+        return false
+    end
+
+    memberOf[charId] = nil
+    for i = #run.members, 1, -1 do
+        if run.members[i] == charId then
+            table.remove(run.members, i)
+        end
+    end
+    local state = xi.worldbots.internal.getState(charId, GetSystemTime())
+    if state and state.goal and state.goal.kind == 'bcnm' then
+        state.goal = nil
+    end
+    if (run.leaderId == charId or #run.members < 2) and bcnm._endRun then
+        bcnm._endRun(run, 'abandoned', 'a member was called away')
+    end
+
+    return true
+end
+
 -- Is this bot on a battlefield run (other plans stand aside)?
 function bcnm.busy(charId)
     if memberOf[charId] ~= nil and bcnm.sweep then
@@ -488,6 +525,7 @@ local function endRun(run, outcome, reason)
         tellGMs(text)
     end
 end
+bcnm._endRun = endRun -- (for bcnm.release, above)
 
 bcnm.endRun = endRun
 
@@ -1205,6 +1243,7 @@ function bcnm.assemble(entry, size, minLevel, leaderId)
             local state = id ~= leaderId and IsBotCharacter(id) and xi.worldbots.internal.getState(id, now)
             if
                 state and
+                not (xi.worldbots.testers and xi.worldbots.testers.is(id)) and -- (testers: only runs a test starts)
                 p:getMainLvl() >= minLevel and
                 not memberOf[id] and
                 not p:isDead() and
@@ -1422,6 +1461,7 @@ function bcnm.bestFight(bot, charId, now)
     local best   = nil
     for _, entry in pairs(bcnm.catalogue()) do
         if
+            not entry.ks and
             level >= entry.levelCap and
             level <= entry.levelCap + LEVEL_SPREAD and
             (seals >= entry.seals or hasUsableOrb(bot, entry.orb)) and
@@ -1501,7 +1541,8 @@ function bcnm.consider(bot, charId, state, now)
         not bcnm.autoEnabled() or
         now < (state.bcnmConsiderAt or 0) or
         bot:getPartySize() > 1 or
-        memberOf[charId]
+        memberOf[charId] or
+        (xi.worldbots.endgame and xi.worldbots.endgame.busy and xi.worldbots.endgame.busy(charId))
     then
         return false
     end

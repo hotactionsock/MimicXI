@@ -397,7 +397,11 @@ local function partners(bot, charId)
             m.isBot and
             not m.dead and
             m.engaged and
-            m.targetId == target:getID()
+            m.targetId == target:getID() and
+            -- Not a Dancer keeping its TP for the party's cures: it sits at
+            -- 800-999 by design, so it always looked "nearly ready" and the
+            -- melee held their weapon skills waiting for it (Khorus, Darian).
+            not (xi.worldbots.dancer and xi.worldbots.dancer.reservesTp and xi.worldbots.dancer.reservesTp(m.charId))
         then
             table.insert(result, m)
         end

@@ -362,7 +362,9 @@ def scores(cur):
     store.refresh(cur)
     world = _world_context(cur)
     cat = catalogue(world)
-    facts = _facts(cur)
+    import testers
+    skip = testers.tester_ids(cur)  # (testers earn nothing, and don't count toward rarity)
+    facts = {cid: f for cid, f in _facts(cur).items() if cid not in skip}
     bots = len(facts)
     earned = {a['key']: 0 for a in cat}
     per_bot = {cid: [] for cid in facts}
@@ -387,6 +389,9 @@ def scores(cur):
 def achievements_of(cur, charid):
     """One bot's catalogue: every achievement with its progress, points and
     rarity, grouped for the Achievements tab."""
+    import testers
+    if testers.is_tester(cur, charid):
+        return None
     sc = scores(cur)
     world = _world_context(cur)
     f = _facts(cur, charid).get(charid)

@@ -14,6 +14,10 @@
 --                         the best one for gear it can find, <count> of them
 --                         it can whenever it can, until it has beaten <count>
 --   zone <zoneid> <hours> train in that zone for that many hours (online)
+--   farm <count> <mobid> <itemid>
+--                         hunt that monster (any of that name in its zone) until
+--                         it has <count> more of the item - for a wished-for
+--                         drop from an ordinary monster (an NM's goes as nm)
 --   treasure <count> [any|locked|gold]
 --                         hunt for treasure: grind monsters at its level in
 --                         zones that drop caskets until it has opened <count>
@@ -27,8 +31,8 @@
 -- Campaigns are set by a bot's sponsor from the website (or a GM), and later
 -- by public votes. Kept as char vars on the bot, so they survive restarts and
 -- the website can read them - and set them while the bot is resting:
---   WB_C_KIND   0 none, 1 level, 2 craft, 3 nm, 4 zone, 5 treasure
---   WB_C_A      job id / craft skill id / NM mob id (0 = any) / zone id / casket grade
+--   WB_C_KIND   0 none, 1 level, 2 craft, 3 nm, 4 zone, 5 treasure, 6 farm
+--   WB_C_A      job id / craft skill id / NM mob id (0 = any) / zone id / casket grade / mob id
 --   WB_C_B      target level / craft level / NM count / hours / caskets
 --   WB_C_START  Unix time it began
 --   WB_C_TIME   seconds online since it began (the cap counts these)
@@ -48,6 +52,14 @@
 --                         population; past that, the most recently held lose
 --                         it first, so the usual rotation keeps going
 --   WB_S_BAN_<charid>     1 = never party with that bot
+--
+-- Queued campaigns and the wishlist (its sponsor's, from the website):
+--   WB_CQ<i>_KIND/_A/_B/_ITEM/_SRC   i = 1..QUEUE_MAX: campaigns started in
+--                         turn as each one ends (done, out of time, called off)
+--   WB_W<i>_ITEM/_MOB     i = 1..WISH_MAX: gear it's after, and the NM that
+--                         drops it - with no campaign and nothing queued it
+--                         hunts the first it doesn't own yet (an NM item hunt
+--                         for one), then the next: O. Kotes, then Fuma Kyahan
 -----------------------------------
 xi = xi or {}
 xi.worldbots = xi.worldbots or {}
@@ -66,12 +78,17 @@ local MAX_JOB_LEVEL  = 75
 local MAX_NM_COUNT   = 20
 local MAX_ZONE_HOURS = 24
 local MAX_CASKETS    = 30
+local QUEUE_MAX      = 3
+local WISH_MAX       = 5
+local Q_FIELDS       = { 'KIND', 'A', 'B', 'ITEM', 'SRC' }
 
 campaign.LEVEL = 1
 campaign.CRAFT = 2
 campaign.NM    = 3
 campaign.ZONE  = 4
 campaign.TREASURE = 5
+campaign.FARM     = 6
+local FARM_LEVEL_OVER = 3 -- a farm (or wish) waits until the monster is at most this far above it
 campaign.CASKET_ZONE_BIAS = 0.15 -- a treasure hunt rates zones without caskets this much as much
 
 -- Casket grades a treasure hunt can be after (WB_C_A), and what each casket
@@ -87,7 +104,7 @@ campaign.SPONSOR = 1
 campaign.VOTE    = 2
 campaign.GM      = 3
 
-local KIND_NAMES = { 'level', 'craft', 'nm', 'zone', 'treasure' }
+local KIND_NAMES = { 'level', 'craft', 'nm', 'zone', 'treasure', 'farm' }
 
 local CRAFTS =
 {
@@ -153,7 +170,7 @@ end
 -- The bot's campaign, or nil.
 function campaign.get(bot)
     local kind = bot:getCharVar('WB_C_KIND')
-    if kind < 1 or kind > 5 then
+    if kind < 1 or kind > 6 then
         return nil
     end
 
@@ -193,6 +210,12 @@ function campaign.describe(c)
         return string.format('beat %d notorious monster%s', c.b, c.b == 1 and '' or 's')
     elseif c.kind == campaign.TREASURE then
         return string.format('open %d %s%s', c.b, GRADE_TEXT[c.a] or 'treasure casket', c.b == 1 and '' or 's')
+    elseif c.kind == campaign.FARM then
+        local item = c.item > 0 and GetReadOnlyItem(c.item)
+        local itemText = item and xi.worldbots.log.humanName(item:getName()) or 'an item'
+        local mob = GetMobByID(c.a)
+        return string.format('get %s from the %s in %s', c.b == 1 and itemText or (c.b .. ' ' .. itemText),
+            nmName(c.a) or 'chosen monster', mob and GetBotZoneName(mob:getZoneID()) or 'their zone')
     else
         return string.format('train in %s for %d hour%s', GetBotZoneName(c.a), c.b, c.b == 1 and '' or 's')
     end
@@ -208,7 +231,7 @@ function campaign.progress(bot, c)
         local s = skills[c.a - 48]
         local level = s and math.floor(s.level) or 0
         return level, c.b, level >= c.b
-    elseif c.kind == campaign.NM or c.kind == campaign.TREASURE then
+    elseif c.kind == campaign.NM or c.kind == campaign.TREASURE or c.kind == campaign.FARM then
         return c.prog, c.b, c.prog >= c.b
     else
         return math.floor(c.prog / 3600), c.b, c.prog >= c.b * 3600
@@ -305,9 +328,22 @@ function campaign.validate(bot, kindName, arg1, arg2, arg3)
         end
 
         return campaign.TREASURE, grade, count
+    elseif kindName == 'farm' then
+        local count, mobId, itemId = tonumber(arg1), tonumber(arg2), tonumber(arg3)
+        count = count and math.floor(count)
+        if count == nil or count < 1 or count > MAX_NM_COUNT then
+            return nil, string.format('the item count must be 1..%d', MAX_NM_COUNT)
+        end
+        if mobId == nil or GetMobByID(mobId) == nil then
+            return nil, 'no such monster: ' .. tostring(arg2)
+        end
+        if itemId == nil or GetReadOnlyItem(itemId) == nil then
+            return nil, 'no such item: ' .. tostring(arg3)
+        end
+        return campaign.FARM, mobId, count, itemId
     end
 
-    return nil, 'campaigns are: level <job> <level>, craft <craft> <level>, nm <count> [mobid], zone <zoneid> <hours>, treasure <count> [any|locked|gold]'
+    return nil, 'campaigns are: level <job> <level>, craft <craft> <level>, nm <count> [mobid], zone <zoneid> <hours>, treasure <count> [any|locked|gold], farm <count> <mobid> <itemid>'
 end
 
 -- Who to credit in the public log - a role, never an account name (the
@@ -321,9 +357,9 @@ local function credit(byName)
 end
 
 -- Starts a campaign (replacing any). byName says who chose it (see credit).
-function campaign.start(bot, kind, a, b, src, byName, item)
+function campaign.start(bot, kind, a, b, src, byName, item, fromQueue)
     if campaign.get(bot) then
-        campaign.finish(bot, 'cancelled', byName) -- replaced by the new one
+        campaign.finish(bot, 'cancelled', byName, true) -- replaced by the new one
     end
 
     clearVars(bot)
@@ -332,7 +368,7 @@ function campaign.start(bot, kind, a, b, src, byName, item)
     bot:setCharVar('WB_C_B', b)
     bot:setCharVar('WB_C_START', GetSystemTime())
     bot:setCharVar('WB_C_SRC', src or campaign.GM)
-    if kind == campaign.NM and item and item > 0 then
+    if (kind == campaign.NM or kind == campaign.FARM) and item and item > 0 then
         bot:setCharVar('WB_C_ITEM', item)
         bot:setCharVar('WB_C_ITEM0', bot:getItemCount(item))
     end
@@ -364,8 +400,9 @@ function campaign.start(bot, kind, a, b, src, byName, item)
     return c
 end
 
--- Ends it: 'done', 'expired' (the online cap) or 'cancelled'.
-function campaign.finish(bot, outcome, byName)
+-- Ends it: 'done', 'expired' (the online cap) or 'cancelled' - and moves on
+-- to the next queued campaign or wish (not when a new one replaces it).
+function campaign.finish(bot, outcome, byName, noAdvance)
     local c = campaign.get(bot)
     if c == nil then
         return
@@ -400,6 +437,180 @@ function campaign.finish(bot, outcome, byName)
     xi.worldbots.log.event(bot, outcome == 'done' and xi.worldbots.log.MILESTONE or xi.worldbots.log.NOTABLE, 'campaign', outcome, message,
         { kind = KIND_NAMES[c.kind], a = c.a, b = c.b, hours = math.floor(c.time / 3600) })
     clearVars(bot)
+
+    -- A wish it ran out of time on goes to the back of the list (the next
+    -- one gets a turn).
+    if outcome == 'expired' and (c.kind == campaign.NM or c.kind == campaign.FARM) and c.item > 0 then
+        local list = campaign.wishlist(bot)
+        if list[1] and list[1].item == c.item and #list > 1 then
+            table.insert(list, table.remove(list, 1))
+            campaign.setWishlist(bot, list)
+        end
+    end
+
+    if not noAdvance then
+        campaign.advance(bot)
+    end
+end
+
+-----------------------------------
+-- The queue and the wishlist
+-----------------------------------
+
+function campaign.queue(bot)
+    local list = {}
+    for i = 1, QUEUE_MAX do
+        local kind = bot:getCharVar('WB_CQ' .. i .. '_KIND')
+        if kind >= 1 and kind <= 6 then
+            table.insert(list, { kind = kind, a = bot:getCharVar('WB_CQ' .. i .. '_A'), b = bot:getCharVar('WB_CQ' .. i .. '_B'),
+                                 item = bot:getCharVar('WB_CQ' .. i .. '_ITEM'), src = bot:getCharVar('WB_CQ' .. i .. '_SRC') })
+        end
+    end
+    return list
+end
+
+local function setQueue(bot, list)
+    for i = 1, QUEUE_MAX do
+        local e = list[i] or {}
+        for _, f in ipairs(Q_FIELDS) do
+            bot:setCharVar('WB_CQ' .. i .. '_' .. f, e[string.lower(f)] or 0)
+        end
+    end
+end
+
+-- Adds one to the end (validated already: campaign.validate). False, why if full.
+function campaign.enqueue(bot, kind, a, b, item, src)
+    local list = campaign.queue(bot)
+    if #list >= QUEUE_MAX then
+        return false, string.format('the queue is full (%d)', QUEUE_MAX)
+    end
+    table.insert(list, { kind = kind, a = a, b = b, item = item or 0, src = src or campaign.GM })
+    setQueue(bot, list)
+    if campaign.get(bot) == nil then
+        campaign.advance(bot)
+    end
+    return true
+end
+
+function campaign.unqueue(bot, n)
+    local list = campaign.queue(bot)
+    if n == nil then
+        list = {}
+    elseif list[n] then
+        table.remove(list, n)
+    else
+        return false
+    end
+    setQueue(bot, list)
+    return true
+end
+
+function campaign.describeQueued(e)
+    return campaign.describe({ kind = e.kind, a = e.a, b = e.b, item = e.item or 0 })
+end
+
+function campaign.wishlist(bot)
+    local list = {}
+    for i = 1, WISH_MAX do
+        local item = bot:getCharVar('WB_W' .. i .. '_ITEM')
+        if item > 0 then
+            table.insert(list, { item = item, mob = bot:getCharVar('WB_W' .. i .. '_MOB') })
+        end
+    end
+    return list
+end
+
+function campaign.setWishlist(bot, list)
+    for i = 1, WISH_MAX do
+        bot:setCharVar('WB_W' .. i .. '_ITEM', list[i] and list[i].item or 0)
+        bot:setCharVar('WB_W' .. i .. '_MOB', list[i] and list[i].mob or 0)
+    end
+end
+
+-- Adds an item (dropped by that NM) to the end. False, why if it can't.
+local function wishKind(mobId)
+    local mob = mobId and GetMobByID(mobId)
+    return (mob and mob:isNM()) and 'nm' or 'farm'
+end
+
+function campaign.wish(bot, mobId, itemId)
+    local kind, why
+    if wishKind(mobId) == 'nm' then
+        kind, why = campaign.validate(bot, 'nm', 1, mobId, itemId)
+    else
+        kind, why = campaign.validate(bot, 'farm', 1, mobId, itemId)
+    end
+    if kind == nil then
+        return false, why
+    end
+    local list = campaign.wishlist(bot)
+    for _, w in ipairs(list) do
+        if w.item == itemId then
+            return false, 'it is on the wishlist already'
+        end
+    end
+    if #list >= WISH_MAX then
+        return false, string.format('the wishlist is full (%d)', WISH_MAX)
+    end
+    table.insert(list, { item = itemId, mob = mobId })
+    campaign.setWishlist(bot, list)
+    if campaign.get(bot) == nil then
+        campaign.advance(bot)
+    end
+    return true
+end
+
+function campaign.unwish(bot, itemId)
+    local list, out = campaign.wishlist(bot), {}
+    for _, w in ipairs(list) do
+        if itemId ~= nil and w.item ~= itemId then
+            table.insert(out, w)
+        end
+    end
+    campaign.setWishlist(bot, out)
+    return #out < #list
+end
+
+-- Nothing on: the next queued campaign, else the first wish it doesn't own
+-- yet (owned ones come off the list).
+function campaign.advance(bot)
+    if campaign.get(bot) then
+        return false
+    end
+
+    local q = campaign.queue(bot)
+    if q[1] then
+        local e = table.remove(q, 1)
+        setQueue(bot, q)
+        campaign.start(bot, e.kind, e.a, e.b, e.src, e.src == campaign.SPONSOR and 'sponsor' or nil, e.item, true)
+        return true
+    end
+
+    local list, keep = campaign.wishlist(bot), {}
+    for _, w in ipairs(list) do
+        if bot:getItemCount(w.item) == 0 then
+            table.insert(keep, w)
+        end
+    end
+    if #keep < #list then
+        campaign.setWishlist(bot, keep)
+    end
+    -- The first it can take on: an ordinary monster too far above it waits
+    -- (it levels meanwhile); an NM goes as an NM hunt (nm.lua judges those).
+    for _, w in ipairs(keep) do
+        local mob = GetMobByID(w.mob)
+        if mob and wishKind(w.mob) == 'nm' then
+            if campaign.validate(bot, 'nm', 1, w.mob, w.item) then
+                campaign.start(bot, campaign.NM, w.mob, 1, campaign.SPONSOR, 'sponsor', w.item, true)
+                return true
+            end
+        elseif mob and mob:getMainLvl() <= bot:getMainLvl() + FARM_LEVEL_OVER then
+            campaign.start(bot, campaign.FARM, w.mob, 1, campaign.SPONSOR, 'sponsor', w.item, true)
+            return true
+        end
+    end
+
+    return false
 end
 
 -----------------------------------
@@ -524,6 +735,13 @@ function campaign.enforceFocus(bot, charId, now)
         return
     end
 
+    -- Called to / on a linkshell event (its sponsor allowed endgame
+    -- recruitment): that party is the event's - Fallen, on a Mee Deggi hunt,
+    -- left King Arthro's party every minute and was invited back each time.
+    if xi.worldbots.endgame and xi.worldbots.endgame.eventOf and xi.worldbots.endgame.eventOf(charId) then
+        return
+    end
+
     local party = xi.worldbots.party
     party.stopSeeking(charId)
     if bot:getPartySize() <= 1 then
@@ -565,6 +783,7 @@ function campaign.tick(bot, charId, state, now)
 
     local c = campaign.get(bot)
     if c == nil then
+        campaign.advance(bot) -- (queued or wished for while it was resting)
         return
     end
 
@@ -586,7 +805,7 @@ function campaign.tick(bot, charId, state, now)
 
     -- An item hunt: how many it has gained since it began (kept at its best,
     -- so selling one doesn't undo the progress).
-    if c.kind == campaign.NM and c.item > 0 then
+    if (c.kind == campaign.NM or c.kind == campaign.FARM) and c.item > 0 then
         local gained = math.max(0, bot:getItemCount(c.item) - c.item0)
         if gained > c.prog then
             c.prog = gained
@@ -733,12 +952,82 @@ function campaign.pickGoal(bot, charId, state, zoneId)
     elseif c.kind == campaign.TREASURE then
         -- Levelling (limit points at 75), in a casket zone (campaign.zoneFactor).
         return levelGoal(bot, charId, state, zoneId)
+    elseif c.kind == campaign.FARM then
+        -- In the monster's zone, camped by one of them (campaign.farmTarget
+        -- picks them out). Too far above it for now: level meanwhile.
+        local mob = GetMobByID(c.a)
+        if mob == nil or mob:getMainLvl() > bot:getMainLvl() + FARM_LEVEL_OVER + 2 then
+            return levelGoal(bot, charId, state, zoneId)
+        end
+        if not levelGoal(bot, charId, state, zoneId, mob:getZoneID()) then
+            return false
+        end
+        state.goal.farm = { name = mob:getName(), zoneId = mob:getZoneID(), mobId = c.a }
+        state.goal.spot = { x = mob:getXPos(), y = mob:getYPos(), z = mob:getZPos() }
+        return true
     else
         return levelGoal(bot, charId, state, zoneId, c.a)
     end
 end
 
+-- A farm's prey (worldbots.lua, before its usual pick): the nearest of
+-- that monster up in the zone, not someone else's, and not far above it.
+-- As FindBotTarget's: { mobId, x, y, z, distance, attacking, farm = true }.
+function campaign.farmTarget(bot, charId, state)
+    local farm = state.goal and state.goal.farm
+    if farm == nil or bot:getZoneID() ~= farm.zoneId then
+        return nil
+    end
+    local zone = bot:getZone()
+    local list = zone and zone:queryEntitiesByName(farm.name) or {}
+    local best, bestDist = nil, math.huge
+    local x, y, z = bot:getXPos(), bot:getYPos(), bot:getZPos()
+    for _, mob in ipairs(list) do
+        if mob:isMob() and mob:isSpawned() and not mob:isDead() and not mob:isEngaged() and
+           mob:getMainLvl() <= bot:getMainLvl() + FARM_LEVEL_OVER + 2 then
+            local dx, dy, dz = mob:getXPos() - x, mob:getYPos() - y, mob:getZPos() - z
+            local d = math.sqrt(dx * dx + dy * dy + dz * dz)
+            if d < bestDist then
+                best, bestDist = mob, d
+            end
+        end
+    end
+    if best == nil then
+        return nil
+    end
+    return { mobId = best:getID(), x = best:getXPos(), y = best:getYPos(), z = best:getZPos(), distance = bestDist,
+             attacking = false, farm = true }
+end
+
 -- Jobs it must play right now ({ main, sub }), or nil (worldbots_jobs.lua).
+-- A sponsor's "train in this zone" in a zone below it: it hunts as the
+-- zone's level, so what lives there counts as prey (EXP or not - its sponsor
+-- sent it). The zone's level: the highest it finds a camp at, looked for in
+-- steps down from its own and kept per zone. nil = hunt as itself.
+-- (Viridescent, 75, stood about in Zeruhn Mines: no "prey" for a 75.)
+local zoneHuntLevels = {}
+function campaign.zoneHuntLevel(bot, zoneId)
+    local c = campaign.get(bot)
+    if c == nil or c.kind ~= campaign.ZONE or c.a ~= zoneId or GetBotHuntSpot == nil then
+        return nil
+    end
+    local own = bot:getMainLvl()
+    local cached = zoneHuntLevels[zoneId]
+    if cached == nil then
+        cached = false
+        if GetBotHuntSpot(zoneId, own, 1) == nil then
+            for level = own - 3, 1, -3 do
+                if GetBotHuntSpot(zoneId, level, 1) ~= nil then
+                    cached = level
+                    break
+                end
+            end
+        end
+        zoneHuntLevels[zoneId] = cached
+    end
+    return cached and math.min(own, cached) or nil
+end
+
 function campaign.jobOverride(bot)
     local c = campaign.get(bot)
     if c and c.kind == campaign.LEVEL then

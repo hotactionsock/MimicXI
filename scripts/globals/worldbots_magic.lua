@@ -72,6 +72,7 @@ local FAMILY_DEFS =
 {
     cure      = { kind = 'cure',     spells = { 'CURE', 'CURE_II', 'CURE_III', 'CURE_IV', 'CURE_V', 'CURE_VI' } },
     raise     = { kind = 'cure',     spells = { 'RAISE', 'RAISE_II', 'RAISE_III', 'ARISE' } }, -- party members only (worldbots_roles.lua)
+    curaga    = { kind = 'cure',     spells = { 'CURAGA', 'CURAGA_II', 'CURAGA_III', 'CURAGA_IV', 'CURAGA_V' } }, -- several hurt at once (worldbots_roles.lua)
 
     protect   = { kind = 'buff', prebuff = true, effect = 'PROTECT',    spells = { 'PROTECT', 'PROTECT_II', 'PROTECT_III', 'PROTECT_IV', 'PROTECT_V' } },
     shell     = { kind = 'buff', prebuff = true, effect = 'SHELL',      spells = { 'SHELL', 'SHELL_II', 'SHELL_III', 'SHELL_IV', 'SHELL_V' } },
@@ -114,6 +115,7 @@ local FAMILY_DEFS =
     -- Crowd control on adds (magic.crowdControl) - never the fight's own mob.
     sleep     = { kind = 'enfeeble', spells = { 'SLEEP', 'SLEEP_II' } },
     bind      = { kind = 'enfeeble', spells = { 'BIND' } },
+    gravity   = { kind = 'enfeeble', effect = 'WEIGHT', spells = { 'GRAVITY', 'GRAVITY_II' } }, -- (kiting a boss - worldbots_strategy.lua)
 
     -- Status removal on party members (worldbots_roles.lua healers/support).
     stona     = { kind = 'removal', spells = { 'STONA' } },
@@ -263,6 +265,13 @@ local function updateRange(bot, charId, m, profile, canCast)
     local shooter = xi.worldbots.ranged and xi.worldbots.ranged.standoff(bot, charId, m, GetSystemTime())
     if shooter then
         range = math.max(range, shooter)
+    end
+
+    -- An endgame boss fight sets its own (worldbots_strategy.lua): damage
+    -- dealers out of reach till the tank has it, the rest never in melee.
+    local forced = xi.worldbots.strategy and xi.worldbots.strategy.combatRange(bot, charId)
+    if forced then
+        range = forced
     end
 
     if range ~= m.range then
@@ -682,7 +691,13 @@ function magic.combat(bot, charId, state, now)
             return true
         end
 
-        if tryNuke(bot, charId, m, profile, target, now) then
+        -- (A boss fight: only once the tank's hate has settled, MP to spare -
+        -- worldbots_strategy.lua.)
+        local strat = xi.worldbots.strategy
+        if (strat == nil or strat.mayNuke(bot, charId, now)) and tryNuke(bot, charId, m, profile, target, now) then
+            if strat then
+                strat.noteNuke(charId, now)
+            end
             return true
         end
     end
@@ -720,11 +735,18 @@ end
 
 -- Casts a family's best tier on the bot if it knows one (Sneak/Invisible for
 -- travel - see worldbots_travel.lua). True if it started casting.
-function magic.castFamily(bot, charId, state, now, name)
+-- fresh: the caller has checked it's off recast - any back-off from earlier
+-- "not ready" tries is cleared first.
+function magic.castFamily(bot, charId, state, now, name, fresh)
     local m      = magicState(state)
     local family = families()[name]
     if family == nil then
         return false
+    end
+    if fresh then
+        for _, id in ipairs(family.ids or {}) do
+            m.blocked[id], m.fails[id] = nil, nil
+        end
     end
 
     local id = bestOf(bot, m, family, now)
@@ -781,6 +803,23 @@ function magic.cureMember(bot, charId, state, now, member)
     end
 
     local id = bestOf(bot, m, families().cure, now, tier)
+    return helped(id ~= nil and cast(bot, charId, m, id, now, member:getID()), charId, member, 'cure', now)
+end
+
+-- Curaga on a party member - everyone hurt around them healed at once (an
+-- area move: Hurricane Wing on the whole alliance). The tier sized to the
+-- average missing HP. True if it started casting.
+local CURAGA_TIER_MISSING_HP = { 0, 120, 250, 400, 600 }
+function magic.curagaMember(bot, charId, state, now, member, avgMissing)
+    local m    = magicState(state)
+    local tier = 1
+    for i, need in ipairs(CURAGA_TIER_MISSING_HP) do
+        if avgMissing >= need then
+            tier = i
+        end
+    end
+
+    local id = bestOf(bot, m, families().curaga, now, tier)
     return helped(id ~= nil and cast(bot, charId, m, id, now, member:getID()), charId, member, 'cure', now)
 end
 

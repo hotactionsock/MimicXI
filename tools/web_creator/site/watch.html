@@ -28,6 +28,7 @@
         <div>
           <h1 class="watch-name" id="watch-name">Watching…</h1>
           <p class="watch-where"><span id="watch-zone">–</span> · <span id="watch-state">connecting</span></p>
+          <p class="watch-doing" id="watch-doing" hidden><span class="watch-doing-label">Goal</span> <span id="watch-doing-text"></span></p>
         </div>
         <div class="watch-head-actions" style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
           <span id="watch-follow"></span>
@@ -157,6 +158,7 @@
             <div class="vital"><span class="vital-label">MP</span><span class="vital-track"><span class="vital-fill vital-mp" id="mp-fill"></span></span><span class="vital-num" id="mp-num">–</span></div>
             <div class="vital"><span class="vital-label">TP</span><span class="vital-track"><span class="vital-fill vital-tp" id="tp-fill"></span></span><span class="vital-num" id="tp-num">–</span></div>
             <div class="vital vital-exp-row" id="exp-row" hidden><span class="vital-label">EXP</span><span class="vital-track"><span class="vital-fill vital-exp" id="exp-fill"></span></span><span class="vital-num" id="exp-num">–</span></div>
+            <div class="vital vital-exp-row" id="lp-row" hidden><span class="vital-label">LP</span><span class="vital-track"><span class="vital-fill vital-lp" id="lp-fill"></span></span><span class="vital-num" id="lp-num">–</span></div>
             <div class="fx-row" id="watch-fx" aria-label="Status effects"></div>
             <div class="watch-pet" id="watch-pet" hidden>
               <div class="watch-pet-name" id="pet-name"></div>
@@ -166,26 +168,26 @@
             <p class="watch-target" id="watch-target"></p>
           </section>
 
-          <section class="watch-card" id="party-card" hidden>
-            <h2 class="section-label" id="party-title">Party</h2>
+          <details class="watch-card watch-ribbon" id="party-card" data-ribbon="party" hidden>
+            <summary class="ribbon-head"><span class="section-label" id="party-title">Party</span><span class="ribbon-badge" id="party-badge"></span></summary>
             <div id="party-list"></div>
-          </section>
+          </details>
 
-          <section class="watch-card" id="jobs-card" hidden>
-            <h2 class="section-label">Jobs</h2>
+          <details class="watch-card watch-ribbon" id="jobs-card" data-ribbon="jobs" hidden>
+            <summary class="ribbon-head"><span class="section-label">Jobs</span><span class="ribbon-badge" id="jobs-badge"></span></summary>
             <p class="watch-jobs-goal" id="jobs-goal"></p>
             <ul class="watch-list watch-jobs" id="jobs-list"></ul>
-          </section>
+          </details>
 
-          <section class="watch-card">
-            <h2 class="section-label">Monsters nearby</h2>
+          <details class="watch-card watch-ribbon" data-ribbon="mobs">
+            <summary class="ribbon-head"><span class="section-label">Monsters nearby</span><span class="ribbon-badge" id="mob-badge"></span></summary>
             <ul class="watch-list" id="mob-list"><li class="feed-empty">–</li></ul>
-          </section>
+          </details>
 
-          <section class="watch-card">
-            <h2 class="section-label">Adventurers nearby</h2>
+          <details class="watch-card watch-ribbon" data-ribbon="chars">
+            <summary class="ribbon-head"><span class="section-label">Adventurers nearby</span><span class="ribbon-badge" id="char-badge"></span></summary>
             <ul class="watch-list" id="char-list"><li class="feed-empty">–</li></ul>
-          </section>
+          </details>
 
         </aside>
       </div>
@@ -212,6 +214,16 @@
       // FFXI positions: x runs east-west, z north-south. Drawn with +z up;
       // flip this if HD maps show the zone mirrored.
       const Z_UP = true;
+
+      // Ribbons (the side panels): closed until the viewer opens one, and kept
+      // as they left them (this browser only).
+      document.querySelectorAll("[data-ribbon]").forEach(r => {
+        const key = `watch-ribbon-${r.dataset.ribbon}`;
+        try { r.open = localStorage.getItem(key) === "1"; } catch (e) { /* storage off: closed */ }
+        r.addEventListener("toggle", () => {
+          try { localStorage.setItem(key, r.open ? "1" : "0"); } catch (e) { /* fine */ }
+        });
+      });
 
       const canvas = document.getElementById("radar");
       const ctx    = canvas.getContext("2d");
@@ -330,14 +342,49 @@
         return { cx: c.x, cz: c.z, scale };
       }
 
-      // The calibrated map for where the bot stands (the floor whose height
-      // range holds it), or null.
+      // A floor's drawn area (calibration "area": a bitmap of where the zone is
+      // drawn on that image, area_size square, base64): does it hold (x, z)?
+      // Maps without one count as holding everywhere on the image.
+      const areaBits = new Map();
+      function onMapArea(m, x, z) {
+        const im = mapImages.get(m.file);
+        const W  = im && im.naturalWidth  ? im.naturalWidth  : 2048;
+        const H  = im && im.naturalHeight ? im.naturalHeight : 2048;
+        const px = m.ax * x + m.bx, py = m.az * z + m.bz;
+        if (px < 0 || py < 0 || px >= W || py >= H) return false;
+        if (!m.area || !m.area_size) return true;
+        let bits = areaBits.get(m.file);
+        if (!bits) {
+          const raw = atob(m.area);
+          bits = new Uint8Array(raw.length);
+          for (let i = 0; i < raw.length; i++) bits[i] = raw.charCodeAt(i);
+          areaBits.set(m.file, bits);
+        }
+        const n = m.area_size;
+        // (a cell's neighbours too: a bot on the edge of a corridor stays on it)
+        const cx = Math.floor(px / W * n), cy = Math.floor(py / H * n);
+        for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
+          const gx = cx + dx, gy = cy + dy;
+          if (gx < 0 || gy < 0 || gx >= n || gy >= n) continue;
+          const i = gy * n + gx;
+          if (bits[i >> 3] & (1 << (i & 7))) return true;
+        }
+        return false;
+      }
+
+      // The calibrated map for where the bot stands, or null: of the floors
+      // whose height range and drawn area hold it, the one it's already on
+      // (no flicking between floors as it walks), else the nearest middle.
+      let lastFloor = null;
       function currentMap() {
         if (!showMap || !zoneMaps || !snap || zoneMaps.zone_id !== snap.zone_id || !zoneMaps.maps.length) return null;
-        const fits = zoneMaps.maps.filter(m =>
-          (m.ymin === undefined || snap.y >= m.ymin) && (m.ymax === undefined || snap.y <= m.ymax));
-        // Zones split side by side (e.g. Windurst Waters North/South) share a
-        // height range: take the map whose middle is nearest the bot.
+        const inHeight = m => (m.ymin === undefined || snap.y >= m.ymin) && (m.ymax === undefined || snap.y <= m.ymax);
+        let fits = zoneMaps.maps.filter(m => inHeight(m) && onMapArea(m, snap.x, snap.z));
+        if (!fits.length) fits = zoneMaps.maps.filter(m => inHeight(m) && onMapArea({ ...m, area: null }, snap.x, snap.z));
+        // Between floors (stairs, ramps - outside every height range): by the
+        // drawn area alone.
+        if (!fits.length) fits = zoneMaps.maps.filter(m => m.area && onMapArea(m, snap.x, snap.z));
+        if (!fits.length) fits = zoneMaps.maps.filter(inHeight);
         const centreDist = m => {
           const im = mapImages.get(m.file);
           const W  = im && im.naturalWidth  ? im.naturalWidth  : 2048;
@@ -345,9 +392,11 @@
           const cx = (W / 2 - m.bx) / m.ax, cz = (H / 2 - m.bz) / m.az;
           return (snap.x - cx) ** 2 + (snap.z - cz) ** 2;
         };
-        const entry = fits.length
+        const kept  = lastFloor && fits.find(m => m.file === lastFloor.file && lastFloor.zone === snap.zone_id);
+        const entry = kept || (fits.length
           ? fits.reduce((best, m) => (centreDist(m) < centreDist(best) ? m : best))
-          : zoneMaps.maps[0];
+          : zoneMaps.maps[0]);
+        lastFloor = { file: entry.file, zone: snap.zone_id };
         const img   = mapImages.get(entry.file);
         return img && img.complete && img.naturalWidth ? { entry, img } : null;
       }
@@ -640,6 +689,10 @@
           return `<span class="watch-jobs-goal-line"><span class="watch-jobs-goal-label">${label}</span> ${B.esc(abbr)} · ${where}</span>`;
         };
         document.getElementById("jobs-goal").innerHTML = goalLine("Career", j.career) + goalLine("2nd career", j.second);
+        // Its ribbon, closed: how many jobs, and the career's progress.
+        const career = j.career && j.levels.find(l => l.abbr === j.career);
+        document.getElementById("jobs-badge").textContent =
+          `${jobs.length} job${jobs.length === 1 ? "" : "s"}` + (career ? ` · career ${j.career} ${career.level >= 75 ? "mastered" : `${career.level}/75`}` : "");
       }
 
       function renderSide(data) {
@@ -651,6 +704,9 @@
 
         document.getElementById("watch-zone").textContent = s.zone || "–";
         document.getElementById("watch-state").textContent = data.live ? (STATES[s.state] || s.state) : "not in the world right now";
+        const doing = document.getElementById("watch-doing");
+        doing.hidden = !(data.live && data.doing);
+        document.getElementById("watch-doing-text").textContent = data.doing || "";
         document.getElementById("watch-job").textContent = JOB_ABBR[s.job] || "?";
         document.getElementById("watch-job").dataset.job = JOB_ABBR[s.job] || "";
         document.getElementById("watch-level").textContent = `Lv ${s.level}${JOB_ABBR[s.sub] && s.sub_level ? ` / ${JOB_ABBR[s.sub]} ${s.sub_level}` : ""}`;
@@ -661,13 +717,21 @@
         // EXP toward the next level - of the true level, so it still fills while synced down.
         const xp = data.exp;
         document.getElementById("exp-row").hidden = !xp;
+        const capped = !!(xp && !xp.tnl && xp.cap_tnl != null);
+        document.getElementById("lp-row").hidden = !capped;
         if (xp) {
           const maxed = !xp.tnl;
-          bar("exp-fill", "exp-num", maxed ? 1 : xp.exp, maxed ? 1 : xp.tnl,
-              maxed ? "max" : `${xp.exp.toLocaleString()} / ${xp.tnl.toLocaleString()}`);
+          // At the cap EXP still fills, up to one short of the next level.
+          const cap = maxed ? (xp.cap_tnl || 0) : xp.tnl;
+          bar("exp-fill", "exp-num", maxed && !cap ? 1 : xp.exp, maxed && !cap ? 1 : cap,
+              maxed && !cap ? "max" : `${xp.exp.toLocaleString()} / ${cap.toLocaleString()}`);
           document.getElementById("exp-row").title = maxed
-            ? `Level ${xp.level}: at the level cap`
+            ? `Level ${xp.level}: at the level cap - EXP holds at ${Math.max(0, cap - 1).toLocaleString()} at most`
             : `Level ${xp.level}: ${(xp.tnl - xp.exp).toLocaleString()} EXP to level ${xp.level + 1}`;
+        }
+        if (capped) {
+          bar("lp-fill", "lp-num", xp.limits, 10000, `${xp.limits.toLocaleString()} / 10,000 · ${xp.merits} merit${xp.merits === 1 ? "" : "s"}`);
+          document.getElementById("lp-row").title = `Limit points: ${(10000 - xp.limits).toLocaleString()} to the next merit point (${xp.merits} unspent)`;
         }
         document.getElementById("watch-fx").innerHTML = fxBadges(s.fx, false);
         // Its pet (wyvern, avatar, jug pet, automaton), when it has one out.
@@ -684,6 +748,13 @@
 
         const dist = (o) => Math.round(Math.hypot(o.x - s.x, o.z - s.z));
         const mobs = (s.mobs || []).slice(0, 12);
+        // The ribbons, closed: how many, and anything worth a look.
+        const nms = (s.mobs || []).filter(m => m.nm).length;
+        document.getElementById("mob-badge").textContent = (s.mobs || []).length
+          ? `${(s.mobs || []).length}${nms ? ` · ${nms} notorious` : ""}${s.target ? ` · fighting ${s.target.name}` : ""}` : "none";
+        const others = s.chars || [];
+        document.getElementById("char-badge").textContent = others.length
+          ? `${others.length}${others.some(c => c.party) ? ` · ${others.filter(c => c.party).length} in its party` : ""}` : "none";
         document.getElementById("mob-list").innerHTML = mobs.length ? mobs.map(m => `
           <li class="watch-row">
             <span class="watch-dot ${m.claim === "mine" || m.claim === "party" ? "is-mine" : m.claim === "other" ? "is-other" : m.aggro ? "is-aggro" : ""} ${m.nm ? "is-nm" : ""}"></span>
@@ -905,7 +976,8 @@
         return `
           ${stats.length ? `<div class="tip-stats">${stats.map(s => `<span>${B.esc(s)}</span>`).join("")}</div>` : ""}
           ${augs.length ? `<div class="tip-augs"><span class="tip-label">Augments</span>${augs.map(s => `<span>${B.esc(s)}</span>`).join("")}</div>` : ""}
-          ${jobs ? `<div class="tip-jobs">${B.esc(jobs)}</div>` : ""}`;
+          ${jobs ? `<div class="tip-jobs">${B.esc(jobs)}</div>` : ""}
+          ${sl.finder ? `<div class="tip-jobs">Found by ${B.esc(sl.finder)}</div>` : ""}`;
       }
 
       function gearMeta(sl) {
@@ -1455,8 +1527,8 @@
           if (!parties.length) return;
 
           const total = parties.reduce((n, p) => n + p.length, 0);
-          document.getElementById("party-title").textContent =
-            parties.length > 1 ? `Alliance · ${total}` : `Party · ${total}/6`;
+          document.getElementById("party-title").textContent = parties.length > 1 ? "Alliance" : "Party";
+          document.getElementById("party-badge").textContent = parties.length > 1 ? `${total} in ${parties.length} parties` : `${total}/6`;
           document.getElementById("party-list").innerHTML = parties.map((p, i) => `
             ${parties.length > 1 ? `<div class="party-sub">${i === 0 ? "Their party" : `Party ${i + 1}`}</div>` : ""}
             <ul class="watch-list">${p.map(partyMember).join("")}</ul>`).join("");

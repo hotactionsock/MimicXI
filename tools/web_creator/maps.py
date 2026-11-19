@@ -134,10 +134,16 @@ def api_save_zone_maps(zone_id):
             if raw.get(key) not in (None, ''):
                 entry[key] = _number(raw.get(key), key)
         entry['label'] = str(raw.get('label') or '')[:40]
-        # Calibrations from tools/fetch_zone_maps.py keep their source, so a
-        # later run can refresh them; one saved here by hand has none.
-        if raw.get('source') == 'ascension':
-            entry['source'] = 'ascension'
+        # Calibrations from tools/fetch_zone_maps.py (ascension) or the auto
+        # fit (autofit) keep their source, so a later run can refresh them;
+        # one saved here by hand has none.
+        if raw.get('source') in ('ascension', 'autofit'):
+            entry['source'] = raw['source']
+        # A floor's drawn area (for picking the floor a bot is on): kept as is.
+        area = raw.get('area')
+        if isinstance(area, str) and len(area) <= 4096 and isinstance(raw.get('area_size'), int) and 8 <= raw['area_size'] <= 256:
+            entry['area'] = area
+            entry['area_size'] = raw['area_size']
         entries.append(entry)
 
     with _save_lock:

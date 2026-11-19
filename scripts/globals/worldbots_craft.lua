@@ -618,10 +618,8 @@ function craft.townSession(bot, charId, state, now, zoneId)
         end
     end
 
-    local goal = state.goal
-    state.resumeGoal = goal and { kind = goal.kind, zoneId = goal.zoneId, spot = goal.spot, untilTime = goal.untilTime } or nil
     state.craftTown  = true
-    xi.worldbots.internal.setGoal(charId, state, 'craft', zoneId)
+    xi.worldbots.internal.setGoal(charId, state, 'craft', zoneId) -- (keeps the goal it interrupts: worldbots.lua keepForErrand)
     return true
 end
 

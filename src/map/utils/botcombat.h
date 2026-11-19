@@ -30,6 +30,8 @@
 #include <utility>
 #include <vector>
 
+class CCharEntity;
+
 // Simple melee combat for world bots (see botutils.h). Everything goes through
 // the same engine paths a real client's actions use: CPlayerController::Engage
 // (valid-target + 30-yalm rules), the Healing status effect /heal applies, the
@@ -90,6 +92,18 @@ void SetBotHealing(uint32 charId, bool on);
 // Returns how many items it lotted on.
 auto LotBotTreasure(uint32 charId) -> uint8;
 void SetBotLootClaim(uint32 charId, uint16 itemId, uint32 seconds); // itemId 0: clear
+
+// Loot council (a linkshell's endgame boss - worldbots_endgame.lua): this
+// mob's drops are awarded as they reach the pool - alive or dead - to the
+// member first in line for each (SetBotLootClaim), else to its leader, who
+// keeps it for the linkshell. leaderId 0 / seconds 0: none.
+void SetMobLootCouncil(uint32 mobId, uint32 leaderId, uint32 seconds);
+// An item the council judges as another (an abjuration: the armour it's
+// traded into - who can wear that, and it counts as gear). proxyId 0: none.
+void SetLootItemProxy(uint16 itemId, uint16 proxyId, uint16 proxyHqId = 0);
+auto LootItemProxy(uint16 itemId) -> uint16;
+// Who gets this drop by council (nullptr: no council for this mob - the pool as usual).
+auto LootCouncilWinner(const std::vector<CCharEntity*>& members, uint32 mobId, uint16 itemId, bool* counts = nullptr) -> CCharEntity*; // counts: false when the leader only keeps it for the linkshell
 
 // Accepts a pending Raise (as a player clicking Accept on the raise menu).
 // False if the bot isn't dead or nobody has raised it.
@@ -224,7 +238,9 @@ auto TakeBotAbilityTargets(CBattleEntity* PCaster, uint16 abilityId) -> std::opt
 void SetBotCombatRange(uint32 charId, float yalms);
 
 // Fight from behind its target for this many seconds (Sneak Attack). 0 = stop.
-void SetBotFlank(uint32 charId, uint32 seconds);
+// Fight from a stance round the target for this long: angleDegrees from its
+// facing (180 = behind - the default; 0 = in front; 90/270 = its sides).
+void SetBotFlank(uint32 charId, uint32 seconds, float angleDegrees = 180.0f);
 
 // Fight from behind this party member (as the target sees it) for `seconds`:
 // a THF lining up Trick Attack. allyId 0 = stop.

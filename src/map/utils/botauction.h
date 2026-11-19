@@ -23,9 +23,12 @@
 
 #include "common/cbasetypes.h"
 
+#include <memory>
 #include <string>
 #include <utility>
 #include <vector>
+
+class CItem;
 
 // The Auction House for world bots (Phase 6b-AH). Every listing, cancel and
 // purchase goes through the real AH packet handler (GP_CLI_COMMAND_AUC ->
@@ -159,5 +162,58 @@ void ClearBotAuctionPrice(uint16 itemId);
 // Everything AH for a bot that's being deleted (or a new bot reusing its
 // charid): its unsold listings, fail counts and given-up items.
 void DeleteBotAuctionData(uint32 charId);
+
+// ---- The augmented bazaar (world_bazaar_listings) ----------------------------
+//
+// Augmented gear can't go on the Auction House; the bazaar is its market. A
+// listed piece leaves the seller's bags and waits in world_bazaar_listings
+// with its exact bytes (augments, the finder's signature) until it sells, is
+// withdrawn or expires. Gil to a seller who isn't on (or isn't a bot) goes
+// to their delivery box, as an AH sale's does; an item back to one likewise.
+
+struct BazaarListing
+{
+    uint32      id{};
+    uint32      seller{};
+    std::string sellerName;
+    bool        sellerBot{};
+    uint16      itemId{};
+    std::string finder;
+    uint32      price{};
+    uint32      listedAt{};
+    bool        junk{};
+};
+
+// Lists the augmented piece at (location, slot) of an online character for
+// price. Returns the listing id (0 = not listed: not augmented, worn, none).
+auto ListBazaarItem(uint32 charId, uint8 location, uint8 slot, uint32 price, bool junk) -> uint32;
+
+// Open listings: of one item (0 = all), newest first, up to limit.
+auto GetBazaarListings(uint16 itemId, uint32 limit) -> std::vector<BazaarListing>;
+
+// An online character buys a listing, if it's still open and costs no more
+// than maxPrice: pays, gets the piece (augments and signature intact), and
+// the seller is paid. Returns the price (0 = not bought).
+auto BuyBazaarItem(uint32 charId, uint32 listingId, uint32 maxPrice) -> uint32;
+
+// Takes a listing down (status: 2 withdrawn, 3 expired) and returns the
+// piece to its seller - straight to an online one's bags, else the delivery
+// box. False if it wasn't open.
+auto CloseBazaarListing(uint32 listingId, uint8 status) -> bool;
+
+// How much an item is wanted: bots whose main job can use it and whose level
+// is from its level to 12 above (the ones who'd wear it), sales of it in the
+// last 14 days and their average price, and how many are listed now.
+struct BazaarDemand
+{
+    uint32 wanters{};
+    uint32 sold{};
+    uint32 avgPrice{};
+    uint32 listed{};
+};
+auto GetBazaarDemand(uint16 itemId) -> BazaarDemand;
+
+// The listed piece as an item (augments applied), for scoring (nullptr = gone).
+auto SpawnBazaarItem(uint32 listingId) -> std::unique_ptr<CItem>;
 
 } // namespace botutils

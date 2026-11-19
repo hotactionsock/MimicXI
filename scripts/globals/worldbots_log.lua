@@ -217,6 +217,14 @@ function log.secondCareer(bot, job, career)
         { job = job, career = career })
 end
 
+-- The main jobs it settled on (worldbots_jobs.lua jobs.mains): names are
+-- job abbreviations, career first.
+function log.mains(bot, names, why)
+    log.event(bot, log.NOTABLE, 'job', 'mains',
+        string.format('%s settled on their main jobs: %s - %s', bot:getName(), table.concat(names, ', '), why),
+        { mains = table.concat(names, ','), why = why })
+end
+
 function log.joinedParty(bot, leaderName, role, size)
     log.event(bot, log.NOTABLE, 'party', 'joined',
         string.format('%s joined %s\'s party (%d members) as %s', bot:getName(), leaderName, size, role == 'damage' and 'a damage dealer' or 'the ' .. role),

@@ -91,6 +91,12 @@ function ranged.shoot(bot, charId, state, now)
         return false
     end
 
+    -- A boss fight: not while it's close to taking hate from the tank
+    -- (worldbots_strategy.lua - as for weapon skills).
+    if xi.worldbots.strategy and not xi.worldbots.strategy.mayWeaponskill(bot, charId, now) then
+        return false
+    end
+
     if UseBotRangedAttack(charId, 0) then
         ranged.forget(state)
         return true

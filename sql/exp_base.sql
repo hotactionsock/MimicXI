@@ -95,7 +95,7 @@ INSERT INTO `exp_base` VALUES (72,15900);
 INSERT INTO `exp_base` VALUES (73,16500);
 INSERT INTO `exp_base` VALUES (74,17100);
 INSERT INTO `exp_base` VALUES (75,17700);
-INSERT INTO `exp_base` VALUES (76,44000);
+INSERT INTO `exp_base` VALUES (76,18300); -- MimicXI: the +600 a level of 71-75 carried on (was 44000): EXP at 75 fills to 18,299, then turns to limit points
 INSERT INTO `exp_base` VALUES (77,44500);
 INSERT INTO `exp_base` VALUES (78,45000);
 INSERT INTO `exp_base` VALUES (79,45500);

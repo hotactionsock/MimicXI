@@ -321,7 +321,7 @@
 
     // Overview tab
     renderOverview(c);
-    renderJobs(c.jobs || []);
+    renderJobs(c.jobs || [], c.limits);
     renderFame(c.fame || []);
     renderCurrency(c.currencies || []);
     renderSkills(c.skills || {});
@@ -413,13 +413,22 @@
     }
   }
 
-  function renderJobs(jobs) {
+  function renderJobs(jobs, limits) {
     const list = $("jobs-list");
     if (!jobs.length) {
       list.innerHTML = `<p style="color:var(--ink-faint);">Job data unavailable.</p>`;
       return;
     }
-    list.innerHTML = jobs.map(j => {
+    // Limit points (a job at 75): 10,000 a merit point.
+    const lpRow = limits && jobs.some(j => (j.level || 0) >= 75) ? `
+        <div class="job-row is-max job-lp-row">
+          <div class="job-abbr">LP</div>
+          <span class="job-name">Limit Points</span>
+          <span class="job-lv">${limits.merits} merit${limits.merits === 1 ? "" : "s"}</span>
+          <div class="job-exp-wrap"><div class="job-exp-fill job-lp-fill" style="width:${Math.min(100, Math.round(limits.points / 100))}%"></div></div>
+          <span class="job-tnl">${fmt(limits.points)} / 10,000</span>
+        </div>` : "";
+    list.innerHTML = lpRow + jobs.map(j => {
       const lvl    = j.level || 0;
       const isMax  = lvl >= 75;
       const locked = lvl === 0;
@@ -432,7 +441,12 @@
 
       // EXP bar
       let pct = 0, tnlText = "—";
-      if (isMax) {
+      if (isMax && j.exp_to_next != null) {
+        // At the cap EXP still fills, to one short of the next level.
+        const total = j.exp_to_next + (j.exp || 0);
+        pct = total > 0 ? Math.round(((j.exp || 0) / total) * 100) : 100;
+        tnlText = `MAX · ${fmt(j.exp || 0)} EXP`;
+      } else if (isMax) {
         pct = 100; tnlText = "MAX";
       } else if (lvl > 0 && j.exp_to_next != null) {
         const needed = j.exp_to_next;
@@ -1013,7 +1027,11 @@
       });
     }
 
-    statsEl.innerHTML = (entries.length || meta.length || augments.length)
+    if (item.finder) {
+      augHtml += `<dt class="stat-full">Found by ${escapeHtml(item.finder)}</dt>`;
+    }
+
+    statsEl.innerHTML = (entries.length || meta.length || augments.length || item.finder)
       ? metaHtml + statsHtml + augHtml
       : `<dt style="grid-column:1/-1; font-style:italic; text-transform:none; letter-spacing:0;">No stat data.</dt>`;
 

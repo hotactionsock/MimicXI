@@ -47,6 +47,7 @@
 #include "treasure_pool.h"
 #include "utils/charutils.h"
 #include "utils/itemutils.h"
+#include "lua/luautils.h"
 #include "utils/zoneutils.h"
 #include "zone.h"
 #include "zone_entities.h"
@@ -541,6 +542,183 @@ auto claimantOf(const std::vector<CCharEntity*>& members, uint16 itemId) -> uint
     return 0;
 }
 } // namespace
+
+namespace
+{
+struct LootCouncil
+{
+    uint32 leaderId;
+    time_t until;
+};
+std::unordered_map<uint32, LootCouncil> g_lootCouncils; // mobId -> council
+std::unordered_map<uint16, uint16>      g_lootProxies;   // abjuration -> the armour it becomes
+std::unordered_map<uint16, uint16>      g_lootProxiesHq; // ...and its HQ
+} // namespace
+
+void SetLootItemProxy(uint16 itemId, uint16 proxyId, uint16 proxyHqId)
+{
+    if (proxyId == 0)
+    {
+        g_lootProxies.erase(itemId);
+        g_lootProxiesHq.erase(itemId);
+        return;
+    }
+    g_lootProxies[itemId] = proxyId;
+    if (proxyHqId != 0)
+    {
+        g_lootProxiesHq[itemId] = proxyHqId;
+    }
+}
+
+auto LootItemProxy(uint16 itemId) -> uint16
+{
+    const auto it = g_lootProxies.find(itemId);
+    return it != g_lootProxies.end() ? it->second : 0;
+}
+
+void SetMobLootCouncil(uint32 mobId, uint32 leaderId, uint32 seconds)
+{
+    if (leaderId == 0 || seconds == 0)
+    {
+        g_lootCouncils.erase(mobId);
+        return;
+    }
+    g_lootCouncils[mobId] = { leaderId, std::time(nullptr) + static_cast<time_t>(seconds) };
+}
+
+auto LootCouncilWinner(const std::vector<CCharEntity*>& members, uint32 mobId, uint16 itemId, bool* counts) -> CCharEntity*
+{
+    if (counts != nullptr)
+    {
+        *counts = true;
+    }
+    const auto it = g_lootCouncils.find(mobId);
+    if (it == g_lootCouncils.end() || std::time(nullptr) >= it->second.until)
+    {
+        return nullptr;
+    }
+
+    const auto* PItem = xi::items::lookup(itemId);
+    const bool  rare  = PItem != nullptr && PItem->hasFlag(ItemFlag::Rare);
+    const auto  canTake = [&](CCharEntity* PMember)
+    {
+        return PMember != nullptr && PMember->getStorage(LOC_INVENTORY)->GetFreeSlotsCount() > 0 &&
+               !(rare && charutils::HasItem(PMember, itemId));
+    };
+
+    // First in line for it (the leader's call at the start of the fight).
+    if (const uint32 claimant = claimantOf(members, itemId); claimant != 0)
+    {
+        for (auto* PMember : members)
+        {
+            if (PMember && PMember->id == claimant && canTake(PMember))
+            {
+                g_lootClaims.erase(claimant); // (used: a second copy goes on down the line)
+                return PMember;
+            }
+        }
+    }
+
+    // Gear nobody was first in line for: a member whose job can wear it (an
+    // Aegishjalmr went to a White Mage) - then the leader keeps the rest
+    // (materials, crystals, gear nobody here can use) for the linkshell - or,
+    // holding a Rare one already, the first member who can take it.
+    const uint16 proxy  = LootItemProxy(itemId); // (an abjuration: judged as its armour)
+    const auto*  PJudge = proxy != 0 ? xi::items::lookup(proxy) : PItem;
+    // Who can wear it (an abjuration: its armour) and hasn't got it - the
+    // armour itself, NQ or HQ, Rare too: the abjuration wasted on them. Then
+    // the leader's rules, from worldbots_endgame.lua (councilPick: the fewest
+    // HNM items had, then whose job gets most from its stats - INT and Magic
+    // Attack to the Black Mages, MND to the White Mages - then the gain);
+    // without the script, the fewest had and then the gain here.
+    if (const auto* PEquip = dynamic_cast<const CItemEquipment*>(PJudge))
+    {
+        const uint16 proxyHq = [&]() -> uint16
+        {
+            const auto hq = g_lootProxiesHq.find(itemId);
+            return hq != g_lootProxiesHq.end() ? hq->second : 0;
+        }();
+        std::vector<CCharEntity*> candidates;
+        for (auto* PMember : members)
+        {
+            if (canTake(PMember) && (PEquip->getJobs() & (1 << (static_cast<uint8>(PMember->GetMJob()) - 1))) != 0 &&
+                !(proxy != 0 && charutils::HasItem(PMember, proxy)) && !(proxyHq != 0 && charutils::HasItem(PMember, proxyHq)))
+            {
+                candidates.push_back(PMember);
+            }
+        }
+
+        if (!candidates.empty())
+        {
+            if (auto pick = luautils::detail::findGlobalLuaFunction("xi.worldbots.endgame.councilPick"); pick.valid())
+            {
+                auto ids = ::lua.create_table();
+                for (std::size_t n = 0; n < candidates.size(); ++n)
+                {
+                    ids[n + 1] = candidates[n]->id;
+                }
+                const auto result = pick(itemId, PJudge->getID(), ids);
+                if (result.valid())
+                {
+                    const sol::object chosen = result.get<sol::object>(0);
+                    if (chosen.is<uint32>())
+                    {
+                        const uint32 chosenId = chosen.as<uint32>();
+                        for (auto* PMember : candidates)
+                        {
+                            if (PMember->id == chosenId)
+                            {
+                                return PMember;
+                            }
+                        }
+                    }
+                }
+                else
+                {
+                    sol::error err = result;
+                    ShowError("Loot council: councilPick failed: %s", err.what());
+                }
+            }
+
+            CCharEntity* PBest    = nullptr;
+            int32        bestHad  = 0;
+            float        bestGain = 0.0f;
+            for (auto* PMember : candidates)
+            {
+                const int32 had  = charutils::GetCharVar(PMember, "[WB]HnmLoot");
+                const float gain = IsBotEntity(PMember) ? EvaluateBotGearItem(PMember->id, PJudge->getID()) : 0.0f;
+                if (PBest == nullptr || had < bestHad || (had == bestHad && gain > bestGain))
+                {
+                    PBest    = PMember;
+                    bestHad  = had;
+                    bestGain = gain;
+                }
+            }
+            return PBest;
+        }
+    }
+
+    // The leader keeps the rest for the linkshell - not one of its own shares.
+    if (counts != nullptr)
+    {
+        *counts = false;
+    }
+    for (auto* PMember : members)
+    {
+        if (PMember && PMember->id == it->second.leaderId && canTake(PMember))
+        {
+            return PMember;
+        }
+    }
+    for (auto* PMember : members)
+    {
+        if (canTake(PMember))
+        {
+            return PMember;
+        }
+    }
+    return nullptr;
+}
 
 void SetBotLootClaim(uint32 charId, uint16 itemId, uint32 seconds)
 {
@@ -1194,7 +1372,7 @@ auto IsBotCasting(uint32 charId) -> bool
     return PChar != nullptr && PChar->PAI->IsCurrentState<CMagicState>();
 }
 
-void SetBotFlank(uint32 charId, uint32 seconds)
+void SetBotFlank(uint32 charId, uint32 seconds, float angleDegrees)
 {
     auto* PChar = liveBot(charId);
     if (PChar == nullptr)
@@ -1204,7 +1382,7 @@ void SetBotFlank(uint32 charId, uint32 seconds)
 
     if (auto* controller = dynamic_cast<CWorldBotController*>(PChar->PAI->GetController()))
     {
-        controller->SetFlank(std::chrono::seconds(seconds));
+        controller->SetFlank(std::chrono::seconds(seconds), angleDegrees * 3.14159265f / 180.0f);
     }
 }
 

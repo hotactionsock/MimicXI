@@ -258,9 +258,29 @@ local function forgetParty(record)
     parties[record.leaderId]  = nil
 end
 
+local adoptEngineParty
+
+-- A party formed for it from outside (worldbots_endgame.lua FormBotParty):
+-- drop whatever record each member still had (Raubahn's from the last camp
+-- named Khorus leader - so he went to "meet the party" and dropped the camp)
+-- and read the new one from the engine.
+function party.refreshFromEngine(charIds, now)
+    for _, id in ipairs(charIds) do
+        local stale = partyOf(id)
+        if stale then
+            forgetParty(stale)
+        end
+    end
+    local record = charIds[1] and adoptEngineParty(charIds[1], now) or nil
+    if record then
+        record.noSync = true -- (endgame parties: everyone at their own level)
+    end
+    return record
+end
+
 -- Rebuilds a record from the engine party (after a script reload, or a party
 -- the matchmaker didn't make - e.g. a GM-formed one).
-local function adoptEngineParty(charId, now)
+adoptEngineParty = function(charId, now)
     local engine = GetBotParty(charId)
     if engine == nil then
         return nil
@@ -438,7 +458,11 @@ end
 -- what its lowest member can stand up to.
 function party.huntLevel(bot, charId, now)
     local record = party.get(bot, charId, now)
-    return record and record.level or bot:getMainLvl()
+    local level  = record and record.level or bot:getMainLvl()
+    -- Its sponsor sent it to train in a zone below it: hunt as the zone's level.
+    local campaign = xi.worldbots.campaign
+    local zoneLevel = record == nil and campaign and campaign.zoneHuntLevel and campaign.zoneHuntLevel(bot, bot:getZoneID())
+    return zoneLevel and math.min(level, zoneLevel) or level
 end
 
 local function rollWantSize(level)
@@ -502,9 +526,11 @@ end
 function party.maybeSeek(bot, charId, now)
     local state = xi.worldbots.internal and xi.worldbots.internal.getState(charId, now)
     if
+        (xi.worldbots.testers and xi.worldbots.testers.is(charId)) or -- a tester: only the parties a test puts it in
         (state and now < (state.noPartyUntil or 0)) or -- its sponsor took it out of one
         (state and state.bcnmPlan) or -- on its way to buy a battlefield orb (worldbots_bcnm.lua)
         (xi.worldbots.bcnm and xi.worldbots.bcnm.busy(charId)) or
+        (xi.worldbots.endgame and xi.worldbots.endgame.busy and xi.worldbots.endgame.busy(charId)) or -- called to its linkshell's event
         (state and state.goal and state.goal.kind == 'craft') or -- off to craft (worldbots_craft.lua)
         (xi.worldbots.campaign and not xi.worldbots.campaign.allowsParty(bot)) or
         bot:getPartySize() > 1 or
@@ -846,6 +872,7 @@ local function recruit(record, list, now)
         if
             seekers[c.charId] and
             not (xi.worldbots.bcnm and xi.worldbots.bcnm.busy(c.charId)) and
+            not (xi.worldbots.endgame and xi.worldbots.endgame.busy and xi.worldbots.endgame.busy(c.charId)) and
             not (c.mentor and mentored) and
             levelFits(c, low, high, PARTY_FORM_RANGE) and
             hopsBetween(leaderBot:getZoneID(), c.zoneId) <= PARTY_MAX_HOPS
@@ -942,6 +969,9 @@ function party.matchmake(now)
             bot == nil or
             bot:getPartySize() > 1 or
             (xi.worldbots.campaign and not xi.worldbots.campaign.allowsParty(bot)) or
+            -- Called to a linkshell event since it started looking (Gentiana,
+            -- called for Simurgh, was formed into a battlefield party).
+            (xi.worldbots.endgame and xi.worldbots.endgame.busy and xi.worldbots.endgame.busy(id)) or
             now >= s.since + (s.level >= PARTY_FIRST_LEVEL and SEEK_TIMEOUT_SEC_13 or SEEK_TIMEOUT_SEC)
         then
             seekers[id] = nil
@@ -1034,6 +1064,54 @@ function party.disbandAll(now, zoneId)
 end
 
 -- Breaks the party up and sends everyone back to their own goals.
+-- Its sponsor's "leave party" (the website): out of it now, or - mid-fight -
+-- as soon as the fight is over (worldbots.lua calls this again then), and no
+-- new party for 30 minutes either way. A party the bots' record has but the
+-- engine doesn't (or the other way round) counts. Returns 'left',
+-- 'after_fight' or 'none'.
+function party.sponsorLeave(bot, charId, now)
+    local api   = xi.worldbots.internal
+    local state = api.getState(charId, now)
+    party.stopSeeking(charId)
+    if state then
+        state.noPartyUntil = now + 30 * 60
+    end
+
+    local inEngine = bot:getPartySize() > 1 or GetBotParty(charId) ~= nil
+    local record   = partyOf(charId)
+    if not inEngine and record == nil then
+        if state then
+            state.leavePartyAfterFight = nil
+        end
+        return 'none'
+    end
+
+    if bot:isEngaged() then
+        if state then
+            state.leavePartyAfterFight = true
+        end
+        return 'after_fight'
+    end
+
+    if state then
+        state.leavePartyAfterFight = nil
+    end
+    record = record or (inEngine and party.get(bot, charId, now)) or nil
+    if record and record.leaderId == charId then
+        party.disband(record, now, 'their sponsor asked')
+    else
+        if record then
+            xi.worldbots.log.leftParty(bot, "at its sponsor's request", math.floor((now - (record.formedAt or now)) / 60))
+            forgetParty(record)
+        end
+        LeaveBotParty(charId)
+    end
+    if state and state.goal and (state.goal.kind == 'party' or state.goal.kind == 'level') then
+        state.goal = nil -- (a fresh, solo goal)
+    end
+    return 'left'
+end
+
 function party.disband(record, now, reason)
     local api     = xi.worldbots.internal
 
@@ -1364,6 +1442,12 @@ end
 
 -- Leader housekeeping: session over, or levels drifted too far apart.
 local function leaderCheck(record, now)
+    -- A linkshell event's party (worldbots_endgame.lua): together for that,
+    -- whatever the levels or the time - the event ends it.
+    if xi.worldbots.endgame and xi.worldbots.endgame.inEvent and xi.worldbots.endgame.inEvent(record.leaderId) then
+        return
+    end
+
     local good = goingWell(record, now)
     if good then
         -- At least an hour together, and on past the planned end while it stays good.
@@ -1890,6 +1974,15 @@ function party.syncStep(bot, charId, state, now)
         record = nil
     end
 
+    -- Nor in a linkshell event, or a party put together for endgame (noSync):
+    -- each goes as its own level (worldbots_endgame.lua) - never synced down.
+    if
+        (xi.worldbots.endgame and xi.worldbots.endgame.inEvent and xi.worldbots.endgame.inEvent(charId)) or
+        (record and record.noSync)
+    then
+        record = nil
+    end
+
     if record then
         local low
         low, lowestId = lowestTrueLevel(record.leaderId)
@@ -1900,7 +1993,9 @@ function party.syncStep(bot, charId, state, now)
 
     -- Re-applied every check (a no-op when already right), so a cap that came
     -- off - say on being knocked out - goes straight back on.
-    if want ~= 0 or state.partySync then
+    -- (Also when it's still synced but no longer remembers it - state is
+    -- reset on a zone change: KA's team was teleported in, stuck at 69.)
+    if want ~= 0 or state.partySync or (want == 0 and (GetBotTrueLevel(charId) or 0) > bot:getMainLvl()) then
         SetBotLevelSync(charId, want)
     end
 
@@ -2056,6 +2151,51 @@ end
 local ASSIST_CHECK_SEC   = 1
 local PARTY_ENGAGE_RANGE = 25 -- engage from here (the engine allows < 30); further = walk in first
 
+-- In an alliance (Dynamis, an HNM): a mob on one of the other parties -
+-- the nearest within reach of this bot - when nothing is on its own party.
+-- (FindBotPartyThreat only looks at its own party: in Dynamis each party
+-- fought its own pulls while a mob chewed on the next party along.)
+local function allianceThreat(bot, charId)
+    local leaders = GetBotAlliance and GetBotAlliance(charId) or {}
+    if #leaders < 2 then
+        return nil
+    end
+
+    local mine = {}
+    for _, m in ipairs(GetBotParty(charId) or {}) do
+        mine[m.charId] = true
+    end
+
+    local zoneId, bx, bz = bot:getZoneID(), bot:getXPos(), bot:getZPos()
+    local best, seen = nil, {}
+    for _, leaderId in ipairs(leaders) do
+        if not mine[leaderId] then
+            for _, m in ipairs(GetBotParty(leaderId) or {}) do
+                if not m.dead and m.zoneId == zoneId then
+                    local att = FindBotAttacker(m.charId)
+                    -- (or what that party's leader is fighting: the alliance's
+                    -- one target - an HNM - whoever it's hitting right now)
+                    if att == nil and m.isLeader and m.engaged and (m.targetId or 0) > 0 then
+                        local mob = GetMobByID(m.targetId)
+                        if mob and mob:isAlive() and mob:getZoneID() == zoneId then
+                            att = { mobId = m.targetId, x = mob:getXPos(), y = mob:getYPos(), z = mob:getZPos() }
+                        end
+                    end
+                    if att and not seen[att.mobId] then
+                        seen[att.mobId] = true
+                        local d = math.sqrt((att.x - bx) ^ 2 + (att.z - bz) ^ 2)
+                        if d <= ASSIST_RANGE_YALMS and (best == nil or d < best.distance) then
+                            best = { mobId = att.mobId, x = att.x, y = att.y, z = att.z, distance = d, alliance = true }
+                        end
+                    end
+                end
+            end
+        end
+    end
+
+    return best
+end
+
 function party.assistStep(bot, charId, state, now)
     if bot:getPartySize() <= 1 then
         state.assistUntil = nil
@@ -2078,7 +2218,15 @@ function party.assistStep(bot, charId, state, now)
 
     local threat = FindBotPartyThreat(charId, ASSIST_RANGE_YALMS)
     if threat == nil then
-        return false
+        -- Nothing on its own party: help the rest of the alliance - unless
+        -- it's busy on a fight already.
+        if bot:isEngaged() then
+            return false
+        end
+        threat = allianceThreat(bot, charId)
+        if threat == nil then
+            return false
+        end
     end
 
     -- The puller is bringing that one to camp: wait for it here.
@@ -2185,8 +2333,15 @@ function party.step(bot, charId, state, now, moving)
 
     if record.leaderId == charId then
         -- An NM camp picked before the party formed (or by older code): drop
-        -- it - the party's here for EXP - and pick a camp for everyone.
-        if state.goal and state.goal.kind == 'nm' then
+        -- it - the party's here for EXP - and pick a camp for everyone. Not one
+        -- the party is out for: a sponsor's chosen NM (nm.campChosen takes the
+        -- party along) or a linkshell event's (worldbots_endgame.lua) - both
+        -- were being dropped the moment they started.
+        if
+            state.goal and state.goal.kind == 'nm' and
+            not (state.goal.nm and state.goal.nm.chosen) and
+            not (xi.worldbots.endgame and xi.worldbots.endgame.inEvent and xi.worldbots.endgame.inEvent(charId))
+        then
             state.goal = nil
         end
 

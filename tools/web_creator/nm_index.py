@@ -24,6 +24,8 @@ _NOT_HUNTABLE = {'battlefield', 'event', 'fished', 'called'}
 _lock = threading.Lock()
 _index = None  # [{'id', 'name', 'zone_id', 'zone', 'min', 'max', 'key', 'drops'}]
 _items = None  # item id -> {'item_id', 'name', 'key', 'nms': [{nm..., 'chance'}]}
+_all = None    # every huntable mob with drops, NMs included ('nm' True/False) - the wishlist's search
+_all_items = None  # item id -> as _items, from any of them ('nms' holds mobs, each with 'nm')
 
 # Drop chance words in the zone data, best first (for sorting and labels).
 CHANCES = ['always', 'very_common', 'common', 'uncommon', 'rare', 'very_rare', 'super_rare', 'ultra_rare']
@@ -111,7 +113,7 @@ def _timed_by_script(folder):
     return timed
 
 
-def _build(zone_ids):
+def _build(zone_ids, want_all=False):
     out = []
     for folder in sorted(os.listdir(_DATA)):
         zone_id = zone_ids.get(folder.lower())
@@ -128,20 +130,25 @@ def _build(zone_ids):
 
         nms = {}
         drops = {}
+        notorious_of = {}
         timed = None
         for name, t in (mobs.get('templates') or {}).items():
             t = t or {}
             types = set(_as_list(t.get('type')))
             spawn_types = set(_as_list(((t.get('attributes') or {}).get('spawn') or {}).get('type')))
-            if 'notorious' not in types or types & _NOT_HUNTABLE:
+            notorious = 'notorious' in types
+            if types & _NOT_HUNTABLE or not (notorious or want_all):
                 continue
-            if 'scripted' in spawn_types:
+            if not notorious and ('scripted' in spawn_types or not _drops_of(t)):
+                continue  # (an ordinary mob: only ones that spawn by themselves, and drop something)
+            if notorious and 'scripted' in spawn_types:
                 if timed is None:
                     timed = _timed_by_script(folder)
                 if name.lower() not in timed:
                     continue  # a forced pop
             if True:
                 nms[name] = None
+                notorious_of[name] = notorious
                 # Its drop table: [(item name, chance word)].
                 drops[name] = _drops_of(t)
 
@@ -156,7 +163,7 @@ def _build(zone_ids):
             if entry is None:
                 nms[name] = {'id': mob_id, 'name': name.replace('_', ' '), 'zone_id': zone_id,
                              'zone': folder.replace('_', ' ').title(), 'min': lo, 'max': hi,
-                             'drops': drops.get(name, [])}
+                             'drops': drops.get(name, []), 'nm': notorious_of.get(name, True)}
             else:
                 entry['id'] = min(entry['id'], mob_id)
                 entry['min'] = min(entry['min'], lo)
@@ -179,6 +186,68 @@ def index(cur):
             zone_ids = {(name or '').lower(): zid for zid, name in cur.fetchall()}
             _index = _build(zone_ids)
         return _index
+
+
+def all_mobs(cur):
+    """Every huntable mob that drops something, NMs included (built on first use)."""
+    global _all
+    with _lock:
+        if _all is None:
+            cur.execute('SELECT zoneid, name FROM zone_settings')
+            zone_ids = {(name or '').lower(): zid for zid, name in cur.fetchall()}
+            _all = _build(zone_ids, want_all=True)
+        return _all
+
+
+def all_items(cur):
+    """Every item any huntable mob drops, with the mobs that drop it (NM or not)."""
+    global _all_items
+    mobs = all_mobs(cur)
+    with _lock:
+        if _all_items is None:
+            names = sorted({item for e in mobs for item, _ in e['drops']})
+            ids = {}
+            for i in range(0, len(names), 500):
+                chunk = names[i:i + 500]
+                cur.execute('SELECT itemid, name FROM item_basic WHERE name IN (%s)' % ','.join('?' * len(chunk)), tuple(chunk))
+                ids.update({name: item_id for item_id, name in cur.fetchall()})
+            built = {}
+            for e in mobs:
+                for item, chance in e['drops']:
+                    item_id = ids.get(item)
+                    if item_id is None:
+                        continue
+                    entry = built.setdefault(item_id, {'item_id': item_id, 'name': _item_label(item), 'key': _item_label(item).lower(), 'nms': []})
+                    entry['nms'].append({'id': e['id'], 'name': e['name'], 'zone_id': e['zone_id'], 'zone': e['zone'],
+                                         'min': e['min'], 'max': e['max'], 'chance': chance, 'nm': e['nm']})
+            for entry in built.values():
+                entry['nms'].sort(key=lambda n: (CHANCES.index(n['chance']) if n['chance'] in CHANCES else 99, n['min']))
+            _all_items = built
+        return _all_items
+
+
+def search_all_items(cur, query, limit=15, per_item=8):
+    """As search_items, from any mob (the wishlist): "shikaree" -> the ring and who drops it."""
+    q = ' '.join(str(query or '').lower().replace('_', ' ').split())
+    if len(q) < 2:
+        return []
+    hits = [e for e in all_items(cur).values() if q in e['key']]
+    hits.sort(key=lambda e: (not e['key'].startswith(q), e['name']))
+    return [{'item_id': e['item_id'], 'name': e['name'], 'nms': e['nms'][:per_item], 'more': max(0, len(e['nms']) - per_item)}
+            for e in hits[:limit]]
+
+
+def drops_any(cur, mob_id, item_id):
+    """Does this mob (any of its spawn points' entry, NM or not) drop this item?"""
+    entry = all_items(cur).get(item_id)
+    return entry is not None and any(n['id'] == mob_id for n in entry['nms'])
+
+
+def find_any(cur, mob_id):
+    for e in all_mobs(cur):
+        if e['id'] == mob_id:
+            return e
+    return None
 
 
 def _item_label(raw):

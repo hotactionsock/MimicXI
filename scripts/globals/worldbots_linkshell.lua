@@ -13,7 +13,7 @@
 --             leader and sociable ones most often) may invite a bot it
 --             likes, never one someone inside can't stand. Endgame
 --             linkshells (members averaging 50+) recruit high-level bots
---             they barely know. Size cap by that level: 8 / 12 / 18 / 30
+--             they barely know. Size cap by that level: 12 / 20 / 30 / 50
 --   joining - a bot without a linkshell joins one where it has a good friend
 --             and either gets on with most members online (up to 5) or well
 --             with the leader (online members only: an offline one's side
@@ -107,7 +107,7 @@ local POACH_UNHAPPY      = 0.25 -- ...plus this if it isn't getting on with its 
 local POACH_MIN_SIZE     = 3
 local POACH_SETTLE_SEC   = 24 * 3600
 local POACH_COOLDOWN_SEC = 6 * 3600
-local SIZE_CAPS       = { { 30, 8 }, { 50, 12 }, { 70, 18 }, { 999, 30 } } -- { average level below, member cap }
+local SIZE_CAPS       = { { 30, 12 }, { 50, 20 }, { 70, 30 }, { 999, 50 } } -- { average level below, member cap }
 -- Officers: the founders, then one more for every OFFICER_PER members - the
 -- member the leader likes most. Only officers and the leader invite.
 local OFFICER_PER     = 5
@@ -144,6 +144,10 @@ local NOUNS =
 
 -- The linkshell's name: every number up to #ADJECTIVES * #NOUNS gets its own.
 function linkshell.name(id)
+    if xi.worldbots.testers and xi.worldbots.testers.isShell(id) then
+        return 'Testers' -- (worldbots_testers.lua; linkshells.py names it the same)
+    end
+
     local k = math.max(0, (id or 1) - 1)
     local n = #ADJECTIVES
     local adj  = k % n
@@ -482,6 +486,11 @@ local function removeMember(shell, charId)
     reg.of[charId] = nil
     SetServerVariable('WB_LSM_' .. charId, 0)
     SetServerVariable('WB_LSJ_' .. charId, 0)
+
+    -- Its HNM mark, attendance and any call go with it (worldbots_endgame.lua).
+    if xi.worldbots.endgame and xi.worldbots.endgame.onLeft then
+        xi.worldbots.endgame.onLeft(charId)
+    end
 end
 
 -- (A leader isn't also an officer.)
@@ -633,8 +642,11 @@ end
 
 local function onlineBots()
     local list = {}
+    local testers = xi.worldbots.testers
     for _, b in ipairs(GetBotList() or {}) do
-        if b.spawned then
+        -- (Testers - worldbots_testers.lua - never join, leave, found or get
+        -- invited: their linkshell is fixed.)
+        if b.spawned and not (testers and testers.is(b.charId)) then
             local bot = GetPlayerByID(b.charId)
             if bot then
                 table.insert(list, { charId = b.charId, bot = bot })
@@ -1109,12 +1121,15 @@ function linkshell.manage(now)
 
     for _, id in ipairs(ids) do
         local shell = reg.shells[id]
+        if xi.worldbots.testers and xi.worldbots.testers.isShell(id) then
+            shell = nil -- (the testers' linkshell: nobody kicked, promoted or invited)
+        end
         if shell then
             kick(shell)
         end
 
         shell = reg.shells[id] -- (a kick can break a small one up)
-        if shell then
+        if shell and not (xi.worldbots.testers and xi.worldbots.testers.isShell(id)) then
             promote(shell)
             recruit(shell, online, now)
         end

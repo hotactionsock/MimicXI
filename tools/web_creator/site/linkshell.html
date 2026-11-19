@@ -40,13 +40,77 @@
       const id = parseInt(new URLSearchParams(location.search).get("id"), 10);
       const root = document.getElementById("ls-root");
 
+      // Endgame (worldbots_endgame.lua): HNM roster size, the bank, the next
+      // event and allied linkshells.
+      // A posted night: weekday, date and time (the viewer's clock), and how far off.
+      function nightTime(at) {
+        const d = new Date(at * 1000);
+        const when = d.toLocaleString(undefined, { weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
+        const mins = Math.round((at - Date.now() / 1000) / 60);
+        const off = mins <= 0 ? "now" : mins < 60 ? `in ${mins} min` : mins < 48 * 60 ? `in ${Math.round(mins / 60)} h` : `in ${Math.round(mins / 1440)} days`;
+        return `${B.esc(when)} <span class="console-meta">(${off})</span>`;
+      }
+
+      // The NM board: each endgame NM - up, due when, or its placeholders up -
+      // and whether this linkshell could take it on (and if not, why).
+      function nmStateText(n) {
+        if (n.state === "up") return `<span class="nm-state is-up">up now</span>`;
+        if (n.state === "hq_up") return `<span class="nm-state is-up">${B.esc(n.hq || "its HQ")} is up</span>`;
+        if (n.state === "pops_now") return `<span class="nm-state is-up">can be popped now</span>`;
+        if (n.state === "event") return `<span class="console-meta">any night</span>`;
+        if (n.state === "weather") return `<span class="nm-state">window open - waiting on a dust storm</span>`;
+        if (n.state === "due" && n.due) {
+          const mins = Math.round((n.due - Date.now() / 1000) / 60);
+          return `<span class="nm-state is-timer">${mins <= 0 ? "any moment" : mins < 90 ? `due in ${mins} min` : `due in ${Math.round(mins / 60)} h`}</span>`;
+        }
+        return `<span class="nm-state">no timer known</span>`;
+      }
+
+      function nmBoardHtml(nms) {
+        if (!(nms || []).length) return "";
+        return `
+          <div class="ls-eg-row ls-eg-label">Endgame: NMs, Dynamis and KSNMs</div>
+          <table class="ls-nm-board">
+            <tbody>${nms.map(n => `
+              <tr class="${n.feasible ? "is-feasible" : ""}">
+                <td><strong>${B.esc(n.name)}</strong> <span class="console-meta">${B.esc(n.zone || "")}</span></td>
+                <td>${nmStateText(n)}</td>
+                <td class="console-meta">${B.esc(n.needs)}</td>
+                <td>${n.feasible == null ? "" : n.feasible ? `<span class="party-tag is-called">Ready</span>` : `<span class="console-meta">${B.esc(n.why || "")}</span>`}</td>
+              </tr>`).join("")}</tbody>
+          </table>`;
+      }
+
+      function endgameHtml(eg) {
+        if (!eg) return "";
+        const bank = eg.bank || {};
+        const coins = (bank.bills || 0) + (bank.coins || 0) + (bank.shells || 0);
+        const ev = eg.event;
+        return `
+          <h2 class="section-label">Endgame</h2>
+          <div class="ls-endgame">
+            <div class="ls-eg-row"><span class="ls-eg-num">${eg.hnm || 0}</span> HNM members <span class="console-meta">(a main at 75)</span>
+              · <span class="ls-eg-num">${eg.ready || 0}</span> ready for endgame <span class="console-meta">(66+)</span></div>
+            <div class="ls-eg-row">Bank: <span class="ls-eg-num">${(bank.gil || 0).toLocaleString()}</span> gil${coins ? ` · ${coins.toLocaleString()} Dynamis currency` : ""}</div>
+            <div class="ls-eg-row">${ev
+              ? `Next: <strong>${B.esc(ev.type)}</strong> ${ev.at > Date.now() / 1000 ? `in ${Math.max(1, Math.round((ev.at - Date.now() / 1000) / 60))} min` : "now"}${ev.ally ? ` with ${B.esc(ev.ally)}` : ""} · ${ev.called} called`
+              : `<span class="console-meta">Nothing planned yet.</span>`}</div>
+            <div class="ls-eg-row ls-eg-nights"><span class="ls-eg-label">Endgame nights</span>${(eg.nights || []).length
+              ? (eg.nights || []).map(n => `<span class="ls-eg-night"><time>${nightTime(n.at)}</time> <strong>${B.esc(n.plan)}</strong>${n.target ? ` - likely ${B.esc(n.target)}` : ""}${n.one_off ? ` <span class="console-meta">(one-off)</span>` : ""}</span>`).join("")
+              : `<span class="console-meta">None posted.</span>`}</div>
+            ${nmBoardHtml(eg.nms)}
+            ${(eg.allies || []).length ? `<div class="ls-eg-row">Allies: ${eg.allies.map(a => `<a href="linkshell.html?id=${a.id}"${a.color ? ` style="color:${B.esc(a.color)}"` : ""}>${B.esc(a.name)}</a>`).join(", ")}</div>` : ""}
+          </div>`;
+      }
+
       function member(m) {
         return `
           <li class="ls-member">
             ${B.avatar(m, "board-avatar")}
             <span class="board-who">
-              <span class="ls-name-row"><a class="board-name" href="bot.html?id=${m.charid}">${B.esc(m.name)}</a>${m.leader ? `<span class="party-tag is-leader">Leader</span>` : m.officer ? `<span class="party-tag is-officer">Officer</span>` : ""}</span>
+              <span class="ls-name-row"><a class="board-name" href="bot.html?id=${m.charid}">${B.esc(m.name)}</a>${m.leader ? `<span class="party-tag is-leader">Leader</span>` : m.officer ? `<span class="party-tag is-officer">Officer</span>` : ""}${m.hnm ? `<span class="party-tag is-hnm" title="Marked HNM by the leader: a main at 75 - endgame comes first">HNM</span>` : ""}${m.called ? `<span class="party-tag is-called" title="Called to the linkshell's next event">Called</span>` : ""}</span>
               <span class="board-sub"><span class="job-chip" data-job="${B.esc(m.main_abbr || "")}">${B.esc(m.main_abbr || "?")}</span> ${m.main_level} · ${(m.achievement_score || 0).toLocaleString()} achievement points · joined ${B.ago(m.joined)}</span>
+              ${(m.mains || []).length ? `<span class="board-sub ls-mains" title="Main jobs - the ones it plays for the linkshell">Mains: ${m.mains.map(j => `<span class="job-chip" data-job="${B.esc(j)}">${B.esc(j)}</span>`).join(" ")}${m.standing ? ` · standing ${m.standing}` : ""}</span>` : ""}
             </span>
             <span class="ls-where"><span class="bot-presence ${m.online ? "is-online" : ""}"></span><span class="ls-zone">${m.online ? B.esc(m.zone) : "Resting"}</span></span>
           </li>`;
@@ -129,6 +193,7 @@
               <div class="ls-tabs" role="tablist">
                 <button type="button" class="filter-chip" role="tab" data-ls-tab="members">Members <span class="ls-tab-count">${ls.members}</span></button>
                 <button type="button" class="filter-chip" role="tab" data-ls-tab="prospects">Potential members <span class="ls-tab-count">${ready}${close ? ` + ${close}` : ""}</span></button>
+                <a class="filter-chip ls-events-link" href="linkshell-events.html?id=${id}">Events &amp; loot &rarr;</a>
               </div>
               <ul class="ls-members" data-ls-pane="members">${(ls.member_list || []).map(member).join("")}</ul>
               <div data-ls-pane="prospects" hidden>
@@ -141,6 +206,7 @@
               </div>
             </section>
             <section>
+              ${endgameHtml(ls.endgame)}
               ${(ls.rivals || []).length ? `
               <h2 class="section-label">Rivalries</h2>
               <ul class="ls-rivals">${ls.rivals.map(r => `

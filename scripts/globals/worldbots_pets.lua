@@ -713,8 +713,8 @@ function pup.act(bot, charId, state, now, ready)
         return true
     end
 
-    -- Maneuvers: a couple up, never once it has overloaded.
-    if not bot:hasStatusEffect(xi.effect.OVERLOAD) and maneuversUp(bot) < MANEUVERS_MAX then
+    -- Maneuvers: a couple up (its sponsor's, if chosen), never once it has overloaded.
+    if not bot:hasStatusEffect(xi.effect.OVERLOAD) and maneuversUp(bot) < pets.maneuversWanted(bot) then
         local list = pets.roleManeuvers and pets.roleManeuvers(bot) or {}
         for _, name in ipairs(list) do
             if bot:countEffect(xi.effect[name]) == 0 and use(bot, charId, ready, name, now) then
@@ -760,6 +760,42 @@ local FIT_VAR             = '[WB]AutoFit'    -- role * 100 + level at the last f
 
 local ROLES = { 'tank', 'melee', 'ranged', 'healer', 'nuker' }
 local ROLE_INDEX = { tank = 1, melee = 2, ranged = 3, healer = 4, nuker = 5 }
+
+-- Its sponsor's automaton (the website's Automaton controls; 0 = its own
+-- choice): role, head (enum 1-6), frame (enum 0x20-0x23), up to 12
+-- attachments (item ids, in fitting order) and up to 3 maneuvers (1-8, in
+-- ALL_MANEUVERS order). SPON_SIG changes with every save: a fitting older
+-- than it (FIT_SIG_VAR) sends it back to Shamarhaan.
+local SPON = { role = '[WB]SAutoRole', head = '[WB]SAutoHead', frame = '[WB]SAutoFrame', att = '[WB]SAutoAtt', man = '[WB]SAutoMan' }
+local SPON_SIG    = '[WB]SAutoSig'
+local FIT_SIG_VAR = '[WB]AutoFitSig'
+
+local function sponsorAttachments(bot)
+    local parts = xi.worldbots.automatonParts
+    local byId  = {}
+    for name, a in pairs(parts and parts.attachments or {}) do
+        byId[a.id] = name
+    end
+    local list = {}
+    for n = 1, 12 do
+        local name = byId[bot:getCharVar(SPON.att .. n)]
+        if name then
+            table.insert(list, name)
+        end
+    end
+    return list
+end
+
+local function sponsorManeuvers(bot)
+    local list = {}
+    for n = 1, 3 do
+        local name = ALL_MANEUVERS[bot:getCharVar(SPON.man .. n)]
+        if name then
+            table.insert(list, name)
+        end
+    end
+    return list
+end
 
 -- Head / frame (enum values) per role, and the level the better head needs.
 local BODIES =
@@ -819,7 +855,17 @@ local ROLE_MANEUVERS =
 }
 
 function pets.roleManeuvers(bot)
+    local mine = sponsorManeuvers(bot)
+    if #mine > 0 then
+        return mine -- its sponsor's, in order
+    end
     return ROLE_MANEUVERS[pets.fittedRole(bot)] or ROLE_MANEUVERS.harlequin
+end
+
+-- How many maneuvers it keeps up: its sponsor's count (up to 3), else MANEUVERS_MAX.
+function pets.maneuversWanted(bot)
+    local n = #sponsorManeuvers(bot)
+    return n > 0 and math.min(3, n) or MANEUVERS_MAX
 end
 
 -- The role it was last fitted for (FIT_VAR), or harlequin.
@@ -841,6 +887,10 @@ end
 
 -- The role it wants for its automaton.
 local function wantedRole(bot)
+    local chosen = ROLES[bot:getCharVar(SPON.role)]
+    if chosen then
+        return chosen -- its sponsor's
+    end
     if pupLevel(bot) < WORKSHOP_MIN_LEVEL then
         return 'tank'
     end
@@ -884,7 +934,8 @@ function pets.wantsWorkshop(bot, charId, state, now)
     local fit       = bot:getCharVar(FIT_VAR)
     local fitRole   = ROLES[math.floor(fit / 100)]
     local fitLevel  = fit % 100
-    return fitRole ~= wantedRole(bot) or level >= fitLevel + WORKSHOP_LEVELS
+    return fitRole ~= wantedRole(bot) or level >= fitLevel + WORKSHOP_LEVELS or
+           bot:getCharVar(SPON_SIG) ~= bot:getCharVar(FIT_SIG_VAR) -- (its sponsor changed it)
 end
 
 -- So far behind that it's worth leaving a party for (worldbots_party.lua):
@@ -925,6 +976,15 @@ function pets.workshop(bot, charId, state, now)
     local head  = (body.headLevel and level < body.headLevel) and body.early or body.head
     local frame = body.frame
     local spent = 0
+    -- Its sponsor's head, frame and attachments, where chosen.
+    if bot:getCharVar(SPON.head) > 0 then
+        head = bot:getCharVar(SPON.head)
+    end
+    if bot:getCharVar(SPON.frame) > 0 then
+        frame = bot:getCharVar(SPON.frame)
+    end
+    local chosenKit = sponsorAttachments(bot)
+    local kit       = #chosenKit > 0 and chosenKit or KITS[role]
 
     -- The automaton has to be put away to be refitted.
     if bot:getPet() then
@@ -952,9 +1012,10 @@ function pets.workshop(bot, charId, state, now)
 
     -- Attachments for the role it can use at this level, best first.
     local budget = math.max(0, xi.worldbots.shop and xi.worldbots.shop.budget(bot) or 0)
-    for _, name in ipairs(KITS[role]) do
+    for _, name in ipairs(kit) do
         local a = parts.attachments[name]
-        if a and level >= tierLevel(a.price) and not bot:hasAttachment(a.id) and a.price <= budget - spent then
+        -- (Its sponsor's picks at any level; its own kit a tier at a time.)
+        if a and (#chosenKit > 0 or level >= tierLevel(a.price)) and not bot:hasAttachment(a.id) and a.price <= budget - spent then
             if bot:unlockAttachment(a.id) then
                 bot:delGil(a.price)
                 spent = spent + a.price
@@ -1002,7 +1063,7 @@ function pets.workshop(bot, charId, state, now)
     end
 
     local lines = {}
-    for _, name in ipairs(KITS[role]) do
+    for _, name in ipairs(kit) do
         local a = parts.attachments[name]
         if not lines[family(name)] and a and bot:hasAttachment(a.id) then
             lines[family(name)] = true
@@ -1010,11 +1071,12 @@ function pets.workshop(bot, charId, state, now)
         end
     end
 
-    for _, name in ipairs(KITS[role]) do
+    for _, name in ipairs(kit) do
         tryFit(name)
     end
 
     bot:setCharVar(FIT_VAR, ROLE_INDEX[role] * 100 + level)
+    bot:setCharVar(FIT_SIG_VAR, bot:getCharVar(SPON_SIG))
 
     if xi.worldbots.log and xi.worldbots.log.event then
         local headName  = h and h.name:gsub('_head$', ''):gsub('_.*', ''):gsub('^%l', string.upper) or 'Harlequin'

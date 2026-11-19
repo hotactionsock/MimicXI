@@ -35,6 +35,8 @@
 #include "utils/itemutils.h"
 #include "utils/botlog.h"
 #include "utils/botutils.h"
+#include "utils/botcombat.h"
+#include "items/item_equipment.h"
 
 #include <format>
 
@@ -277,6 +279,44 @@ uint8 CTreasurePool::addItem(uint16 ItemID, CBaseEntity* PEntity, std::vector<st
         // Issue RoE event for loot item and issue treasure pool packet
         roeutils::event(ROE_EVENT::ROE_LOOTITEM, member, RoeDatagram("itemid", m_PoolItems[FreeSlotID].ID));
         member->pushPacket<GP_SERV_COMMAND_TROPHY_LIST>(&m_PoolItems[FreeSlotID], PEntity, false);
+    }
+
+    // A linkshell's endgame boss (botutils loot council): awarded now, to whoever
+    // the leader decided - alive or dead, nobody has to lot.
+    if (PEntity != nullptr && m_PoolItems[FreeSlotID].Augments.empty())
+    {
+        bool councilCounts = true;
+        if (auto* PWinner = botutils::LootCouncilWinner(m_Members, PEntity->id, ItemID, &councilCounts))
+        {
+            bool awarded = false;
+            if (auto transaction = ItemClaimTransaction::start(PWinner))
+            {
+                awarded = transaction->give(LOC_INVENTORY, ItemID, 1, Silence::Yes).has_value() && transaction->commit();
+            }
+            if (awarded)
+            {
+                // Counted for fair shares next time (worldbots_endgame.lua loot priority),
+                // and in the linkshell's loot history (its Events tab).
+                // (gear only: crystals and materials the leader banks don't count)
+                // (and not what the leader only keeps for the linkshell)
+                if (councilCounts && (dynamic_cast<const CItemEquipment*>(xi::items::lookup(ItemID)) != nullptr || botutils::LootItemProxy(ItemID) != 0))
+                {
+                    charutils::SetCharVar(PWinner, "[WB]HnmLoot", charutils::GetCharVar(PWinner, "[WB]HnmLoot") + 1);
+                }
+                if (botutils::IsBotEntity(PWinner))
+                {
+                    const auto* PItem = xi::items::lookup(ItemID);
+                    const auto  name  = PItem ? botutils::HumanName(PItem->getName()) : std::string("an item");
+                    botutils::LogBotEvent(PWinner->id, botutils::BotLogLevel::Notable, "linkshell", "ls_loot_awarded",
+                                          std::format("{} was awarded {} by the loot council ({})", PWinner->getName(), name,
+                                                      botutils::HumanName(PEntity->getName())),
+                                          std::format(R"({{"item_id":{},"item":"{}","mob_id":{},"mob":"{}"}})", ItemID, botutils::JsonEscape(name),
+                                                      PEntity->id, botutils::JsonEscape(botutils::HumanName(PEntity->getName()))));
+                }
+                treasureWon(PWinner, FreeSlotID);
+                return m_count;
+            }
+        }
     }
 
     if (memberCount() == 1)

@@ -87,7 +87,7 @@ local function usage(player)
     player:printToPlayer('!worldbot list')
     player:printToPlayer('!worldbot zones - zones holding bots: awake/asleep, and why')
     player:printToPlayer('!worldbot population - bots online vs map.WORLDBOTS_POPULATION, standby and resting')
-    player:printToPlayer('!worldbot sponsor <charid> status|online|rest|hold on/off|campaign <level job lvl|craft name lvl|nm count|zone id hours|treasure count [any|locked|gold]|clear>|job <main> [sub]|job clear|partywith <charid>|ban/unban <charid> [by <name>]')
+    player:printToPlayer('!worldbot sponsor <charid> status|online|rest|hold on/off|noendgame on/off|campaign <level job lvl|craft name lvl|nm count|zone id hours|treasure count [any|locked|gold]|clear>|job <main> [sub]|job clear|partywith <charid>|ban/unban <charid> [by <name>]')
     player:printToPlayer('!worldbot jobs <charid> - career job, current jobs and levels')
     player:printToPlayer('!worldbot career <charid> <job> - set its career job (e.g. PLD or 7)')
     player:printToPlayer('!worldbot party <charid> - its party, roles and camp')
@@ -322,6 +322,124 @@ local function sponsorCommand(player, rest)
         bot:setCharVar('WB_S_HOLD', on and GetSystemTime() or 0)
         campaign.forgetHoldCache()
         player:printToPlayer(string.format('%s: keep online %s.', name, on and 'on' or 'off'))
+    elseif action == 'hnmwish' then
+        -- !worldbot sponsor <charid> hnmwish <boss key> <itemId|0>: its sponsor's
+        -- pick from a boss's drops - its tiebreak in the loot council, after
+        -- fair shares (worldbots_endgame.lua loot priority). 0 clears it.
+        local key, itemId = tokens[3], tonumber(tokens[4] or '')
+        if key == nil or itemId == nil then
+            player:printToPlayer('Usage: !worldbot sponsor <charid> hnmwish <boss key> <itemId|0>')
+            return
+        end
+        if bot == nil then
+            needsOnline()
+            return
+        end
+        bot:setCharVar('WB_S_HNMWISH_' .. key, itemId)
+        player:printToPlayer(string.format('%s: priority item for %s %s.', name, key, itemId > 0 and ('set to ' .. itemId) or 'cleared'))
+    elseif action == 'noendgame' then
+        -- Its campaign comes first: linkshell leaders don't call it to endgame
+        -- events while one is on (worldbots_endgame.lua endgame.protected).
+        local on = tokens[3] == 'on'
+        if tokens[3] ~= 'on' and tokens[3] ~= 'off' then
+            player:printToPlayer('Usage: !worldbot sponsor <charid> noendgame on|off')
+            return
+        end
+
+        if bot == nil then
+            -- (Resting: the website saves the char var itself.)
+            needsOnline()
+            return
+        end
+
+        bot:setCharVar('WB_S_NOEG', on and 1 or 0)
+        player:printToPlayer(string.format('%s: endgame recruitment %s during campaigns.', name, on and 'ignored' or 'allowed'))
+    elseif action == 'automaton' then
+        -- automaton role=<1-5|0> head=<1-6|0> frame=<32-35|0> man=<i,i,i> att=<id,...>:
+        -- its sponsor's automaton (0 / empty = its own choice) - it refits at
+        -- Shamarhaan next time it's free (worldbots_pets.lua).
+        if needsOnline() then
+            return
+        end
+        local kv = {}
+        for i = 3, #tokens do
+            local k, v = tokens[i]:match('^(%a+)=(.*)$')
+            if k then
+                kv[k] = v
+            end
+        end
+        local function num(v, lo, hi)
+            local n = tonumber(v or '0') or 0
+            return (n >= lo and n <= hi) and n or 0
+        end
+        bot:setCharVar('[WB]SAutoRole', num(kv.role, 1, 5))
+        bot:setCharVar('[WB]SAutoHead', num(kv.head, 1, 6))
+        bot:setCharVar('[WB]SAutoFrame', num(kv.frame, 32, 35))
+        local mans, atts = {}, {}
+        for v in (kv.man or ''):gmatch('%d+') do
+            table.insert(mans, num(v, 1, 8))
+        end
+        for v in (kv.att or ''):gmatch('%d+') do
+            table.insert(atts, tonumber(v))
+        end
+        for n = 1, 3 do
+            bot:setCharVar('[WB]SAutoMan' .. n, mans[n] or 0)
+        end
+        for n = 1, 12 do
+            bot:setCharVar('[WB]SAutoAtt' .. n, atts[n] or 0)
+        end
+        bot:setCharVar('[WB]SAutoSig', bot:getCharVar('[WB]SAutoSig') + 1)
+        local state = xi.worldbots.internal.getState(charId, GetSystemTime())
+        if state then
+            state.workshopAt = 0 -- (to Shamarhaan when next free)
+        end
+        player:printToPlayer(string.format('%s: automaton set (%d attachment%s, %d maneuver%s) - it refits at Shamarhaan when next free.',
+            name, #atts, #atts == 1 and '' or 's', #mans, #mans == 1 and '' or 's'))
+    elseif action == 'queue' then
+        -- queue <campaign...> | queue remove <n> | queue clear: campaigns
+        -- started in turn as each one ends (up to 3).
+        if needsOnline() then
+            return
+        end
+        if tokens[3] == 'clear' or tokens[3] == 'remove' then
+            local n = tokens[3] == 'remove' and tonumber(tokens[4]) or nil
+            local ok = campaign.unqueue(bot, n)
+            player:printToPlayer(string.format('%s: %s.', name, not ok and 'nothing queued there' or (n and ('took #' .. n .. ' off the queue') or 'queue cleared')))
+            return
+        end
+        local kind, a, b, item = campaign.validate(bot, tokens[3], tokens[4], tokens[5], tokens[6])
+        if kind == nil then
+            player:printToPlayer('Cannot queue that campaign: ' .. a .. '.')
+            return
+        end
+        local ok, why = campaign.enqueue(bot, kind, a, b, item, src)
+        local text = campaign.describeQueued({ kind = kind, a = a, b = b, item = item or 0 })
+        player:printToPlayer(ok and string.format('%s queued: %s.', name, text) or string.format('%s: cannot queue - %s.', name, why))
+        if ok then
+            xi.worldbots.log.event(bot, xi.worldbots.log.NOTABLE, 'campaign', 'queued',
+                string.format('%s will %s after their current campaign', name, text), { kind = kind, a = a, b = b })
+        end
+    elseif action == 'wish' then
+        -- wish <mobid> <itemid> | wish remove <itemid> | wish clear: gear it
+        -- hunts for in turn when it has no campaign (up to 5).
+        if needsOnline() then
+            return
+        end
+        if tokens[3] == 'clear' or tokens[3] == 'remove' then
+            local ok = campaign.unwish(bot, tokens[3] == 'remove' and tonumber(tokens[4]) or nil)
+            player:printToPlayer(string.format('%s: %s.', name, ok and 'wishlist updated' or 'not on the wishlist'))
+            return
+        end
+        local mobId, itemId = tonumber(tokens[3]), tonumber(tokens[4])
+        local ok, why = campaign.wish(bot, mobId, itemId) -- (an NM's drop, or any monster's)
+        local item = ok and GetReadOnlyItem(itemId)
+        local itemText = item and (string.gsub(xi.worldbots.log.humanName(item:getName()), "(%a)([%w%-']*)", function(f, r) return string.upper(f) .. r end)) or 'an item'
+        player:printToPlayer(ok and string.format('%s: wishlisted %s.', name, itemText)
+            or string.format('%s: cannot wishlist that - %s.', name, why or '?'))
+        if ok then
+            xi.worldbots.log.event(bot, xi.worldbots.log.NOTABLE, 'campaign', 'wished',
+                string.format('%s added %s to their wishlist', name, itemText), { item = itemId })
+        end
     elseif action == 'campaign' then
         if tokens[3] == 'clear' then
             if needsOnline() then
@@ -351,13 +469,37 @@ local function sponsorCommand(player, rest)
         local c = campaign.start(bot, kind, a, b, src, byName, item)
         player:printToPlayer(string.format('%s set out to %s.', name, campaign.describe(c)))
     elseif action == 'career' then
-        -- career <job> [second|none|auto]: its career, and its second career
-        -- (auto = leave that to the bot, none = no second career).
+        -- career <job> [main ...|none|auto] [subs <job> ...]: its career, up
+        -- to 4 more mains (auto = leave them to the bot, none = no others), and
+        -- the subjobs it levels to 37 ('subs' alone: none).
         local career = campaign.jobId(tokens[3])
-        local token  = tokens[4] and string.lower(tokens[4]) or 'auto'
-        local second = token == 'auto' and 0 or token == 'none' and 99 or campaign.jobId(tokens[4])
-        if career == nil or second == nil or second == career then
-            player:printToPlayer('Usage: !worldbot sponsor <charid> career <job> [second job|none|auto] - the second must differ.')
+        local extras, subs, mode, bad = nil, nil, 'mains', career == nil
+        local seen = { [career or -1] = true }
+        for i = 4, #tokens do
+            local t = string.lower(tokens[i])
+            if t == 'subs' then
+                mode, subs = 'subs', {}
+            elseif mode == 'mains' and t == 'none' then
+                extras = {}
+            elseif mode == 'mains' and t == 'auto' then
+                extras = nil
+            else
+                local id = campaign.jobId(tokens[i])
+                if id == nil then
+                    bad = true
+                elseif mode == 'mains' then
+                    extras = extras or {}
+                    if not seen[id] and #extras < 4 then
+                        seen[id] = true
+                        table.insert(extras, id)
+                    end
+                elseif #subs < 5 then
+                    table.insert(subs, id)
+                end
+            end
+        end
+        if bad then
+            player:printToPlayer('Usage: !worldbot sponsor <charid> career <job> [up to 4 more mains|none|auto] [subs <job> ...]')
             return
         end
 
@@ -367,18 +509,26 @@ local function sponsorCommand(player, rest)
 
         xi.worldbots.setCareer(charId, career)
         bot:setCharVar('[WB]CareerRoll', 1) -- the one-time re-roll must never undo this
-        bot:setCharVar('[WB]Career2', second)
         local state = xi.worldbots.internal.getState(charId, GetSystemTime())
-        if state then
-            state.secondJob = nil -- re-read from [WB]Career2 (0 = it decides later)
+        xi.worldbots.jobs.setSponsorMains(bot, charId, state, extras, subs)
+        local second = extras and (extras[1] or 99) or 0
+        local subNames = {}
+        for _, id in ipairs(subs or {}) do
+            table.insert(subNames, xi.worldbots.log.jobName(id))
         end
 
         local log = xi.worldbots.log
-        log.event(bot, log.MILESTONE, 'job', 'career', string.format('%s set out to become a %s%s', name, log.jobName(career),
-            (second ~= 0 and second ~= 99) and string.format(', with %s alongside', log.jobName(second)) or ''),
+        local others = {}
+        for _, id in ipairs(extras or {}) do
+            table.insert(others, log.jobName(id))
+        end
+        log.event(bot, log.MILESTONE, 'job', 'career', string.format('%s set out to become a %s%s%s', name, log.jobName(career),
+            #others > 0 and string.format(', with %s alongside', table.concat(others, ', ')) or '',
+            #subNames > 0 and string.format(' (levelling %s as subjobs)', table.concat(subNames, ', ')) or ''),
             { job = career, second = second })
-        player:printToPlayer(string.format('%s: career set to job %d%s; it changes jobs at its next goal.', name, career,
-            second == 99 and ', no second career' or (second ~= 0 and (', second career ' .. second) or '')))
+        player:printToPlayer(string.format('%s: career job %d, mains %s, subs %s; it changes jobs at its next goal.', name, career,
+            extras == nil and 'its choice' or (#others > 0 and table.concat(others, '/') or 'none'),
+            subs == nil and 'unchanged' or (#subNames > 0 and table.concat(subNames, '/') or 'none')))
     elseif action == 'job' then
         if tokens[3] == 'clear' then
             if needsOnline() then
@@ -414,45 +564,61 @@ local function sponsorCommand(player, rest)
 
         player:printToPlayer(string.format('%s will change to job %d%s at the next Mog House (an advanced job needs any job at 30 first).',
             name, main, sub ~= 0 and ('/' .. sub) or ''))
+    elseif action == 'bazaar' then
+        -- bazaar <listing> <max gil> | bazaar remove <n> | bazaar clear: its
+        -- sponsor's augmented bazaar requests (WB_BZ1..3_L / _P), bought on its
+        -- next Auction Counter visit, gil permitting (worldbots_bazaar.lua).
+        -- (The website records the request; online, the game sets it here.)
+        if bot == nil then
+            player:printToPlayer(string.format('%s is resting - the request is saved for when it logs in.', name))
+            return
+        end
+        local rows = {}
+        for n = 1, 3 do
+            local l = bot:getCharVar('WB_BZ' .. n .. '_L')
+            if l > 0 then
+                table.insert(rows, { l, bot:getCharVar('WB_BZ' .. n .. '_P') })
+            end
+        end
+        local sub = tokens[3]
+        if sub == 'remove' or sub == 'clear' then
+            local n = tonumber(tokens[4] or '') or 0
+            if sub == 'clear' then
+                rows = {}
+            elseif rows[n] then
+                table.remove(rows, n)
+            end
+        else
+            local listing, maxPrice = tonumber(sub or ''), tonumber(tokens[4] or '')
+            if not listing or not maxPrice then
+                player:printToPlayer('!worldbot sponsor <id> bazaar <listing> <max gil> | bazaar remove <n> | bazaar clear')
+                return
+            end
+            local have = false
+            for _, r in ipairs(rows) do
+                have = have or r[1] == listing
+            end
+            if not have and #rows < 3 then
+                table.insert(rows, { listing, maxPrice })
+            end
+        end
+        for n = 1, 3 do
+            bot:setCharVar('WB_BZ' .. n .. '_L', rows[n] and rows[n][1] or 0)
+            bot:setCharVar('WB_BZ' .. n .. '_P', rows[n] and rows[n][2] or 0)
+        end
+        player:printToPlayer(string.format('%s has %d bazaar request(s) - bought at its next Auction Counter visit, gil permitting.', name, #rows))
     elseif action == 'leaveparty' then
-        -- Out of its party (not mid-fight), and no new one for a while.
+        -- Out of its party, and no new one for 30 minutes - always: mid-fight
+        -- it leaves as soon as the fight is over (worldbots_party.lua).
         if bot == nil then
             player:printToPlayer(string.format('%s is resting - not in a party.', name))
             return
         end
 
-        if bot:getPartySize() <= 1 then
-            player:printToPlayer(string.format('%s is not in a party.', name))
-            return
-        end
-
-        if bot:isEngaged() then
-            player:printToPlayer(string.format('%s is in a fight - try again once it is over.', name))
-            return
-        end
-
-        local now    = GetSystemTime()
-        local party  = xi.worldbots.party
-        local record = party.get(bot, charId, now)
-        local state  = xi.worldbots.internal.getState(charId, now)
-        if record and record.leaderId == charId then
-            party.disband(record, now)
-        else
-            if record then
-                xi.worldbots.log.leftParty(bot, 'at its sponsor\'s request', math.floor((now - (record.formedAt or now)) / 60))
-            end
-            LeaveBotParty(charId)
-        end
-
-        party.stopSeeking(charId)
-        if state then
-            state.noPartyUntil = now + 30 * 60
-            if state.goal and state.goal.kind == 'party' then
-                state.goal = nil
-            end
-        end
-
-        player:printToPlayer(string.format('%s left the party and will not look for another for 30 minutes.', name))
+        local result = xi.worldbots.party.sponsorLeave(bot, charId, GetSystemTime())
+        player:printToPlayer(string.format('%s %s, and will not look for another party for 30 minutes.', name,
+            result == 'left' and 'left the party' or result == 'after_fight' and 'will leave the party as soon as this fight is over' or
+            'is not in a party'))
     elseif action == 'partywith' then
         local otherId = tonumber(tokens[3])
         local other   = otherId and GetPlayerByID(otherId)
@@ -770,6 +936,11 @@ commandObj.onTrigger = function(player, args)
                 local remaining = goal.untilTime and math.max(0, goal.untilTime - GetSystemTime()) or nil
                 player:printToPlayer(string.format('Bot %d: %s in zone %d - %s', charId, goal.kind, goal.zoneId,
                     goal.settled and string.format('settled, %d min left', math.floor((remaining or 0) / 60)) or 'on the way'))
+                local taken = {}
+                for z in pairs(goal.warpsTaken or {}) do
+                    table.insert(taken, tostring(z))
+                end
+                player:printToPlayer(string.format('  warps taken for it (not again): %s', #taken > 0 and table.concat(taken, ',') or 'none'))
             end
 
             return
@@ -1036,6 +1207,516 @@ commandObj.onTrigger = function(player, args)
 
         xi.worldbots.setCareer(charId, job)
         player:printToPlayer(string.format('Bot %d career set to job %d; it changes jobs at its next goal.', charId, job))
+    elseif sub == 'testers' then
+        -- !worldbot testers create|on|off|home <bot>|job <bot> <main> [sub]|prep <bot|all>|list
+        -- (worldbots_testers.lua): the level 75 test group.
+        local T = xi.worldbots.testers
+        local action, args2 = (rest or ''):match('^(%S*)%s*(.*)$')
+        local function botOf(token)
+            local id = tonumber(token)
+            local b  = id and GetPlayerByID(id) or (token and token ~= '' and GetPlayerByName(token))
+            return b and T.is(b:getID()) and b or nil
+        end
+
+        if action == 'create' then
+            -- Everyone on the roster not made yet, in Bastok Markets (moved to
+            -- the testers' home once it's set).
+            local made, have = {}, {}
+            for _, id in ipairs(T.ids()) do
+                local app = GetBotAppearance(id)
+                if app then
+                    have[string.lower(app.name)] = true
+                end
+            end
+            for _, r in ipairs(T.ROSTER) do
+                local name = T.NAME_PREFIX .. r[1]
+                if not have[string.lower(name)] then
+                    local charId = CreateBotCharacter(xi.zone.BASTOK_MARKETS, 0, 0, 0, math.random(0, 255), resolveRace(nil), resolveFace(nil),
+                        name, xi.job[r[2]], math.random(0, 2))
+                    if charId ~= 0 then
+                        table.insert(made, charId)
+                        SetServerVariable('WB_TESTER_JOBS_' .. charId, xi.job[r[2]] * 100 + xi.job[r[3]])
+                    else
+                        player:printToPlayer(string.format('Could not create %s (name taken?)', name))
+                    end
+                end
+            end
+            T.register(made)
+            player:printToPlayer(string.format('Created %d testers (%d in all). Next: !worldbot testers on', #made, #T.ids()))
+        elseif action == 'on' then
+            local on, ids = 0, {}
+            for _, id in ipairs(T.ids()) do
+                local bot = GetPlayerByID(id) or SpawnBotCharacter(id)
+                if bot then
+                    on = on + 1
+                    table.insert(ids, id)
+                end
+            end
+            -- Their linkshell, the first time they're all about.
+            local ls = xi.worldbots.linkshell
+            if T.shell() == 0 or ls.info(T.shell()) == nil then
+                local free = {}
+                for _, id in ipairs(ids) do
+                    if ls.of(id) == 0 then
+                        table.insert(free, id)
+                    end
+                end
+                if #free >= 2 then
+                    SetServerVariable('WB_TESTERS_LS', GetServerVariable('WB_LS_NEXT') > 0 and GetServerVariable('WB_LS_NEXT') or 1)
+                    local lsId = ls.found(free, GetSystemTime())
+                    SetServerVariable('WB_TESTERS_LS', lsId or 0)
+                    player:printToPlayer(string.format('Founded the testers\' linkshell (%d).', lsId or 0))
+                end
+            end
+            -- Everyone to the home spot.
+            local homeZone, spot = T.home()
+            if homeZone then
+                for _, id in ipairs(ids) do
+                    local bot = GetPlayerByID(id)
+                    if bot and (bot:getZoneID() ~= homeZone or math.abs(bot:getXPos() - spot.x) + math.abs(bot:getZPos() - spot.z) > 20) then
+                        TeleportBotCharacter(id, homeZone, spot.x + math.random(-4, 4), spot.y, spot.z + math.random(-4, 4), 0)
+                    end
+                end
+            end
+            player:printToPlayer(string.format('%d testers online.', on))
+        elseif action == 'off' then
+            local off = 0
+            for _, id in ipairs(T.ids()) do
+                if T.logOff(id) then
+                    off = off + 1
+                end
+            end
+            player:printToPlayer(string.format('Logged off %d testers (until !worldbot testers on).', off))
+        elseif action == 'home' then
+            -- Where they wait: this tester's (or any bot's / player's) spot. Everyone is brought there
+            -- (the dead revived first, at their home points - run it again to bring those too).
+            local revived = T.revive()
+            if revived > 0 then
+                player:printToPlayer(string.format('%d dead testers revived at their home points.', revived))
+            end
+            local id = tonumber(args2)
+            local at = id and GetPlayerByID(id) or (args2 ~= '' and GetPlayerByName(args2)) or (not fromConsole(player) and player)
+            if not at then
+                player:printToPlayer('!worldbot testers home <charid|name> - where the testers wait')
+                return
+            end
+            T.setHome(at:getZoneID(), at:getXPos(), at:getYPos(), at:getZPos())
+            local moved = 0
+            for _, tid in ipairs(T.ids()) do
+                local bot = GetPlayerByID(tid)
+                if bot and tid ~= at:getID() then
+                    LeaveBotParty(tid)
+                    local st = xi.worldbots.internal.getState(tid, GetSystemTime())
+                    if st then
+                        st.travel, st.walk, st.goal = nil, nil, nil
+                    end
+                    TeleportBotCharacter(tid, at:getZoneID(), at:getXPos() + math.random(-4, 4), at:getYPos(), at:getZPos() + math.random(-4, 4), at:getRotPos())
+                    moved = moved + 1
+                end
+            end
+            player:printToPlayer(string.format('Testers wait at %s (%.0f, %.0f, %.0f); %d brought there.', GetBotZoneName(at:getZoneID()),
+                at:getXPos(), at:getYPos(), at:getZPos(), moved))
+        elseif action == 'job' then
+            local who, main, sj = (args2 or ''):match('^(%S+)%s+(%S+)%s*(%S*)$')
+            local bot = botOf(who)
+            if not bot then
+                player:printToPlayer('!worldbot testers job <tester> <main> [sub] - e.g. job Testwar DRK SAM')
+                return
+            end
+            local ok, why = T.setJobs(bot, bot:getID(), main, sj ~= '' and sj or nil)
+            player:printToPlayer(ok and string.format('%s is now %s.', bot:getName(), xi.worldbots.describeJobs(bot:getID()) or '')
+                or string.format('%s: %s', bot:getName(), why or 'failed'))
+        elseif action == 'nm' and T.revive() < 0 then
+            -- (never: revives the dead first)
+        elseif action == 'nm' then
+            -- !worldbot testers nm <key> [count]: a test NM fight for the testers
+            -- (endgame.NMS keys: fafnir, behemoth, adamantoise, king_vinegarroon...),
+            -- in the same balanced parties as the Dynamis test.
+            -- (Weakness off first: revived at a home point after the last
+            -- test, both Paladins started the next one sidelined - a weak
+            -- tank doesn't take hate.)
+            for _, id in ipairs(T.ids()) do
+                local b = GetPlayerByID(id)
+                if b and b:hasStatusEffect(xi.effect.WEAKNESS) then
+                    b:delStatusEffect(xi.effect.WEAKNESS)
+                end
+                -- (full HP and MP: Testpld started a King Behemoth test on 26 MP)
+                if b and not b:isDead() then
+                    b:setHP(b:getMaxHP())
+                    b:setMP(b:getMaxMP())
+                end
+                -- (and its ninja tools: Testpldb had used up its 99 Shihei -
+                -- no Utsusemi - and testers don't go shopping)
+                if b and T.giveTools then
+                    T.giveTools(b, id)
+                end
+            end
+            local key, count = (args2 or ''):match('^(%S+)%s*(%d*)$')
+            if not key then
+                player:printToPlayer('!worldbot testers nm <key> [count] - e.g. nm fafnir 18')
+                return
+            end
+            count = math.min(24, tonumber(count) or 18)
+            local order = {
+                'pld', 'whm', 'brd', 'war', 'sam', 'thf',
+                'pldb', 'whmb', 'brdb', 'drk', 'drg', 'blm',
+                'nin', 'rdm', 'cor', 'mnk', 'rng', 'sch',
+                'run', 'smn', 'blu', 'dnc', 'pup', 'bst',
+            }
+            local byName = {}
+            for _, id in ipairs(T.ids()) do
+                local b = GetPlayerByID(id)
+                if b then
+                    byName[string.lower(b:getName())] = id
+                end
+            end
+            local ids = {}
+            for _, suffix in ipairs(order) do
+                local id = byName[string.lower(T.NAME_PREFIX .. suffix)]
+                if id and #ids < count then
+                    table.insert(ids, id)
+                end
+            end
+            player:printToPlayer('endgame: ' .. xi.worldbots.endgame.test(T.shell(), key, ids, GetSystemTime()))
+        elseif action == 'dynamis' and T.revive() < 0 then
+            -- (never: revives the dead first)
+        elseif action == 'dynamis' then
+            -- !worldbot testers dynamis [area] [count]: a test Dynamis run for
+            -- the testers (default Bastok, 18) - three balanced parties.
+            local key, count = (args2 or ''):match('^(%a*)%s*(%d*)$')
+            key = (key and key ~= '') and key or 'bastok'
+            count = math.min(24, tonumber(count) or 18)
+            local order = {
+                'pld', 'whm', 'brd', 'war', 'sam', 'thf',  -- party 1 (leads the alliance)
+                'pldb', 'whmb', 'brdb', 'drk', 'drg', 'blm',
+                'nin', 'rdm', 'cor', 'mnk', 'rng', 'sch',
+                'run', 'smn', 'blu', 'dnc', 'pup', 'bst',
+            }
+            local byName = {}
+            for _, id in ipairs(T.ids()) do
+                local b = GetPlayerByID(id)
+                if b then
+                    byName[string.lower(b:getName())] = id
+                end
+            end
+            local ids = {}
+            for _, suffix in ipairs(order) do
+                local id = byName[string.lower(T.NAME_PREFIX .. suffix)]
+                if id and #ids < count then
+                    table.insert(ids, id)
+                end
+            end
+            player:printToPlayer('endgame: ' .. xi.worldbots.endgame.testDynamis(T.shell(), key, ids, GetSystemTime()))
+        elseif action == 'join' then
+            -- !worldbot testers join <leader> <tester ...>: out of whatever party
+            -- they're in, into the leader's (its party as it stands - in an
+            -- alliance too).
+            local ids = {}
+            for v in (args2 or ''):gmatch('%d+') do
+                table.insert(ids, tonumber(v))
+            end
+            local lead = ids[1] and GetPlayerByID(ids[1])
+            if not lead or #ids < 2 then
+                player:printToPlayer('!worldbot testers join <leader charid> <charid ...>')
+                return
+            end
+            local others = {}
+            for i = 2, #ids do
+                if GetPlayerByID(ids[i]) then
+                    if xi.worldbots.bcnm and xi.worldbots.bcnm.release then
+                        xi.worldbots.bcnm.release(ids[i]) -- (off any battlefield run it was gathering for)
+                    end
+                    LeaveBotParty(ids[i])
+                    table.insert(others, ids[i])
+                end
+            end
+            local joined = FormBotParty(ids[1], others)
+            if xi.worldbots.party.refreshFromEngine then
+                xi.worldbots.party.refreshFromEngine(ids, GetSystemTime())
+            end
+            player:printToPlayer(string.format("%d joined %s's party (%d in it now).",tonumber(joined) or #others, lead:getName(), lead:getPartySize()))
+        elseif action == 'loot' then
+            -- !worldbot testers loot <boss key> [name,name,...] [extra item ids...]:
+            -- a dry run of its loot council (nothing given): the claims, then the
+            -- drops - its gear list, plus any extra (abjurations, a second copy) -
+            -- handed out as the engine would. Default team: every tester.
+            local words = {}
+            for w in tostring(args2 or ''):gmatch('%S+') do
+                table.insert(words, w)
+            end
+            local bossKey = table.remove(words, 1)
+            local ids, extra = {}, {}
+            for _, w in ipairs(words) do
+                if tonumber(w) then
+                    table.insert(extra, tonumber(w))
+                else
+                    for n in w:gmatch('[^,]+') do
+                        for _, id in ipairs(T.ids()) do
+                            local b = GetPlayerByID(id)
+                            if b and b:getName():lower() == n:lower() then
+                                table.insert(ids, id)
+                            end
+                        end
+                    end
+                end
+            end
+            if #ids == 0 then
+                ids = T.ids()
+            end
+            for _, line in ipairs(xi.worldbots.endgame.simulateLoot(bossKey, ids, extra)) do
+                player:printToPlayer(line)
+            end
+        elseif action == 'dropkit' then
+            -- !worldbot testers dropkit <boss key>: (testing the loot council)
+            -- the boss's drops taken off every tester - bags, wardrobes, worn -
+            -- so its council has candidates; gear re-planned after.
+            local def
+            for _, d in ipairs(xi.worldbots.endgame.NMS) do
+                if d.key == args2 then
+                    def = d
+                end
+            end
+            if not def then
+                player:printToPlayer('!worldbot testers dropkit <boss key> - e.g. dropkit fafnir')
+                return
+            end
+            local removed = 0
+            for _, id in ipairs(T.ids()) do
+                local bot = GetPlayerByID(id)
+                if bot then
+                    for _, name in ipairs(def.drops or {}) do
+                        local itemId = xi.worldbots.endgame.itemIdOf(name)
+                        if itemId then
+                            for _, container in ipairs({ 0, 8, 10, 11, 12, 13, 14, 15, 16 }) do
+                                while bot:hasItem(itemId, container) and bot:delItem(itemId, 1, container) do
+                                    removed = removed + 1
+                                end
+                            end
+                        end
+                    end
+                    if xi.worldbots.replanGear then
+                        pcall(xi.worldbots.replanGear, id)
+                    end
+                end
+            end
+            player:printToPlayer(string.format('Took %d of %s drops off the testers.', removed, def.name))
+        elseif action == 'resetnm' then
+            -- !worldbot testers resetnm <key>: after a test - the NM (and its HQ
+            -- form) despawned as if never popped, the testers' event and
+            -- cooldowns cleared.
+            local def
+            for _, d in ipairs(xi.worldbots.endgame.NMS) do
+                if d.key == args2 then
+                    def = d
+                end
+            end
+            if not def then
+                player:printToPlayer('!worldbot testers resetnm <key> - e.g. resetnm fafnir')
+                return
+            end
+            local ids = zones[xi.zone[def.zone]] and zones[xi.zone[def.zone]].mob or {}
+            local gone = {}
+            for _, key in ipairs({ def.mob, def.hq }) do
+                local id = key and ids[key]
+                id = type(id) == 'table' and id[1] or id
+                local mob = id and GetMobByID(id)
+                if mob and mob:isSpawned() then
+                    DespawnMob(id)
+                    table.insert(gone, mob:getName())
+                end
+            end
+            local eg = xi.worldbots.endgame
+            if eg.active[T.shell()] then
+                eg.cancel(T.shell(), GetSystemTime(), 600, eg.PLANS.NM)
+            end
+            eg.cooldown[T.shell()] = {}
+            player:printToPlayer(string.format('%s reset: %s; the testers\' event and cooldowns cleared.', def.name,
+                #gone > 0 and ('despawned ' .. table.concat(gone, ', ')) or 'nothing was up'))
+        elseif action == 'regroup' then
+            -- !worldbot testers regroup [count]: everyone out of their party,
+            -- then (a few seconds on, once that's settled) the balanced parties
+            -- of six, joined as one alliance.
+            local count = math.min(24, tonumber(args2) or 18)
+            local order = {
+                'pld', 'whm', 'brd', 'war', 'sam', 'thf',
+                'pldb', 'whmb', 'brdb', 'drk', 'drg', 'blm',
+                'nin', 'rdm', 'cor', 'mnk', 'rng', 'sch',
+                'run', 'smn', 'blu', 'dnc', 'pup', 'bst',
+            }
+            local byName = {}
+            for _, id in ipairs(T.ids()) do
+                local b = GetPlayerByID(id)
+                if b then
+                    byName[string.lower(b:getName())] = id
+                end
+            end
+            local ids = {}
+            for _, suffix in ipairs(order) do
+                local id = byName[string.lower(T.NAME_PREFIX .. suffix)]
+                if id and #ids < count then
+                    table.insert(ids, id)
+                end
+            end
+            if #ids < 2 then
+                player:printToPlayer('Not enough testers online.')
+                return
+            end
+            for _, id in ipairs(ids) do
+                if xi.worldbots.bcnm and xi.worldbots.bcnm.release then
+                    xi.worldbots.bcnm.release(id)
+                end
+                LeaveBotParty(id)
+            end
+            local first = GetPlayerByID(ids[1])
+            first:timer(3000, function()
+                for _, id in ipairs(ids) do
+                    LeaveBotParty(id) -- (in case it hadn't gone yet)
+                end
+                -- Balanced: a tank, a healer and a refresher (BRD or RDM) each.
+                xi.worldbots.endgame.formAlliance(ids)
+                if xi.worldbots.party.refreshFromEngine then
+                    xi.worldbots.party.refreshFromEngine(ids, GetSystemTime())
+                end
+            end)
+            player:printToPlayer(string.format('Regrouping %d testers: parties of six, one alliance, in 3 seconds.', #ids))
+        elseif action == 'addparty' then
+            -- !worldbot testers addparty <alliance leader> <party leader> <charid ...>:
+            -- a new party of these, joined to the alliance led by the first.
+            local ids = {}
+            for v in (args2 or ''):gmatch('%d+') do
+                table.insert(ids, tonumber(v))
+            end
+            if #ids < 3 or not GetPlayerByID(ids[1]) or not GetPlayerByID(ids[2]) then
+                player:printToPlayer('!worldbot testers addparty <alliance leader> <party leader> <charid ...>')
+                return
+            end
+            local members = {}
+            for i = 2, #ids do
+                if xi.worldbots.bcnm and xi.worldbots.bcnm.release then
+                    xi.worldbots.bcnm.release(ids[i])
+                end
+                LeaveBotParty(ids[i])
+                if i > 2 then
+                    table.insert(members, ids[i])
+                end
+            end
+            local joined = FormBotParty(ids[2], members)
+            local allied = FormBotAlliance and FormBotAlliance(ids[1], { ids[2] }) or 0
+            if xi.worldbots.party.refreshFromEngine then
+                local all = {}
+                for i = 2, #ids do
+                    table.insert(all, ids[i])
+                end
+                xi.worldbots.party.refreshFromEngine(all, GetSystemTime())
+            end
+            player:printToPlayer(string.format('Party of %d formed under %s; joined the alliance: %s.', (tonumber(joined) or 0) + 1,
+                GetPlayerByID(ids[2]):getName(), tostring(allied)))
+        elseif action == 'targets' then
+            -- !worldbot testers targets: who each online tester is fighting, by party.
+            local byMob = {}
+            for _, id in ipairs(T.ids()) do
+                local b = GetPlayerByID(id)
+                if b and b:isEngaged() and b:getTarget() then
+                    local t   = b:getTarget()
+                    local key = string.format('%s (%d)', t:getName(), t:getID())
+                    local p   = GetBotParty(id)
+                    local lead = '?'
+                    for _, m in ipairs(p or {}) do
+                        if m.isLeader then
+                            lead = GetPlayerByID(m.charId) and GetPlayerByID(m.charId):getName() or tostring(m.charId)
+                        end
+                    end
+                    byMob[key] = byMob[key] or {}
+                    table.insert(byMob[key], string.format('%s[%s]', b:getName(), lead))
+                end
+            end
+            local any = false
+            for mob, who in pairs(byMob) do
+                any = true
+                local m   = GetMobByID(tonumber(mob:match('%((%d+)%)')) or 0)
+                local tgt = m and m:getTarget()
+                local facing = ''
+                if tgt then
+                    local a = utils.getAngleDifference(utils.rotationToAngle(m:getRotPos()),
+                        utils.getWorldAngle({ x = m:getXPos(), y = m:getYPos(), z = m:getZPos() },
+                                            { x = tgt:getXPos(), y = tgt:getYPos(), z = tgt:getZPos() }))
+                    facing = string.format(' -> on %s, %.0f deg off its facing, %.1f yalms', tgt:getName(), math.deg(a), m:checkDistance(tgt))
+                end
+                player:printToPlayer(string.format('%s%s: %s', mob, facing, table.concat(who, ', ')))
+            end
+            if not any then
+                player:printToPlayer('No tester is fighting right now.')
+            end
+            -- Where each one stands round an endgame boss: degrees off its
+            -- facing and yalms (0 = its face, 180 = its back).
+            local tev = xi.worldbots.endgame.active[T.shell()]
+            local boss = tev and tev.mobId and GetMobByID(tev.mobId)
+            if boss and boss:isSpawned() and boss:isAlive() then
+                local parts = {}
+                local bpos = { x = boss:getXPos(), y = boss:getYPos(), z = boss:getZPos() }
+                for _, id in ipairs(T.ids()) do
+                    local b = GetPlayerByID(id)
+                    if b and not b:isDead() and b:getZoneID() == boss:getZoneID() and b:checkDistance(boss) < 40 then
+                        local a = utils.getAngleDifference(utils.rotationToAngle(boss:getRotPos()),
+                            utils.getWorldAngle(bpos, { x = b:getXPos(), y = b:getYPos(), z = b:getZPos() }))
+                        table.insert(parts, string.format('%s %.0f/%.0f', b:getName():sub(5), math.deg(a), b:checkDistance(boss)))
+                    end
+                end
+                player:printToPlayer('Around it (deg off facing / yalms): ' .. table.concat(parts, ', '))
+            end
+            local ev = xi.worldbots.endgame.active[T.shell()]
+            if ev and ev.kind == xi.worldbots.endgame.EVENTS.DYNAMIS then
+                local t = xi.worldbots.endgame.dynaObjective(ev, GetSystemTime())
+                local mob = t and GetMobByID(t.mobId)
+                player:printToPlayer(string.format('Dynamis plan (%s, strength %.1f): %s phase; objective %s; %d extra minutes; %d min left',
+                    ev.dynaTier or '?', ev.dynaPower or 0, ev.dynaPhase or 'statues', mob and string.format('%s (%d) at (%.0f, %.0f), %s statues standing', mob:getName(), t.mobId, t.x, t.z,
+                    tostring(t.left or '-')) or 'none (hunting)', math.floor((ev.extraSec or 0) / 60),
+                    math.floor(((ev.startedAt or 0) + 3600 + (ev.extraSec or 0) - GetSystemTime()) / 60)))
+            end
+        elseif action == 'relevel' then
+            -- Every job back to 75 (keeping the jobs it's on).
+            local list = args2 == 'all' and T.ids() or (botOf(args2) and { botOf(args2):getID() } or {})
+            for _, id in ipairs(list) do
+                local bot = GetPlayerByID(id)
+                if bot and not bot:isEngaged() then
+                    T.levelAll(bot, id, true)
+                    player:printToPlayer(string.format('%s: every job at 75 - %s', bot:getName(), xi.worldbots.describeJobs(id) or ''))
+                end
+            end
+        elseif action == 'prep' then
+            local list = {}
+            if args2 == 'all' then
+                list = T.ids()
+            elseif botOf(args2) then
+                list = { botOf(args2):getID() }
+            end
+            local done = 0
+            for _, id in ipairs(list) do
+                local bot = GetPlayerByID(id)
+                if bot then
+                    local spells, given = T.prepare(bot, id)
+                    player:printToPlayer(string.format('%s: %d spells learned, %d gear pieces given.', bot:getName(), spells, given))
+                    done = done + 1
+                end
+            end
+            if done == 0 then
+                player:printToPlayer('!worldbot testers prep <tester|all> - skills, spells and a gear kit for the job it is on')
+            end
+        else
+            local online = 0
+            for _, id in ipairs(T.ids()) do
+                local bot = GetPlayerByID(id)
+                if bot then
+                    online = online + 1
+                    player:printToPlayer(string.format('%d %s: %s, %s', id, bot:getName(), xi.worldbots.describeJobs(id) or '?', GetBotZoneName(bot:getZoneID())))
+                else
+                    local app = GetBotAppearance(id)
+                    player:printToPlayer(string.format('%d %s: offline', id, app and app.name or '?'))
+                end
+            end
+            player:printToPlayer(string.format('%d testers, %d online, linkshell %d. Commands: create, on, off, home <bot>, job <bot> <main> [sub], prep <bot|all>, list',
+                #T.ids(), online, T.shell()))
+        end
     elseif sub == 'linkshell' then
         local action, args2 = (rest or ''):match('^(%S+)%s*(.*)$')
         local ls = xi.worldbots.linkshell
@@ -1256,6 +1937,195 @@ commandObj.onTrigger = function(player, args)
             table.insert(lines, string.format('%d->%d@(%.0f,%.0f,%.0f)i%d', l.id, l.zoneId, l.x, l.y, l.z, r.fromIsland or 0))
         end
         player:printToPlayer('lines: ' .. table.concat(lines, ' '))
+    elseif sub == 'nmroute' then
+        -- !worldbot nmroute <charid>: each endgame NM's spot and the way that
+        -- bot would go there.
+        local bot = GetPlayerByID(tonumber(rest or '') or 0)
+        if not bot then
+            player:printToPlayer('!worldbot nmroute <charid>')
+            return
+        end
+        for _, def in ipairs(xi.worldbots.endgame.NMS) do
+            local zoneId = xi.zone[def.zone]
+            local ids    = zoneId and zones[zoneId]
+            local mobId  = ids and ids.mob and ids.mob[def.mob]
+            if type(mobId) == 'table' then
+                mobId = mobId[1]
+            end
+            local t = mobId and GetBotNMTarget(bot:getID(), mobId)
+            if not t then
+                player:printToPlayer(string.format('%s: no target (mob %s)', def.name, tostring(mobId)))
+            else
+                local r = GetBotRouteToSpot(bot:getZoneID(), zoneId, t.x, t.y, t.z, bot:getID())
+                local nav = GetBotNavRoute(zoneId, t.x, t.y, t.z, t.x, t.y, t.z)
+                player:printToPlayer(string.format('%s (lv%d-%d, con %d, up %s, respawn %ds): zone %d (%.0f,%.0f,%.0f) island %d - %s', def.name,
+                    t.minLevel or 0, t.maxLevel or 0, t.con or -1, tostring(t.spawned), t.respawnSec or -1, zoneId, t.x, t.y, t.z,
+                    nav.fromIsland or 0, r == nil and 'NO WAY' or r.here and 'here' or string.format('via line %d -> %d, %d hops', r.id, r.zoneId, r.hops or 0)))
+            end
+        end
+    elseif sub == 'gather' then
+        -- !worldbot gather <leader> <charid ...>: (testing) teleport them to the
+        -- leader, put them in its party, and make where it stands the party's
+        -- camp (so nobody follows the party off somewhere else).
+        local ids = {}
+        for v in (rest or ''):gmatch('%d+') do
+            table.insert(ids, tonumber(v))
+        end
+        local lead = ids[1] and GetPlayerByID(ids[1])
+        if not lead or #ids < 2 then
+            player:printToPlayer('!worldbot gather <leader> <charid ...>')
+            return
+        end
+        local now, others = GetSystemTime(), {}
+        for i = 2, #ids do
+            local b = GetPlayerByID(ids[i])
+            if b then
+                local st = xi.worldbots.internal.getState(ids[i], now)
+                if st then
+                    st.travel, st.walk = nil, nil
+                end
+                LeaveBotParty(ids[i]) -- (any party it's in, even a stale one of one)
+                if b:getZoneID() ~= lead:getZoneID() or b:checkDistance(lead) > 15 then
+                    TeleportBotCharacter(ids[i], lead:getZoneID(), lead:getXPos() + math.random(-3, 3), lead:getYPos(), lead:getZPos() + math.random(-3, 3), lead:getRotPos())
+                end
+                table.insert(others, ids[i])
+            end
+        end
+        FormBotParty(ids[1], others)
+        xi.worldbots.party.refreshFromEngine(ids, now)
+        local spot = { x = lead:getXPos(), y = lead:getYPos(), z = lead:getZPos() }
+        xi.worldbots.party.setDestination(lead, ids[1], lead:getZoneID(), now)
+        xi.worldbots.party.setCampSpot(lead, ids[1], spot, now)
+        local rec = xi.worldbots.party.get(lead, ids[1], now)
+        if rec then
+            rec.noSync = true -- (an endgame group: everyone at their own level)
+        end
+        player:printToPlayer(string.format('Gathering %d at %s; camp set to zone %d (%.0f,%.0f,%.0f).', #others, lead:getName(), lead:getZoneID(), spot.x, spot.y, spot.z))
+    elseif sub == 'bring' then
+        -- !worldbot bring <charid> <to charid>: (testing) teleport a bot to
+        -- another, and have it wait there (a stay goal on that spot).
+        local a, b = (rest or ''):match('^(%d+)%s+(%d+)$')
+        local bot, to = a and GetPlayerByID(tonumber(a)), b and GetPlayerByID(tonumber(b))
+        if not bot or not to then
+            player:printToPlayer('!worldbot bring <charid> <to charid>')
+            return
+        end
+        local now   = GetSystemTime()
+        local state = xi.worldbots.internal.getState(bot:getID(), now)
+        if state then
+            state.travel, state.walk = nil, nil
+            xi.worldbots.internal.setGoal(bot:getID(), state, 'stay', to:getZoneID())
+            state.goal.spot      = { x = to:getXPos(), y = to:getYPos(), z = to:getZPos() }
+            state.goal.reachSpot = state.goal.spot
+            state.goal.untilTime = now + 3600
+        end
+        TeleportBotCharacter(bot:getID(), to:getZoneID(), to:getXPos() + math.random(-3, 3), to:getYPos(), to:getZPos() + math.random(-3, 3), to:getRotPos())
+        player:printToPlayer(string.format('%s is being brought to %s.', bot:getName(), to:getName()))
+    elseif sub == 'logout' then
+        -- !worldbot logout <name>: logs a (real) character out from the
+        -- server - e.g. the spectator, when its client needs starting again
+        -- and only the elevated watchdog can close it (it does, once the
+        -- session's gone).
+        local target = rest ~= '' and GetPlayerByName(rest)
+        if not target then
+            player:printToPlayer('!worldbot logout <character name> (online)')
+            return
+        end
+        target:leaveGame()
+        player:printToPlayer(string.format('%s logged out.', target:getName()))
+    elseif sub == 'jobwhy' then
+        -- !worldbot jobwhy <charid>: why it is (or isn't) changing jobs - the
+        -- retry timer, the party hold, the campaign's override, and the plan.
+        local idText, replan = rest:match('^(%d+)%s*(%a*)$')
+        local id = tonumber(idText)
+        local b  = id and GetPlayerByID(id)
+        local st = b and xi.worldbots.internal.getState(id, GetSystemTime())
+        if st == nil then
+            player:printToPlayer('!worldbot jobwhy <charid> [replan] (online bot)')
+            return
+        end
+        if replan == 'replan' then
+            st.goal, st.nextGoalCheckAt, st.travel, st.warpChecked = nil, nil, nil, nil -- (pick a goal now: the job check comes first; a warp judged afresh)
+        end
+        local now  = GetSystemTime()
+        local ov   = xi.worldbots.campaign.jobOverride(b)
+        local plan = xi.worldbots.jobs.plan(b, id, st)
+        local info = GetBotJobInfo(id)
+        player:printToPlayer(string.format('%s: on %d/%d; retry in %ds; party holds=%s; override=%s; plan=%s; goal=%s',
+            b:getName(), info and info.mainJob or -1, info and info.subJob or -1, math.max(0, (st.jobsRetryAt or 0) - now),
+            tostring(xi.worldbots.party.holdsTogether(b, id, now)), ov and (ov.main .. '/' .. ov.sub) or 'none',
+            plan and (plan.main .. '/' .. plan.sub) or 'none (already right)', st.goal and st.goal.kind or 'none'))
+        -- Warps: what's holding them back, and what a search finds from here.
+        local goalZone = st.goal and st.goal.zoneId
+        local taken = {}
+        for z in pairs(st.goal and st.goal.warpsTaken or {}) do
+            taken[#taken + 1] = tostring(z)
+        end
+        local found = 'n/a'
+        if goalZone and goalZone ~= b:getZoneID() then
+            local saveChecked, saveRetry = st.warpChecked, st.warpRetryAt
+            st.warpDebug = true
+            local ok, w = pcall(xi.worldbots.warp.find, b, st, now, b:getZoneID(), goalZone, {}, function() return 99 end)
+            local dbg = type(st.warpDebug) == 'table' and st.warpDebug or {}
+            st.warpDebug = nil
+            st.warpChecked, st.warpRetryAt = saveChecked, saveRetry
+            player:printToPlayer(string.format('  search: walk without a warp %s (to a spot: %s); item: %s', tostring(dbg.walk), tostring(dbg.reach), tostring(dbg.item)))
+            found = not ok and ('error: ' .. tostring(w)) or (w and string.format('%s to zone %d%s', w.kind, w.dest and w.dest[5] or -1,
+                w.viaOutpost and ' (then an outpost)' or '') or 'nothing')
+        end
+        player:printToPlayer(string.format('  warps: checked here=%s retry in %ds engaged=%s recheckZone=%s taken=[%s] search now: %s',
+            tostring(st.warpChecked), math.max(0, (st.warpRetryAt or 0) - now), tostring(b:isEngaged()),
+            tostring(st.warpRecheckZone), table.concat(taken, ','), found))
+    elseif sub == 'mobstatus' then
+        -- !worldbot mobstatus <charid> <mobid>: what that bot sees of a mob.
+        local a, b = (rest or ''):match('^(%d+)%s+(%S+)$')
+        if a and not tonumber(b) then
+            -- an endgame NM key (serket, king_arthro...)
+            for _, def in ipairs(xi.worldbots.endgame.NMS) do
+                if def.key == b then
+                    local id = zones[xi.zone[def.zone]].mob[def.mob]
+                    b = tostring(type(id) == 'table' and id[1] or id)
+                    player:printToPlayer(def.name .. ' is mob ' .. b)
+                end
+            end
+        end
+        if not a or not tonumber(b) then
+            player:printToPlayer('!worldbot mobstatus <charid> <mobid>')
+            return
+        end
+        local st = GetBotMobStatus(tonumber(a), tonumber(b))
+        local mob = GetMobByID(tonumber(b))
+        local parts = {}
+        for k, v in pairs(st or {}) do
+            table.insert(parts, k .. '=' .. tostring(v))
+        end
+        table.sort(parts)
+        player:printToPlayer(table.concat(parts, ' '))
+        if mob then
+            player:printToPlayer(string.format('mob: spawned=%s hp=%d pos=(%.0f,%.0f,%.0f) respawn=%s', tostring(mob:isSpawned()), mob:getHP(),
+                mob:getXPos(), mob:getYPos(), mob:getZPos(), tostring(mob:getRespawnTime())))
+        end
+    elseif sub == 'spotroute' then
+        -- !worldbot spotroute <charid> <zone> x y z: the next line that bot
+        -- would take toward that spot (GetBotRouteToSpot).
+        local n = {}
+        for v in (rest or ''):gmatch('%S+') do
+            n[#n + 1] = tonumber(v)
+        end
+        local bot = n[1] and GetPlayerByID(n[1])
+        if not bot or not n[5] then
+            player:printToPlayer('!worldbot spotroute <charid> <zone> x y z')
+            return
+        end
+        local r = GetBotRouteToSpot(bot:getZoneID(), n[2], n[3], n[4], n[5], n[1])
+        if r == nil then
+            player:printToPlayer('no way there')
+        elseif r.here then
+            player:printToPlayer('already on that side')
+        else
+            player:printToPlayer(string.format('next: line %d -> zone %d at (%.0f,%.0f,%.0f), %d hops, walk %.0f',
+                r.id, r.zoneId, r.x, r.y, r.z, r.hops or 0, r.walk or 0))
+        end
     elseif sub == 'levelzones' then
         -- !worldbot levelzones <level> <from zone> [party size] [hops]: where
         -- the zone picker sees prey for that level (GetBotLevelingZones).
@@ -1404,6 +2274,92 @@ commandObj.onTrigger = function(player, args)
         player:printToPlayer(string.format('cast: %s spell %s -> %s (%s)%s', bot and bot:getName() or id, spell,
             tostring(result), names[result] or '?',
             bot and string.format(' - MP %d, engaged %s, zone %d', bot:getMP(), tostring(bot:isEngaged()), bot:getZoneID()) or ''))
+    elseif sub == 'endgame' then
+        -- !worldbot endgame dyna <charid> <key>: one bot into Dynamis (a test).
+        local fxId = rest:match('^fx%s+(%d+)$')
+        if fxId then
+            local b = GetPlayerByID(tonumber(fxId))
+            if b then
+                local before = b:hasStatusEffect(xi.effect.DYNAMIS)
+                local added = b:addStatusEffect(xi.effect.DYNAMIS, { duration = 600, origin = b, tick = 3, icon = 0 })
+                player:printToPlayer(string.format('endgame: %s zone %d region %s (DYNAMIS region %s) - had %s, add -> %s, has now %s',
+                    b:getName(), b:getZoneID(), tostring(b:getCurrentRegion()), tostring(xi.region.DYNAMIS),
+                    tostring(before), tostring(added), tostring(b:hasStatusEffect(xi.effect.DYNAMIS))))
+            end
+            return
+        end
+
+        -- !worldbot endgame bring <lsId> [charid ...]: (testing) the event's
+        -- members - and these bots, added - teleported to its leader.
+        local tLs, tKey, tRest = rest:match('^test%s+(%d+)%s+(%S+)%s*(.*)$')
+        if tLs then
+            -- ids, each optionally /SUB (e.g. 21/DNC) to force its sub
+            local ids, subs = {}, {}
+            for v in (tRest or ''):gmatch('%S+') do
+                local id, sb = v:match('^(%d+)/?(%a*)$')
+                if id then
+                    table.insert(ids, tonumber(id))
+                    if sb ~= '' and xi.job[string.upper(sb)] then
+                        subs[tonumber(id)] = xi.job[string.upper(sb)]
+                    end
+                end
+            end
+            player:printToPlayer('endgame: ' .. xi.worldbots.endgame.test(tonumber(tLs), tKey, ids, GetSystemTime(), subs))
+            return
+        end
+
+        -- !worldbot endgame go <lsId>: a called event started now.
+        local goLs = rest:match('^go%s+(%d+)$')
+        if goLs then
+            player:printToPlayer('endgame: ' .. xi.worldbots.endgame.startNow(tonumber(goLs), GetSystemTime()))
+            return
+        end
+
+        -- !worldbot endgame testdyna <lsId> <key> <charid ...>: a test Dynamis run.
+        local dLs, dKey2, dRest = rest:match('^testdyna%s+(%d+)%s+(%a+)%s*(.*)$')
+        if dLs then
+            local ids = {}
+            for v in (dRest or ''):gmatch('%d+') do
+                table.insert(ids, tonumber(v))
+            end
+            player:printToPlayer('endgame: ' .. xi.worldbots.endgame.testDynamis(tonumber(dLs), dKey2, ids, GetSystemTime()))
+            return
+        end
+
+        -- !worldbot endgame cancel <lsId> [minutes] [nm|hnm|ksnm|dynamis|any]:
+        -- call off the event in hand, reset its cooldowns, and post a one-off
+        -- endgame night that far off (default 120 min, an NM hunt).
+        local cLs, cMin, cPlan = rest:match('^cancel%s+(%d+)%s*(%d*)%s*(%a*)$')
+        if cLs then
+            local plans = { nm = 1, hnm = 2, ksnm = 3, dynamis = 4, any = 0 }
+            local plan = plans[string.lower(cPlan or '')] or 1
+            player:printToPlayer('endgame: ' .. xi.worldbots.endgame.cancel(tonumber(cLs), GetSystemTime(),
+                (tonumber(cMin) or 120) * 60, plan))
+            return
+        end
+
+        local bLs, bRest = rest:match('^bring%s+(%d+)%s*(.*)$')
+        if bLs then
+            local extra = {}
+            for v in (bRest or ''):gmatch('%d+') do
+                table.insert(extra, tonumber(v))
+            end
+            player:printToPlayer('endgame: ' .. xi.worldbots.endgame.bring(tonumber(bLs), extra, GetSystemTime()))
+            return
+        end
+
+        local dId, dKey = rest:match('^dyna%s+(%d+)%s+(%a+)$')
+        if dId then
+            player:printToPlayer(string.format('endgame: %s into Dynamis (%s): %s', dId, dKey,
+                tostring(xi.worldbots.endgame.enterDynamis(tonumber(dId), dKey))))
+            return
+        end
+
+        -- !worldbot endgame [lsId]: each linkshell's event in hand, or what it
+        -- could field and would do (worldbots_endgame.lua).
+        for _, line in ipairs(xi.worldbots.endgame.describe(tonumber(rest))) do
+            player:printToPlayer(line)
+        end
     elseif sub == 'cam' then
         -- !worldbot cam <charid> [by <who>]: the spectator camera (botcam.lua) -
         -- the website's director and sponsors' picks. Bare: what's on camera.

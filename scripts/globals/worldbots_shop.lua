@@ -748,4 +748,136 @@ function shop.finish(bot, charId, state, now)
     end
 end
 
+-----------------------------------
+-- Ninja tools from the Curio Vendor Moogle (Port Bastok, Port San d'Oria,
+-- Port Windurst), as a player gets them: a toolbag of 99 for the tools of the
+-- ninjutsu it can cast, the common ones (Rhapsody in White's stock - the
+-- other key items' tools aren't open to bots). A ninja (main or /NIN) short
+-- of tools buys a bag while in one of those towns, and heads to one when its
+-- Shihei run low (Utsusemi is its life).
+-----------------------------------
+local CURIO_ZONES = { [xi.zone.PORT_SAN_DORIA] = 0, [xi.zone.PORT_BASTOK] = 1, [xi.zone.PORT_WINDURST] = 2 }
+
+-- { first spell, last spell, tool, toolbag } (spell_list: ninjutsu's tool is in its mp cost).
+local NINJA_TOOLS =
+{
+    { 320, 322, 1161, 5308 }, -- Katon: Uchitake
+    { 323, 325, 1164, 5309 }, -- Hyoton: Tsurara
+    { 326, 328, 1167, 5310 }, -- Huton: Kawahori-ogi
+    { 329, 331, 1170, 5311 }, -- Doton: Makibishi
+    { 332, 334, 1173, 5312 }, -- Raiton: Hiraishin
+    { 335, 337, 1176, 5313 }, -- Suiton: Mizu-deppo
+    { 338, 340, 1179, 5314 }, -- Utsusemi: Shihei
+    { 341, 343, 1182, 5315 }, -- Jubaku: Jusatsu
+    { 344, 346, 1185, 5316 }, -- Hojo: Kaginawa
+    { 347, 349, 1188, 5317 }, -- Kurayami: Sairui-ran
+    { 350, 352, 1191, 5318 }, -- Dokumori: Kodoku
+    { 353, 354, 1194, 5319 }, -- Tonko: Shinobi-tabi
+    { 318, 318, 2553, 5417 }, -- Monomi: Sanjaku-tenugui
+}
+local SHIHEI          = 1179
+local TOOL_KEEP       = 12   -- a bag bought when it has fewer than this...
+local SHIHEI_KEEP     = 30   -- ...Shihei: this
+local TOOL_TRIP_BELOW = 10   -- Shihei this low: a trip to a Curio Moogle
+local TOOL_CHECK_SEC  = 120
+local TOOL_TRIP_RETRY = 60 * 60
+local TOOLBAG_SIZE    = 99
+
+local curioPrices = nil -- toolbag -> price (Rhapsody in White's stock)
+local function curioPrice(bag)
+    if curioPrices == nil then
+        curioPrices = {}
+        local stock = xi.shop and xi.shop.curioVendorMoogleStock and xi.shop.curio and
+            xi.shop.curioVendorMoogleStock[xi.shop.curio.ninjutsuTools] or {}
+        for _, entry in ipairs(stock) do
+            if entry[3] == xi.ki.RHAPSODY_IN_WHITE then
+                curioPrices[entry[1]] = entry[2]
+            end
+        end
+    end
+    return curioPrices[bag]
+end
+
+-- The tools of the ninjutsu it can cast now: { { tool, bag, keep, have } }.
+function shop.ninjaTools(bot, charId)
+    local castable = {}
+    for _, spell in ipairs(GetBotSpells(charId) or {}) do
+        castable[spell.id] = true
+    end
+    local out = {}
+    for _, t in ipairs(NINJA_TOOLS) do
+        for id = t[1], t[2] do
+            if castable[id] then
+                table.insert(out, { tool = t[3], bag = t[4], keep = t[3] == SHIHEI and SHIHEI_KEEP or TOOL_KEEP,
+                                    have = bot:getItemCount(t[3]) })
+                break
+            end
+        end
+    end
+    return out
+end
+
+-- In a Curio Moogle's town: a bag for every tool it's short of, gil allowing
+-- (it keeps its reserve). True if it bought any.
+function shop.curioRestock(bot, charId, state, now)
+    if CURIO_ZONES[bot:getZoneID()] == nil or now < (state.curioAt or 0) or bot:isEngaged() then
+        return false
+    end
+    state.curioAt = now + TOOL_CHECK_SEC
+
+    local bought = false
+    for _, t in ipairs(shop.ninjaTools(bot, charId)) do
+        local price = curioPrice(t.bag)
+        if price and t.have < t.keep then
+            local gil = bot:getGil()
+            local reserve = math.max(RESERVE_MIN, math.floor(gil * RESERVE_FRACTION))
+            if gil - price >= reserve and bot:getFreeSlotsCount() > 0 then
+                bot:delGil(price)
+                if bot:addItem(t.tool, TOOLBAG_SIZE) then
+                    bought = true
+                    local ok, item = pcall(GetItemByID, t.bag)
+                    local name = (ok and item) and item:getName() or ('toolbag ' .. t.bag)
+                    xi.worldbots.log.event(bot, xi.worldbots.log.NOTABLE, 'item', 'bought',
+                        string.format('%s bought a %s from the Curio Vendor Moogle for %d gil', bot:getName(),
+                            xi.worldbots.log.humanName(name), price), { item_id = t.bag, price = price })
+                else
+                    bot:addGil(price) -- (no room after all)
+                end
+            end
+        end
+    end
+    return bought
+end
+
+-- Its Shihei running low and the gil for a bag: the nearest Curio Moogle's
+-- town it can reach (its own nation's first). nil = no trip.
+function shop.wantsToolTrip(bot, charId, state, now)
+    if now < (state.toolTripAt or 0) then
+        return nil
+    end
+    local short = false
+    for _, t in ipairs(shop.ninjaTools(bot, charId)) do
+        if t.tool == SHIHEI and t.have < TOOL_TRIP_BELOW then
+            short = curioPrice(t.bag) ~= nil and bot:getGil() >= curioPrice(t.bag) + RESERVE_MIN
+        end
+    end
+    if not short then
+        return nil
+    end
+    state.toolTripAt = now + TOOL_TRIP_RETRY
+
+    local here, nation = bot:getZoneID(), bot:getNation()
+    local best, bestHops = nil, math.huge
+    for zoneId, n in pairs(CURIO_ZONES) do
+        local route = zoneId == here and { hops = 0 } or GetBotRouteNextLine(here, zoneId, charId)
+        if route then
+            local hops = (route.hops or 5) - ((n == nation) and 2 or 0)
+            if hops < bestHops then
+                best, bestHops = zoneId, hops
+            end
+        end
+    end
+    return best
+end
+
 return shop

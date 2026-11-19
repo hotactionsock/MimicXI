@@ -38,6 +38,7 @@
 #include "packet_system.h"
 #include "packets/basic.h"
 #include "packets/c2s/0x074_group_solicit_res.h"
+#include "alliance.h"
 #include "party.h"
 #include "status_effect.h"
 #include "status_effect_container.h"
@@ -158,6 +159,104 @@ void LeaveBotParty(uint32 charId)
     {
         db::preparedStmt("DELETE FROM accounts_parties WHERE charid = ?", PChar->id);
     }
+}
+
+// ---- Alliances (endgame: HNMs, Dynamis) ---------------------------------------
+
+// Joins the parties led by otherLeaderIds to leaderId's party as an alliance
+// (up to three parties), as accepting an alliance invite does (0x074
+// group_solicit_res). Every leader must lead a party of its own already
+// (FormBotParty first). Returns how many parties joined it (0 = none).
+auto FormBotAlliance(uint32 leaderId, const std::vector<uint32>& otherLeaderIds) -> uint8
+{
+    auto* PLeader = liveBot(leaderId);
+    if (PLeader == nullptr || PLeader->PParty == nullptr || PLeader->PParty->GetLeader() != PLeader || PLeader->PParty->HasTrusts())
+    {
+        return 0;
+    }
+
+    auto* PAlliance = PLeader->PParty->m_PAlliance;
+    if (PAlliance != nullptr && PAlliance->getMainParty() != PLeader->PParty)
+    {
+        return 0; // in someone else's alliance - only its leader brings parties in
+    }
+
+    uint8 added = 0;
+    for (const auto otherId : otherLeaderIds)
+    {
+        auto* POther = liveBot(otherId);
+        if (POther == nullptr || POther == PLeader || POther->PParty == nullptr || POther->PParty->GetLeader() != POther ||
+            POther->PParty->m_PAlliance != nullptr || POther->PParty->HasTrusts())
+        {
+            continue;
+        }
+
+        if (PAlliance == nullptr)
+        {
+            PAlliance = new CAlliance(PLeader);
+            PLeader->PParty->m_PAlliance = PAlliance;
+        }
+
+        if (PAlliance->isFull())
+        {
+            break;
+        }
+
+        PAlliance->addParty(POther->PParty);
+        if (POther->PParty->m_PAlliance == PAlliance)
+        {
+            ++added;
+        }
+    }
+
+    return added;
+}
+
+// Takes the bot's party out of its alliance (a leader's call); the alliance
+// leader's leaving dissolves it. Members stay in their own parties.
+void LeaveBotAlliance(uint32 charId)
+{
+    auto* PChar = liveBot(charId);
+    if (PChar == nullptr || PChar->PParty == nullptr || PChar->PParty->m_PAlliance == nullptr)
+    {
+        return;
+    }
+
+    auto* PAlliance = PChar->PParty->m_PAlliance;
+    if (PAlliance->getMainParty() == PChar->PParty || PAlliance->partyList.size() <= 2)
+    {
+        PAlliance->dissolveAlliance(false);
+    }
+    else
+    {
+        PAlliance->removeParty(PChar->PParty);
+    }
+}
+
+// The leaders of every party in the bot's alliance, its own first (empty: no alliance).
+auto GetBotAlliance(uint32 charId) -> std::vector<uint32>
+{
+    std::vector<uint32> leaders;
+    auto*               PChar = liveBot(charId);
+    if (PChar == nullptr || PChar->PParty == nullptr || PChar->PParty->m_PAlliance == nullptr)
+    {
+        return leaders;
+    }
+
+    auto* PAlliance = PChar->PParty->m_PAlliance;
+    if (auto* PMain = PAlliance->getMainParty(); PMain && PMain->GetLeader())
+    {
+        leaders.push_back(PMain->GetLeader()->id);
+    }
+    for (auto* PParty : PAlliance->partyList)
+    {
+        if (PParty && PParty->GetLeader() && PParty != PAlliance->getMainParty())
+        {
+            leaders.push_back(PParty->GetLeader()->id);
+        }
+    }
+
+    return leaders;
 }
 
 auto GetBotParty(uint32 charId) -> std::optional<std::vector<BotPartyMember>>

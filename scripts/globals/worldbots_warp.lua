@@ -158,6 +158,8 @@ local function gateGuards()
     return GATE_GUARDS
 end
 
+local HOME_TO_GUARD_YALMS = 200 -- home point to the gate guard, roughly (warp item home, then an outpost)
+
 local function distance2d(a, b)
     local dx, dz = a.x - b.x, a.z - b.z
     return math.sqrt(dx * dx + dz * dz)
@@ -358,19 +360,47 @@ end
 -- target and the warp, or nil. hopsBetween(from, to) counts zone hops.
 -- noWalk: it can't walk there at all from where it stands - any warp that
 -- gets it somewhere with a way on beats staying.
-function warp.find(bot, state, now, zoneId, goalZoneId, crystals, hopsBetween, noWalk)
-    if now < (state.warpRetryAt or 0) or bot:isEngaged() then
+-- itemOnly: mid-fight - only a warp item from right here (nothing to walk to).
+-- Zones bots may not go (map.WORLDBOTS_CLOSED_ZONES: quest or story gates,
+-- Dynamis, Al'Taieu): no warp lands one there either - the route graph only
+-- keeps them out on foot (Fallen reached the Sacrarium by outpost teleport
+-- and survival guide).
+local closedSet = nil
+local function closedZone(zoneId)
+    if closedSet == nil then
+        closedSet = {}
+        local text = xi.settings.map and xi.settings.map.WORLDBOTS_CLOSED_ZONES or ''
+        for id in tostring(text):gmatch('%d+') do
+            closedSet[tonumber(id)] = true
+        end
+    end
+    return closedSet[zoneId] == true
+end
+
+function warp.find(bot, state, now, zoneId, goalZoneId, crystals, hopsBetween, noWalk, itemOnly)
+    if bot:isEngaged() and not itemOnly then
         return nil
     end
+    -- After a warp that fell through (couldn't get to the guide or crystal):
+    -- only a warp item for a while - it needs no walk. (The lockout held
+    -- Fallen's Instant Warp back too, and he walked.)
+    local walkOk = not itemOnly and now >= (state.warpRetryAt or 0)
 
     -- Measured in walking (yalms), not zone lines: two lines can hide a
     -- kilometre of mine corridors (North Gustaberg -> Palborough -> Waughroon),
     -- and the home point at the far end of Palborough was never "worth" a warp
     -- by hops. Without the engine's walking costs, hops as before.
     local walkMode = GetBotRouteWalkFrom ~= nil
+    -- A goal at a particular spot (an NM camp, a battlefield): the walk to
+    -- that spot, and a warp only counts if it lands where the spot's side of
+    -- the goal zone can be walked to (spotSide below).
+    local reach = walkMode and state.goal and state.goal.zoneId == goalZoneId and state.goal.reachSpot or nil
     local walkHops
     if noWalk then
         walkHops = math.huge
+    elseif reach and GetBotRouteToSpot then
+        local r = GetBotRouteToSpot(zoneId, goalZoneId, reach.x, reach.y, reach.z, bot:getID())
+        walkHops = r and (r.here and 0 or r.walk) or math.huge
     elseif walkMode then
         local route = GetBotRouteNextLine(zoneId, goalZoneId, bot:getID())
         walkHops = route and route.walk or math.huge
@@ -379,6 +409,12 @@ function warp.find(bot, state, now, zoneId, goalZoneId, crystals, hopsBetween, n
     end
 
     local minSaved = walkMode and MIN_WALK_SAVED or MIN_HOPS_SAVED
+    local dbg = state.warpDebug and {} or nil -- (!worldbot jobwhy: what it compared)
+    if dbg then
+        state.warpDebug = dbg
+        dbg.walk = walkHops
+        dbg.reach = reach and true or false
+    end
     if walkHops < minSaved + (walkMode and WARP_OVERHEAD_YALMS or 1) then
         return nil
     end
@@ -399,6 +435,15 @@ function warp.find(bot, state, now, zoneId, goalZoneId, crystals, hopsBetween, n
     -- In walking mode: the walk to the warp (at), the warp, and the walk on
     -- from where it lands.
     local function landingHops(dest, at)
+        -- Never the same landing zone twice for one goal: a warp that only
+        -- brings it back where it started (Jugner -> Davoi by survival guide,
+        -- in again by the wrong entrance, Davoi again... every two minutes,
+        -- on the way to King Arthro's shore) - the second time it walks.
+        local taken = state.goal and state.goal.warpsTaken
+        if taken and taken[dest[5]] then
+            return math.huge
+        end
+
         if walkMode then
             -- Landing in the goal zone counts only on the goal spot's side of
             -- it (a party in a part of Quicksand Caves only a home point reaches).
@@ -412,6 +457,15 @@ function warp.find(bot, state, now, zoneId, goalZoneId, crystals, hopsBetween, n
 
             local onward = dest[5] == goalZoneId and 0 or GetBotRouteWalkFrom(dest[5], goalZoneId, dest[1], dest[2], dest[3])
             if onward == nil then
+                return math.huge
+            end
+
+            -- Landing elsewhere on the way to a spot: only if from there it
+            -- comes into the goal zone on the spot's side (bots warped to
+            -- Davoi on the way to King Arthro's shore and came into Jugner
+            -- on the wrong side of it).
+            if reach and dest[5] ~= goalZoneId and GetBotRouteToSpot and
+               GetBotRouteToSpot(dest[5], goalZoneId, reach.x, reach.y, reach.z) == nil then
                 return math.huge
             end
 
@@ -434,11 +488,11 @@ function warp.find(bot, state, now, zoneId, goalZoneId, crystals, hopsBetween, n
     -- long way round beats dying there again.
     local mem = xi.worldbots.memory
     local function deadly(destZoneId)
-        return destZoneId ~= goalZoneId and mem ~= nil and mem.avoid(bot, mem.ZONE, destZoneId, now)
+        return closedZone(destZoneId) or (destZoneId ~= goalZoneId and mem ~= nil and mem.avoid(bot, mem.ZONE, destZoneId, now))
     end
 
     -- Outpost teleports from its own nation's gate guard.
-    local guard = nearestGuard(bot, zone)
+    local guard = walkOk and nearestGuard(bot, zone)
     if guard then
         for region = xi.region.RONFAURE, xi.region.TAVNAZIANARCH do
             local dest = xi.teleport.outpostDestination(region)
@@ -452,7 +506,7 @@ function warp.find(bot, state, now, zoneId, goalZoneId, crystals, hopsBetween, n
     end
 
     -- Its outpost's home nation teleport, where the region is friendly.
-    local region = homeTeleportRegion(bot, zoneId)
+    local region = walkOk and homeTeleportRegion(bot, zoneId)
     if region then
         local v = outpostVendors()[zoneId]
         local vendor, vendorDist = nil, math.huge
@@ -487,7 +541,7 @@ function warp.find(bot, state, now, zoneId, goalZoneId, crystals, hopsBetween, n
         end
     end
 
-    local origin = crystal and xi.homepoint.indexNear(zoneId, crystal)
+    local origin = walkOk and crystal and xi.homepoint.indexNear(zoneId, crystal)
     if origin then
         for _, option in ipairs(xi.homepoint.destinations(bot, origin)) do
             local hops = landingHops(option.dest, crystal)
@@ -506,7 +560,7 @@ function warp.find(bot, state, now, zoneId, goalZoneId, crystals, hopsBetween, n
         end
     end
 
-    if guide then
+    if walkOk and guide then
         local fee = bot:hasKeyItem(xi.ki.RHAPSODY_IN_WHITE) and math.floor(SURVIVAL_GUIDE_FEE / 5) or SURVIVAL_GUIDE_FEE
         for _, g in pairs(survival.survivalGuides or {}) do
             if
@@ -521,16 +575,42 @@ function warp.find(bot, state, now, zoneId, goalZoneId, crystals, hopsBetween, n
         end
     end
 
+    -- Home, then an outpost teleport from its own nation's gate guard there
+    -- (the next zone's warp check takes it): the best outpost's onward walk,
+    -- plus the walk from the home point to the guard. (Fallen, sent from
+    -- the fields to Fei'Yin, walked ten zones: an Instant Warp home and the
+    -- Fauregandi teleport were a few minutes.)
+    local function viaOutpost(homeZoneId)
+        local guards = gateGuards()[homeZoneId]
+        if itemOnly or guards == nil or guards.nation ~= bot:getNation() then
+            return math.huge
+        end
+        local bestOnward = math.huge
+        for region = xi.region.RONFAURE, xi.region.TAVNAZIANARCH do
+            local dest = xi.teleport.outpostDestination(region)
+            if dest and xi.conquest.canTeleportToOutpost(bot, region) and not deadly(dest[5]) and
+               bot:getGil() >= xi.conquest.outpostFee(bot, region) then
+                bestOnward = math.min(bestOnward, landingHops(dest))
+            end
+        end
+        return bestOnward + HOME_TO_GUARD_YALMS
+    end
+
     -- A warp item: home from right here, no walk to a crystal or guard.
     local kind, itemId = warpItem(bot, now)
     local home = kind and GetBotHomePoint and GetBotHomePoint(bot:getID())
     if home and home.zoneId and home.zoneId ~= zoneId and not deadly(home.zoneId) then
         local dest = { home.x, home.y, home.z, 0, home.zoneId }
-        local hops = landingHops(dest)
+        local direct = landingHops(dest)
+        local outpost = viaOutpost(home.zoneId)
+        local hops = math.min(direct, outpost)
+        if dbg then
+            dbg.item = string.format('%s home %d: direct %.0f, via outpost %.0f, to beat %.0f', kind, home.zoneId, direct, outpost, bestHops)
+        end
         -- Ahead of a paid warp that's no better: a ring or cudgel costs
         -- nothing (a scroll only when it clearly beats what else is here).
         if hops < bestHops or (kind ~= 'scroll' and best ~= nil and hops <= bestHops) then
-            best, bestHops = { kind = 'item', item = kind, itemId = itemId, dest = dest, cost = 0, at = here }, hops
+            best, bestHops = { kind = 'item', item = kind, itemId = itemId, dest = dest, cost = 0, at = here, viaOutpost = outpost < direct }, hops
         end
     end
 
@@ -539,6 +619,11 @@ function warp.find(bot, state, now, zoneId, goalZoneId, crystals, hopsBetween, n
     end
 
     return best
+end
+
+-- A warp item it could use right now (a scroll, or a ring / cudgel off its recast).
+function warp.itemReady(bot, now)
+    return warpItem(bot, now) ~= nil
 end
 
 -- At the guard or crystal: pay and go. True if the bot warped (the entity is
@@ -550,6 +635,15 @@ function warp.take(bot, charId, state, now, plan)
         bot:getGil() < plan.cost
     then
         state.warpRetryAt = now + WARP_RETRY_SEC
+        -- Couldn't get to it (or pay): not that landing again on this trip.
+        if plan and plan.dest and state.goal then
+            state.goal.warpsTaken = state.goal.warpsTaken or {}
+            state.goal.warpsTaken[plan.dest[5]] = true
+        end
+        xi.worldbots.log.event(bot, xi.worldbots.log.DETAIL, 'travel', 'warp_failed',
+            string.format("%s couldn't take %s (%s)", bot:getName(), plan and plan.kind or 'a warp',
+                plan == nil and 'no plan' or bot:getGil() < plan.cost and 'short of gil' or
+                string.format('%.0f yalms short of it', distance2d(posOf(bot), plan.at))), {})
         return false
     end
 
@@ -587,6 +681,14 @@ function warp.take(bot, charId, state, now, plan)
     xi.worldbots.log.event(bot, xi.worldbots.log.NOTABLE, 'travel', 'warp',
         string.format('%s took %s from %s to %s', bot:getName(), what, fromName, toName),
         { kind = plan.kind, from = fromName, to = toName, zone_id = dest[5], gil = plan.cost })
+
+    -- That landing zone, not again for this goal (landingHops) - marked now
+    -- it's taken, not when it was picked: a pick that fell through (the
+    -- walk to the guide failed) ruled Xarcabard out for Fallen untried.
+    if state.goal then
+        state.goal.warpsTaken = state.goal.warpsTaken or {}
+        state.goal.warpsTaken[dest[5]] = true
+    end
 
     if TeleportBotCharacter(charId, dest[5], dest[1], dest[2], dest[3], dest[4]) == nil then
         state.warpRetryAt = now + WARP_RETRY_SEC

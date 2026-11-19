@@ -245,6 +245,14 @@ function ah.wantsTrip(bot, charId, state, now)
         return false
     end
 
+    -- Its sponsor asked it to buy a bazaar piece it can afford: go now - at
+    -- most every ten minutes, so one it can't finish doesn't keep it walking.
+    local bazaar = xi.worldbots.bazaar
+    if bazaar and bazaar.wantsTrip and now >= (state.bazaarTripAt or 0) and bazaar.wantsTrip(bot, charId) then
+        state.bazaarTripAt = now + 600
+        return true
+    end
+
     if state.nextAHAt == nil then
         state.nextAHAt = now + math.random(FIRST_VISIT_MIN, FIRST_VISIT_MAX)
         return false
@@ -716,6 +724,15 @@ function ah.visit(bot, charId, state, now)
     local listed     = list(bot, charId, now, MAX_LISTINGS - active)
     local bought     = buy(bot, charId, state)
 
+    -- The augmented bazaar, at the same counter (worldbots_bazaar.lua).
+    if xi.worldbots.bazaar and xi.worldbots.bazaar.visit then
+        local ok, piece = pcall(xi.worldbots.bazaar.visit, bot, charId, state, now)
+        if not ok then
+            print('[worldbots_bazaar] ' .. tostring(piece)) -- (an error here was swallowed silently)
+        end
+        bought = bought or (ok and piece) or nil
+    end
+
     -- Bought gear gets worn at the next inventory check.
     if bought then
         state.nextInventoryCheckAt = now
@@ -733,6 +750,16 @@ function ah.sortJunk(bot, charId, now)
     end
 
     collect(bot, charId, now)
+    -- The augmented bazaar at the same counter (worldbots_bazaar.lua): its
+    -- augmented junk listed, and its sponsor's requests bought - a shopping
+    -- trip's stop is an Auction Counter visit too (Viridescent listed five
+    -- pieces here but never bought the piece her sponsor asked for).
+    if xi.worldbots.bazaar and xi.worldbots.bazaar.visit then
+        local ok, err = pcall(xi.worldbots.bazaar.visit, bot, charId, nil, now)
+        if not ok then
+            print('[worldbots_bazaar] ' .. tostring(err))
+        end
+    end
     return list(bot, charId, now, MAX_LISTINGS - review(charId, now), true)
 end
 

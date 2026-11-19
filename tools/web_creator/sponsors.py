@@ -26,6 +26,7 @@ when it logs in (scripts/globals/worldbots_campaign.lua documents them).
     POST   /api/console/sponsors                 admin: {"account": login, "charid": n}
     DELETE /api/console/sponsors/<accid>         admin: end a sponsorship
 """
+import os
 import re
 import time
 
@@ -36,6 +37,8 @@ import console as console_module
 import nm_index
 
 sponsors = Blueprint('sponsors', __name__)
+
+BAZAAR_MAX = 3  # bazaar requests a bot holds at once (worldbots_bazaar.lua REQUESTS)
 
 JOB_ABBR = [
     '', 'WAR', 'MNK', 'WHM', 'BLM', 'RDM', 'THF', 'PLD', 'DRK', 'BST', 'BRD', 'RNG', 'SAM', 'NIN', 'DRG',
@@ -50,7 +53,7 @@ CRAFTS = {49: 'Woodworking', 50: 'Smithing', 51: 'Goldsmithing', 52: 'Clothcraft
           53: 'Leathercraft', 54: 'Bonecraft', 55: 'Alchemy', 56: 'Cooking'}
 
 # Must match worldbots_campaign.lua.
-KINDS = {1: 'level', 2: 'craft', 3: 'nm', 4: 'zone', 5: 'treasure'}
+KINDS = {1: 'level', 2: 'craft', 3: 'nm', 4: 'zone', 5: 'treasure', 6: 'farm'}
 KIND_IDS = {v: k for k, v in KINDS.items()}
 CAP_ONLINE_SEC = 48 * 3600
 MAX_JOB_LEVEL = 75
@@ -68,6 +71,9 @@ CAMPAIGN_VARS = ['WB_C_KIND', 'WB_C_A', 'WB_C_B', 'WB_C_START', 'WB_C_TIME', 'WB
                  'WB_C_LP', 'WB_C_GOLD']  # a treasure hunt's limit points and Gold caskets
 
 HISTORY_SHOWN = 40
+QUEUE_MAX = 3   # worldbots_campaign.lua QUEUE_MAX: WB_CQ<i>_KIND/_A/_B/_ITEM/_SRC
+WISH_MAX = 5    # ...WISH_MAX: WB_W<i>_ITEM/_MOB
+Q_FIELDS = ('KIND', 'A', 'B', 'ITEM', 'SRC')
 OWNED_AT_START = -1  # placeholder in an NM item hunt's offline vars: what it owns, counted when saved
 NO_SECOND_CAREER = 99          # worldbots_jobs.lua NO_SECOND
 CAREER_DB_KEY = 'world_bots.career_job'  # offline write: a column, not a char var
@@ -163,6 +169,9 @@ def _zone_names(cur):
 # ── Campaign as stored (char vars) -> for display ────────────────────────────
 
 def describe_campaign(kind, a, b, zone_names=None, nm_name=None, item_name=None):
+    if kind == 6:
+        what = item_name or 'an item'
+        return 'Get %s from %s' % (what if b == 1 else '%d %s' % (b, what), nm_name or 'a chosen monster')
     if kind == 3 and item_name:
         what = item_name if b == 1 else '%d %s' % (b, item_name)
         return 'Get %s from %s' % (what, nm_name or 'a chosen NM')
@@ -200,13 +209,13 @@ def _campaign(cur, charid):
         cur.execute('SELECT value FROM char_skills WHERE charid = ? AND skillid = ?', (charid, a))
         row = cur.fetchone()
         current = int((row[0] or 0) // 10) if row else 0
-    elif kind in (3, 5):
+    elif kind in (3, 5, 6):
         current = prog
     else:
         current = prog // 3600
 
     item_name = None
-    if kind == 3 and v.get('WB_C_ITEM', 0) > 0:
+    if kind in (3, 6) and v.get('WB_C_ITEM', 0) > 0:
         cur.execute('SELECT name FROM item_basic WHERE itemid = ?', (v.get('WB_C_ITEM'),))
         row = cur.fetchone()
         item_name = nm_index._item_label(row[0]) if row else 'an item'
@@ -217,7 +226,7 @@ def _campaign(cur, charid):
         'nm':          _nm_status(cur, v) if kind == 3 and a > 0 else None,
         'nm_name':     _nm_name(cur, a) if kind == 3 and a > 0 else None,
         'text':        describe_campaign(kind, a, b, _zone_names(cur) if kind == 4 else None,
-                                         _nm_name(cur, a) if kind == 3 and a > 0 else None, item_name),
+                                         _nm_name(cur, a) if kind in (3, 6) and a > 0 else None, item_name),
         'current':     current,
         'target':      b,
         'started':     v.get('WB_C_START', 0),
@@ -229,8 +238,53 @@ def _campaign(cur, charid):
     }
 
 
+def _item_name(cur, item_id):
+    cur.execute('SELECT name FROM item_basic WHERE itemid = ?', (item_id,))
+    row = cur.fetchone()
+    return nm_index._item_label(row[0]) if row else 'item %d' % item_id
+
+
+def _queue_rows(v):
+    out = []
+    for i in range(1, QUEUE_MAX + 1):
+        kind = v.get('WB_CQ%d_KIND' % i, 0)
+        if kind in KINDS:
+            out.append({f.lower(): v.get('WB_CQ%d_%s' % (i, f), 0) for f in Q_FIELDS})
+    return out
+
+
+def _wish_rows(v):
+    out = []
+    for i in range(1, WISH_MAX + 1):
+        item = v.get('WB_W%d_ITEM' % i, 0)
+        if item > 0:
+            out.append({'item': item, 'mob': v.get('WB_W%d_MOB' % i, 0)})
+    return out
+
+
+def _queue(cur, charid):
+    """Campaigns queued after the current one, in order."""
+    rows = _queue_rows(_vars(cur, charid, 'WB_CQ'))
+    zones = _zone_names(cur) if any(r['kind'] == 4 for r in rows) else None
+    return [{'n': i + 1, 'kind': KINDS[r['kind']],
+             'text': describe_campaign(r['kind'], r['a'], r['b'], zones,
+                                       _nm_name(cur, r['a']) if r['kind'] in (3, 6) and r['a'] > 0 else None,
+                                       _item_name(cur, r['item']) if r['kind'] in (3, 6) and r['item'] > 0 else None)}
+            for i, r in enumerate(rows)]
+
+
+def _wishlist(cur, charid):
+    """Gear it hunts for in turn (each from its NM) when it has no campaign."""
+    out = []
+    for w in _wish_rows(_vars(cur, charid, 'WB_W')):
+        mob = nm_index.find_any(cur, w['mob'])
+        out.append({'item': w['item'], 'name': _item_name(cur, w['item']), 'nm': (mob or {}).get('name') or _nm_name(cur, w['mob']) or 'its monster',
+                    'zone': (mob or {}).get('zone'), 'is_nm': bool(mob and mob.get('nm'))})
+    return out
+
+
 def _nm_name(cur, mob_id):
-    nm = nm_index.find(cur, mob_id)
+    nm = nm_index.find(cur, mob_id) or nm_index.find_any(cur, mob_id)
     if nm:
         return nm['name']
     cur.execute('SELECT mobname FROM mob_spawn_points WHERE mobid = ?', (mob_id,))
@@ -271,12 +325,31 @@ def _controls(cur, charid):
     cur.execute("SELECT value FROM char_vars WHERE charid = ? AND varname = '[WB]Career2'", (charid,))
     row = cur.fetchone()
     second = row[0] if row else 0
+    cur.execute("SELECT varname, value FROM char_vars WHERE charid = ? AND varname IN ('[WB]Mains', '[WB]Subs')", (charid,))
+    packed = dict(cur.fetchall())
+    mains = packed.get('[WB]Mains', 0)
+    cur.execute("SELECT varname, value FROM char_vars WHERE charid = ? AND varname LIKE '[WB]SAuto%%'", (charid,))
+    auto = dict(cur.fetchall())
     return {
+        # Its sponsor's automaton (0 / [] = its own choice) - worldbots_pets.lua SPON.
+        'automaton': {'role': AUTO_ROLES[auto['[WB]SAutoRole'] - 1] if 0 < auto.get('[WB]SAutoRole', 0) <= 5 else None,
+                      'head': auto.get('[WB]SAutoHead', 0) or None, 'frame': auto.get('[WB]SAutoFrame', 0) or None,
+                      'maneuvers': [auto.get('[WB]SAutoMan%d' % n, 0) for n in range(1, 4) if auto.get('[WB]SAutoMan%d' % n, 0)],
+                      'attachments': [auto.get('[WB]SAutoAtt%d' % n, 0) for n in range(1, 13) if auto.get('[WB]SAutoAtt%d' % n, 0)]},
+        # Its other mains (None = its own choice, [] = none) and the subjobs it
+        # levels to 37 (worldbots_jobs.lua MAINS_VAR / SPONSOR_SUBS_VAR).
+        'mains': None if mains == 0 else [JOB_ABBR[j] for j in _unpack(mains) if 0 < j < len(JOB_ABBR)],
+        'subs': [JOB_ABBR[j] for j in _unpack(packed.get('[WB]Subs', 0)) if 0 < j < len(JOB_ABBR)],
         'career': JOB_ABBR[career] if 0 < career < len(JOB_ABBR) else None,
         'second': 'none' if second == NO_SECOND_CAREER else (JOB_ABBR[second] if 0 < second < len(JOB_ABBR) else None),
         'main': JOB_ABBR[main] if 0 < main < len(JOB_ABBR) else None,
         'sub':  JOB_ABBR[sub] if 0 < sub < len(JOB_ABBR) else None,
         'hold': v.get('WB_S_HOLD', 0) > 0,
+        # Campaign first: linkshell leaders don't call it to endgame events
+        # while a campaign is on (worldbots_endgame.lua endgame.protected).
+        'noendgame': v.get('WB_S_NOEG', 0) == 1,
+        # Its pick per boss for the linkshell's loot council: boss key -> item id.
+        'hnmwish': {k[len('WB_S_HNMWISH_'):]: int(val) for k, val in v.items() if k.startswith('WB_S_HNMWISH_') and int(val) > 0},
         'bans': [{'charid': c, 'name': names.get(c, 'bot %d' % c)} for c in bans],
     }
 
@@ -301,6 +374,80 @@ def _who(accid, account, sponsor_accid):
     return 'Sponsor' if accid == sponsor_accid else 'GM'
 
 
+def _list_change(cur, charid, offline_vars):
+    """A queue / wishlist change as the char vars it comes to (written as
+    they are while the bot rests; online, the game makes the same change).
+    Raises ActionError if it can't be made (full, already on it)."""
+    if not offline_vars or not any(k.startswith('__') for k in offline_vars):
+        return offline_vars
+    out = {}
+    if '__bazaar__' in offline_vars or '__unbazaar__' in offline_vars:
+        v = _vars(cur, charid, 'WB_BZ')
+        rows = [(v.get('WB_BZ%d_L' % i, 0), v.get('WB_BZ%d_P' % i, 0)) for i in range(1, BAZAAR_MAX + 1)]
+        rows = [r for r in rows if r[0]]
+        now = int(time.time())
+        if '__bazaar__' in offline_vars:
+            listing, max_price = offline_vars['__bazaar__']
+            cur.execute('SELECT itemid, price FROM world_bazaar_listings WHERE id = ? AND status = 0', (listing,))
+            found = cur.fetchone()
+            if found is None:
+                raise ActionError('That listing has sold or been taken down')
+            if any(r[0] == listing for r in rows):
+                raise ActionError('It is already asked to buy that one')
+            if len(rows) >= BAZAAR_MAX:
+                raise ActionError('It has %d bazaar requests already - cancel one first' % BAZAAR_MAX)
+            rows.append((listing, max_price))
+            cur.execute('INSERT INTO world_bazaar_requests (charid, listing, itemid, max_price, requested_by, created_at) VALUES (?, ?, ?, ?, ?, ?)',
+                        (charid, listing, found[0], max_price, _account_name()[:32], now))
+        else:
+            n = offline_vars['__unbazaar__']
+            if n and n > len(rows):
+                raise ActionError('No bazaar request there')
+            gone = rows[n - 1:n] if n else rows
+            for listing, _ in gone:
+                cur.execute('UPDATE world_bazaar_requests SET status = 2, closed_at = ? WHERE charid = ? AND listing = ? AND status = 0',
+                            (now, charid, listing))
+            rows = rows[:n - 1] + rows[n:] if n else []
+        for i in range(1, BAZAAR_MAX + 1):
+            r = rows[i - 1] if i <= len(rows) else (0, 0)
+            out['WB_BZ%d_L' % i] = r[0]
+            out['WB_BZ%d_P' % i] = r[1]
+        return out
+    if '__queue__' in offline_vars or '__unqueue__' in offline_vars:
+        rows = _queue_rows(_vars(cur, charid, 'WB_CQ'))
+        if '__queue__' in offline_vars:
+            if len(rows) >= QUEUE_MAX:
+                raise ActionError('The queue is full (%d) - take one off first' % QUEUE_MAX)
+            kind, a, b, item = offline_vars['__queue__']
+            rows.append({'kind': kind, 'a': a, 'b': b, 'item': item, 'src': SRC_SPONSOR})
+        else:
+            n = offline_vars['__unqueue__']
+            if n and n > len(rows):
+                raise ActionError('Nothing queued there')
+            rows = rows[:n - 1] + rows[n:] if n else []
+        for i in range(1, QUEUE_MAX + 1):
+            r = rows[i - 1] if i <= len(rows) else {}
+            for f in Q_FIELDS:
+                out['WB_CQ%d_%s' % (i, f)] = r.get(f.lower(), 0)
+    else:
+        rows = _wish_rows(_vars(cur, charid, 'WB_W'))
+        if '__wish__' in offline_vars:
+            mob, item = offline_vars['__wish__']
+            if any(w['item'] == item for w in rows):
+                raise ActionError('That is on the wishlist already')
+            if len(rows) >= WISH_MAX:
+                raise ActionError('The wishlist is full (%d) - take one off first' % WISH_MAX)
+            rows.append({'item': item, 'mob': mob})
+        else:
+            item = offline_vars['__unwish__']
+            rows = [w for w in rows if item and w['item'] != item]
+        for i in range(1, WISH_MAX + 1):
+            w = rows[i - 1] if i <= len(rows) else {}
+            out['WB_W%d_ITEM' % i] = w.get('item', 0)
+            out['WB_W%d_MOB' % i] = w.get('mob', 0)
+    return out
+
+
 @sponsors.route('/api/bots/<int:charid>/sponsor')
 def api_bot_sponsor(charid):
     def load(cur):
@@ -317,6 +464,8 @@ def api_bot_sponsor(charid):
             'admin':    _is_admin(),
             'online':   _online(cur, charid),
             'campaign': _campaign(cur, charid),
+            'queue':    _queue(cur, charid),
+            'wishlist': _wishlist(cur, charid),
         }
         if mine or _is_admin():
             out['controls'] = _controls(cur, charid)
@@ -352,6 +501,7 @@ def api_sponsor_options():
                        key=lambda z: z['name'])
         return {
             'jobs':   PLAYABLE_JOBS,
+            'automaton': dict(automaton_parts(), roles=AUTO_ROLES, maneuvers=MANEUVERS, elements=ELEMENTS),
             'crafts': [{'id': k, 'name': v} for k, v in sorted(CRAFTS.items())],
             'zones':  zones,
             'bots':   bots,
@@ -369,6 +519,13 @@ def api_sponsor_nmdrops():
     return jsonify(items=_with_cursor(lambda cur: nm_index.search_items(cur, query)))
 
 
+@sponsors.route('/api/sponsor/drops')
+def api_sponsor_drops():
+    """Item search for the wishlist, from any monster: "shikaree" -> Shikaree Ring, dropped by Stroper Chyme."""
+    query = request.args.get('q', '')[:40]
+    return jsonify(items=_with_cursor(lambda cur: nm_index.search_all_items(cur, query)))
+
+
 @sponsors.route('/api/sponsor/nms')
 def api_sponsor_nms():
     """NM search for the campaign form: "leaping" -> Leaping Lizzy."""
@@ -380,6 +537,49 @@ def api_sponsor_nms():
 
 class ActionError(Exception):
     pass
+
+
+# ── Automaton parts (scripts/globals/worldbots_automaton_parts.lua, generated) ──
+_PARTS_LUA = os.path.normpath(os.path.join(os.path.dirname(__file__), '..', '..', 'scripts', 'globals', 'worldbots_automaton_parts.lua'))
+AUTO_ROLES = ['tank', 'melee', 'ranged', 'healer', 'nuker']   # worldbots_pets.lua ROLES
+MANEUVERS = ['Fire', 'Ice', 'Wind', 'Earth', 'Thunder', 'Water', 'Light', 'Dark']  # ALL_MANEUVERS order
+ELEMENTS = MANEUVERS
+_parts_cache = None
+
+
+def _part_label(raw):
+    return ' '.join(w.capitalize() for w in raw.replace('_', ' ').split())
+
+
+def automaton_parts():
+    """{'attachments': [{id, name, price, elements}], 'heads': [{enum, name, elements}], 'frames': [...]}"""
+    global _parts_cache
+    if _parts_cache is None:
+        text = open(_PARTS_LUA, encoding='utf-8').read()
+        att = [{'id': int(i), 'name': _part_label(n), 'price': int(p), 'elements': [int(x) for x in e.split(',')]}
+               for n, i, p, e in re.findall(r'(\w+)\s*=\s*\{\s*id\s*=\s*(\d+),\s*price\s*=\s*(\d+),\s*elements\s*=\s*\{([^}]*)\}', text)]
+        def bodies(kind):
+            block = text[text.index(kind + ' ='):]
+            block = block[:block.index('\n    },')]
+            return [{'enum': int(en), 'name': _part_label(re.sub(r'_(head|frame)$', '', nm).split('_')[0]),
+                     'elements': [int(x) for x in e.split(',')]}
+                    for en, nm, e in re.findall(r"enum\s*=\s*(\d+),\s*name\s*=\s*'([^']+)',\s*elements\s*=\s*\{([^}]*)\}", block)]
+        att.sort(key=lambda a: (a['name']))
+        _parts_cache = {'attachments': att, 'heads': bodies('heads'), 'frames': bodies('frames')}
+    return _parts_cache
+
+
+def _unpack(packed):
+    out = []
+    while packed > 0:
+        if packed % 32:
+            out.append(packed % 32)
+        packed //= 32
+    return out
+
+
+def _pack(ids):
+    return sum(j * 32 ** i for i, j in enumerate(ids))
 
 
 def _job(token, allow_empty=False):
@@ -401,10 +601,89 @@ def _int(value, low, high, what):
     return n
 
 
-def build_action(data, charid, online, zone_ids=None, find_nm=None, nm_item=None):
+def build_action(data, charid, online, zone_ids=None, find_nm=None, nm_item=None, find_mob=None, mob_item=None):
     """A sponsor's request -> (command args, history detail, char vars to write
     if the bot is resting or None, needs_online). Raises ActionError."""
     action = str(data.get('action', ''))
+
+    if action == 'automaton':
+        # Its automaton: role, head, frame, up to 3 maneuvers and 12 attachments
+        # (empty = its own choice). It refits at Shamarhaan when next free.
+        parts = automaton_parts()
+        role = str(data.get('role') or '')
+        role_n = AUTO_ROLES.index(role) + 1 if role in AUTO_ROLES else 0
+        head = int(data.get('head') or 0)
+        frame = int(data.get('frame') or 0)
+        if head and head not in [h['enum'] for h in parts['heads']]:
+            raise ActionError('Pick a head')
+        if frame and frame not in [f['enum'] for f in parts['frames']]:
+            raise ActionError('Pick a frame')
+        mans = [MANEUVERS.index(m) + 1 for m in (data.get('maneuvers') or []) if m in MANEUVERS][:3]
+        known = {a['id']: a['name'] for a in parts['attachments']}
+        atts = []
+        for v in data.get('attachments') or []:
+            if str(v or '').strip():
+                a = int(v)
+                if a not in known:
+                    raise ActionError('Unknown attachment')
+                if a not in atts:
+                    atts.append(a)
+        if len(atts) > 12:
+            raise ActionError('Up to 12 attachments')
+        sig = int(time.time()) % 1000000
+        args = 'automaton role=%d head=%d frame=%d man=%s att=%s' % (role_n, head, frame, ','.join(map(str, mans)), ','.join(map(str, atts)))
+        head_name = next((h['name'] for h in parts['heads'] if h['enum'] == head), None)
+        frame_name = next((f['name'] for f in parts['frames'] if f['enum'] == frame), None)
+        detail = 'Automaton: %s' % ', '.join(x for x in [
+            role or 'its role', (head_name + ' head') if head_name else None, (frame_name + ' frame') if frame_name else None,
+            ('%d attachment%s' % (len(atts), '' if len(atts) == 1 else 's')) if atts else None,
+            ('maneuvers ' + '/'.join(MANEUVERS[m - 1] for m in mans)) if mans else None] if x)
+        offline = {'[WB]SAutoRole': role_n, '[WB]SAutoHead': head, '[WB]SAutoFrame': frame, '[WB]SAutoSig': sig}
+        for n in range(1, 4):
+            offline['[WB]SAutoMan%d' % n] = mans[n - 1] if n <= len(mans) else 0
+        for n in range(1, 13):
+            offline['[WB]SAutoAtt%d' % n] = atts[n - 1] if n <= len(atts) else 0
+        return args, detail[:255], offline, False
+
+    if action == 'queue':
+        # Queued after the current campaign (worldbots_campaign.lua campaign.enqueue).
+        args, detail, offline, _ = build_action(dict(data, action='campaign'), charid, online, zone_ids, find_nm, nm_item)
+        entry = (offline['WB_C_KIND'], offline['WB_C_A'], offline['WB_C_B'], offline['WB_C_ITEM'] if offline['WB_C_ITEM'] > 0 else 0)
+        return 'queue' + args[len('campaign'):], 'Queued: ' + detail, {'__queue__': entry}, False
+
+    if action in ('queue_remove', 'queue_clear'):
+        n = _int(data.get('n'), 1, QUEUE_MAX, 'Which one') if action == 'queue_remove' else 0
+        return ('queue remove %d' % n if n else 'queue clear'), ('Took #%d off the queue' % n if n else 'Cleared the queue'), \
+            {'__unqueue__': n}, False
+
+    if action == 'wish':
+        # From an NM (an NM hunt) or any monster (a farm) - worldbots_campaign.lua campaign.wish.
+        item_id = _int(data.get('item'), 1, 65535, 'The item')
+        mob_id = _int(data.get('nm'), 1, 2 ** 31 - 1, 'The monster')
+        nm = (find_mob or find_nm)(mob_id) if (find_mob or find_nm) else None
+        item = (mob_item or nm_item)(mob_id, item_id) if (mob_item or nm_item) else None
+        if nm is None or item is None:
+            raise ActionError('Pick an item, then the monster to get it from')
+        return 'wish %d %d' % (mob_id, item_id), 'Wishlisted %s (from %s)' % (item['name'], nm['name']), \
+            {'__wish__': (mob_id, item_id)}, False
+
+    if action == 'bazaar':
+        # Buy a listing from the augmented bazaar, up to max_price
+        # (worldbots_bazaar.lua: WB_BZ<n>_L / _P, first come first served).
+        listing = _int(data.get('listing'), 1, 2 ** 31 - 1, 'The listing')
+        max_price = _int(data.get('max_price'), 1, 999999999, 'The most it may pay')
+        return 'bazaar %d %d' % (listing, max_price), 'Asked it to buy bazaar listing #%d (up to %d gil)' % (listing, max_price), \
+            {'__bazaar__': (listing, max_price)}, False
+
+    if action in ('bazaar_cancel', 'bazaar_clear'):
+        n = _int(data.get('n'), 1, BAZAAR_MAX, 'Which request') if action == 'bazaar_cancel' else 0
+        return ('bazaar remove %d' % n if n else 'bazaar clear'), \
+            ('Cancelled bazaar request #%d' % n if n else 'Cancelled its bazaar requests'), {'__unbazaar__': n}, False
+
+    if action in ('wish_remove', 'wish_clear'):
+        item_id = _int(data.get('item'), 1, 65535, 'The item') if action == 'wish_remove' else 0
+        return ('wish remove %d' % item_id if item_id else 'wish clear'), \
+            ('Took an item off the wishlist' if item_id else 'Cleared the wishlist'), {'__unwish__': item_id}, False
 
     if action == 'campaign':
         kind = str(data.get('kind', ''))
@@ -484,20 +763,48 @@ def build_action(data, charid, online, zone_ids=None, find_nm=None, nm_item=None
         # Its career (the job it works towards for life) and, optionally, a
         # second career it levels alongside (worldbots_jobs.lua). second: '' =
         # leave it to the bot, 'none' = no second career, else a job.
+        # mains: up to 4 more mains ('auto' / empty = its choice, 'none' = no
+        # others); subs: up to 5 subjobs it levels to 37. (second: the old form.)
         career = _job(data.get('career'))
-        token = str(data.get('second') or '').strip().lower()
-        if token in ('', 'auto'):
-            second, second_text = 0, ''
-        elif token == 'none':
-            second, second_text = NO_SECOND_CAREER, ', no second career'
+        raw = data.get('mains')
+        if raw is None and data.get('second'):
+            raw = [data.get('second')]
+        if isinstance(raw, str):
+            raw = [raw]
+        tokens = [str(t or '').strip().lower() for t in (raw or [])]
+        extras = None
+        if 'none' in tokens:
+            extras = []
         else:
-            second = _job(token)
-            if second == career:
-                raise ActionError('The second career must differ from the career')
-            second_text = ', second career %s' % JOB_ABBR[second]
-        args = 'career %s %s' % (JOB_ABBR[career], JOB_ABBR[second] if 0 < second < len(JOB_ABBR) else ('none' if second else 'auto'))
+            for t in tokens:
+                if t in ('', 'auto'):
+                    continue
+                j = _job(t)
+                if j == career:
+                    raise ActionError('The other mains must differ from the career')
+                extras = extras or []
+                if j not in extras:
+                    extras.append(j)
+        if extras and len(extras) > 4:
+            raise ActionError('Up to 5 mains in all, the career included')
+        subs = []
+        for t in data.get('subs') or []:
+            if str(t or '').strip():
+                j = _job(t)
+                if j not in subs:
+                    subs.append(j)
+        if len(subs) > 5:
+            raise ActionError('Up to 5 subjobs')
+        mains_args = 'auto' if extras is None else ('none' if not extras else ' '.join(JOB_ABBR[j] for j in extras))
+        args = 'career %s %s subs %s' % (JOB_ABBR[career], mains_args, ' '.join(JOB_ABBR[j] for j in subs))
+        detail = 'Career: %s%s%s' % (JOB_ABBR[career],
+                                     '' if extras is None else (', no other mains' if not extras else ', mains ' + '/'.join(JOB_ABBR[j] for j in extras)),
+                                     (', subs to 37: ' + '/'.join(JOB_ABBR[j] for j in subs)) if subs else '')
+        second = 0 if extras is None else (extras[0] if extras else NO_SECOND_CAREER)
         # '[WB]CareerRoll' set: the one-time career re-roll must never undo a sponsor's pick.
-        return args, 'Career: %s%s' % (JOB_ABBR[career], second_text),             {CAREER_DB_KEY: career, '[WB]Career2': second, '[WB]CareerRoll': 1}, False
+        return args.strip(), detail, {CAREER_DB_KEY: career, '[WB]Career2': second, '[WB]CareerRoll': 1,
+                                      '[WB]Mains': 0 if extras is None else (_pack(extras) if extras else -1),
+                                      '[WB]Subs': _pack(subs)}, False
 
     if action == 'job_clear':
         return 'job clear', 'Lets it pick its own jobs', {'WB_S_MAIN': 0, 'WB_S_SUB': 0}, False
@@ -517,6 +824,23 @@ def build_action(data, charid, online, zone_ids=None, find_nm=None, nm_item=None
         # Resting + on: the command logs it in; it sets the hold once online.
         vars_ = {'WB_S_HOLD': int(time.time()) if on else 0}
         return 'hold %s' % ('on' if on else 'off'), 'Keep online %s' % ('on' if on else 'off'), vars_, False
+
+    if action == 'hnmwish':
+        # Its pick from a boss's drops for the linkshell's loot council (a
+        # tiebreak after fair shares - linkshells.py ENDGAME_DROPS).
+        import linkshells as ls_module
+        key = str(data.get('boss') or '')
+        if key not in ls_module.ENDGAME_DROPS:
+            raise ActionError('Unknown boss')
+        item_id = _int(data.get('item'), 0, 65535, 'The item')
+        import loot_priority
+        if item_id and item_id not in loot_priority.boss_item_ids(key):  # (its drops and its abjurations)
+            raise ActionError("That boss doesn't drop it")
+        return 'hnmwish %s %d' % (key, item_id),             ('Priority item for %s set' % key) if item_id else ('Priority item for %s cleared' % key),             {'WB_S_HNMWISH_%s' % key: item_id}, False
+
+    if action == 'noendgame':
+        on = bool(data.get('on'))
+        return 'noendgame %s' % ('on' if on else 'off'),             'Endgame recruitment %s during campaigns' % ('ignored' if on else 'allowed'), {'WB_S_NOEG': 1 if on else 0}, False
 
     if action == 'leaveparty':
         return 'leaveparty', 'Leave its party', None, True
@@ -555,13 +879,22 @@ def api_sponsor_action(charid):
             return entry if entry and nm_index.drops_item(cur, mob_id, item_id) else None
 
         try:
+            def mob_item(mob_id, item_id):
+                entry = nm_index.all_items(cur).get(item_id)
+                return entry if entry and nm_index.drops_any(cur, mob_id, item_id) else None
+
             args, detail, offline_vars, needs_online = build_action(data, charid, online, zone_ids,
-                                                                    lambda mob_id: nm_index.find(cur, mob_id), nm_item)
+                                                                    lambda mob_id: nm_index.find(cur, mob_id), nm_item,
+                                                                    lambda mob_id: nm_index.find_any(cur, mob_id), mob_item)
         except ActionError as e:
             return 400, {'error': str(e)}
 
         if needs_online and not online:
             return 409, {'error': 'The bot is resting - bring it online first'}
+        try:
+            offline_vars = _list_change(cur, charid, offline_vars)
+        except ActionError as e:
+            return 400, {'error': str(e)}
         if data.get('action') in ('partywith', 'ban', 'unban') and not _is_bot(cur, int(data.get('other'))):
             return 400, {'error': 'That is not a world bot'}
 

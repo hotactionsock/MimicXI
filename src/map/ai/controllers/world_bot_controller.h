@@ -53,9 +53,11 @@ public:
     // botutils::SetBotCombatRange.
     void SetCombatRange(float yalms);
 
-    // Fight from behind the target for this long (a THF lining up Sneak
-    // Attack): its melee spot is at the target's back. 0 = stop.
-    void SetFlank(std::chrono::milliseconds duration);
+    // Fight from a stance round the target for this long: its melee spot is
+    // at this angle from the target's facing (radians: pi = its back - a THF
+    // lining up Sneak Attack; 0 = its face - a tank on a boss that doesn't
+    // turn; +-pi/2 = its sides - a wyrm's flanks). 0 duration = stop.
+    void SetFlank(std::chrono::milliseconds duration, float angle = 3.14159265f);
 
     // Fight from behind this party member, as the target sees it, for this
     // long (a THF lining up Trick Attack: the ally must stand between it and
@@ -90,6 +92,7 @@ private:
     timer::time_point standOffAt_{};
     timer::time_point flankUntil_{};
     timer::time_point flankMovedAt_{};
+    float             flankAngle_{ 3.14159265f };
     uint32            taAllyId_{ 0 };
     timer::time_point taUntil_{};
     timer::time_point taMovedAt_{};

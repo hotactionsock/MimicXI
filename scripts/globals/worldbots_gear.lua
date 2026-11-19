@@ -681,6 +681,16 @@ function gear.dualWieldWarrior(bot)
     return style == 1
 end
 
+-- A Paladin tanking an endgame fight (called to one, or in it) keeps its
+-- shield, /NIN or not - blocks, and shadows on top for mitigation. In
+-- everyday fights a /NIN Paladin may take a second weapon when it's worth
+-- more than the shield.
+function gear.shieldFirst(bot, charId)
+    local eg = xi.worldbots.endgame
+    return bot:getMainJob() == xi.job.PLD and eg ~= nil and
+        ((eg.eventOf and eg.eventOf(charId) ~= nil) or (eg.callOf and eg.callOf(charId) ~= nil))
+end
+
 function gear.dualWieldFocus(bot)
     local job = bot:getMainJob()
     return DUAL_WIELD_JOBS[job] == true or (job == xi.job.WAR and gear.dualWieldWarrior(bot))
@@ -701,6 +711,9 @@ function gear.plan(bot, charId, state)
 
     if SetBotDualWieldFocus then
         SetBotDualWieldFocus(charId, gear.dualWieldFocus(bot))
+    end
+    if SetBotShieldFirst then
+        SetBotShieldFirst(charId, gear.shieldFirst(bot, charId))
     end
 
     local g                = gearState(state)

@@ -1,0 +1,265 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Loot priorities — MimicXI</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:ital,wght@0,400;0,500;0,600;1,400&family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="styles.css">
+  <link rel="stylesheet" href="bots.css">
+  <script>window.MIMIC_API_BASE = "";</script>
+</head>
+<body data-screen-label="Loot priorities">
+
+  <section class="page-hero">
+    <div class="container">
+      <a class="back-link" href="linkshells.html">← Linkshells</a>
+      <span class="eyebrow">Endgame</span>
+      <h1>Loot priorities</h1>
+      <p class="lede">Which jobs each endgame drop is meant for. Every linkshell's loot council follows this order:
+        fewest items had first (always), then a sponsor's pick, then the job order set here, then whoever's job gets most from the item's stats.
+        A drop with no order is decided by its stats alone. Bots also use it to decide which bosses are worth their time.
+        Sponsors set their own bot's pick for each boss below.</p>
+    </div>
+  </section>
+
+  <section class="bots-shell">
+    <div class="container">
+      <div id="lp-mine"></div>
+      <div class="ls-tabs" role="tablist" id="lp-tabs">
+        <button type="button" class="filter-chip is-active" data-lp-tab="boss">By boss</button>
+        <button type="button" class="filter-chip" data-lp-tab="job">By job</button>
+      </div>
+      <p class="ls-prospect-intro" id="lp-help"></p>
+      <div id="lp-root" aria-live="polite">
+        <div class="bots-loading">Reading the drop tables…</div>
+      </div>
+    </div>
+  </section>
+
+  <script src="shell.js"></script>
+  <script src="tweaks.js"></script>
+  <script src="bots-common.js"></script>
+  <script>
+    (function () {
+      const B = window.MimicBots;
+      const root = document.getElementById("lp-root");
+      const help = document.getElementById("lp-help");
+      let data = null;            // /api/loot/priorities
+      let tab = "boss";
+      let job = "WAR";
+      const edits = {};           // item_id -> { order: [], never: [] } (unsaved)
+      const status = {};          // item_id -> message
+
+      function current(d) {
+        return edits[d.item_id] || { order: [...d.order], never: [...d.never] };
+      }
+      function dirty(d) {
+        const c = edits[d.item_id];
+        return !!c && (c.order.join() !== d.order.join() || c.never.join() !== d.never.join());
+      }
+
+      // A job chip's state: listed (with its place), never, or open.
+      function chip(d, j, admin) {
+        const c = current(d);
+        const place = c.order.indexOf(j) + 1;
+        const never = c.never.includes(j);
+        const cls = place ? "is-listed" : never ? "is-never" : "";
+        const label = place ? `<b>${place}</b> ${j}` : j;
+        const tip = place ? `#${place} - click to mark never` : never ? "Never - click to clear" : "Open - click to add to the order";
+        return admin
+          ? `<button type="button" class="lp-job job-chip ${cls}" data-job="${j}" data-item="${d.item_id}" title="${tip}">${label}</button>`
+          : `<span class="lp-job job-chip ${cls}" data-job="${j}" title="${tip}">${label}</span>`;
+      }
+
+      function dropHtml(d, admin) {
+        const c = current(d);
+        const jobs = d.jobs.length ? d.jobs : data.jobs;
+        const listed = c.order.map(j => `<span class="lp-order-item">${j}${admin ? `
+              <button type="button" class="lp-move" data-move="-1" data-job="${j}" data-item="${d.item_id}" title="Earlier">&lsaquo;</button><button type="button" class="lp-move" data-move="1" data-job="${j}" data-item="${d.item_id}" title="Later">&rsaquo;</button>` : ""}</span>`).join("");
+        return `
+          <li class="ls-loot-drop lp-drop">
+            <div class="lp-drop-head">
+              <span class="ls-loot-item">${B.esc(d.name)}</span>
+              ${d.kind === "abjuration" ? `<span class="console-meta">abjuration${d.makes ? ` - becomes ${B.esc(d.makes)}` : ""}</span>` : ""}
+              ${d.level ? `<span class="console-meta">Lv ${d.level}</span>` : ""}
+              <span class="lp-state console-meta">${c.order.length ? `Order: ${listed}` : "No order - by stats"}${c.never.length ? ` · never: ${c.never.join(", ")}` : ""}</span>
+            </div>
+            <div class="lp-jobs">${jobs.map(j => chip(d, j, admin)).join("")}</div>
+            ${admin ? `<div class="lp-actions">
+              <button type="button" class="filter-chip" data-save="${d.item_id}" ${dirty(d) ? "" : "disabled"}>Save</button>
+              <button type="button" class="filter-chip" data-clear="${d.item_id}" ${(c.order.length || c.never.length) ? "" : "disabled"}>Clear</button>
+              <span class="console-meta">${B.esc(status[d.item_id] || "")}</span>
+            </div>` : ""}
+          </li>`;
+      }
+
+      function byBoss() {
+        const admin = data.admin;
+        help.innerHTML = admin
+          ? "Click a job to add it to the order; click again to mark it <i>never</i>; again to clear. Use the arrows to move a job earlier or later, then Save. Only jobs that can wear the item are shown."
+          : "The job order GMs have set for each drop. Signed-in GMs can edit it here.";
+        root.innerHTML = data.bosses.map(b => `
+          <div class="ls-loot-boss">
+            <h3 class="ls-loot-boss-name">${B.esc(b.name)}</h3>
+            <ul class="ls-loot-drops">${b.drops.map(d => dropHtml(d, admin)).join("") || `<li class="feed-empty">No drops listed.</li>`}</ul>
+          </div>`).join("");
+      }
+
+      async function byJob() {
+        help.textContent = "What a job should be chasing: every endgame drop it can wear, and where it stands - the GM's first pick, a later place, or open (by stats).";
+        const pick = `<div class="lp-jobs lp-jobpick">${data.jobs.map(j => `<button type="button" class="job-chip lp-pick ${j === job ? "is-listed" : ""}" data-job="${j}" data-pick="${j}">${j}</button>`).join("")}</div>`;
+        root.innerHTML = pick + `<div class="bots-loading">…</div>`;
+        let n;
+        try {
+          n = await B.getJson(`/api/loot/needs?job=${encodeURIComponent(job)}`);
+        } catch (e) {
+          root.innerHTML = pick + `<p class="feed-empty">Couldn't read that.</p>`;
+          return;
+        }
+        root.innerHTML = pick + (n.bosses.length ? n.bosses.map(b => `
+          <div class="ls-loot-boss">
+            <h3 class="ls-loot-boss-name">${B.esc(b.name)}</h3>
+            <ul class="ls-loot-drops">${b.drops.map(d => `
+              <li class="ls-loot-drop lp-need${d.place === 1 ? " is-first" : ""}">
+                <span class="ls-loot-item">${B.esc(d.name)}</span>
+                ${d.makes ? `<span class="console-meta">becomes ${B.esc(d.makes)}</span>` : ""}
+                <span class="lp-status">${B.esc(d.status)}</span>
+                ${d.order.length ? `<span class="console-meta">order: ${d.order.join(", ")}</span>` : ""}
+              </li>`).join("")}</ul>
+          </div>`).join("") : `<p class="feed-empty">Nothing in the endgame drop tables for ${B.esc(job)}.</p>`);
+      }
+
+      function render() {
+        document.querySelectorAll("[data-lp-tab]").forEach(b => b.classList.toggle("is-active", b.dataset.lpTab === tab));
+        if (tab === "boss") byBoss(); else byJob();
+      }
+
+      function findDrop(itemId) {
+        for (const b of data.bosses) for (const d of b.drops) if (d.item_id === itemId) return d;
+        return null;
+      }
+
+      document.getElementById("lp-tabs").addEventListener("click", ev => {
+        const b = ev.target.closest("[data-lp-tab]");
+        if (b) { tab = b.dataset.lpTab; render(); }
+      });
+
+      root.addEventListener("click", async ev => {
+        const p = ev.target.closest("[data-pick]");
+        if (p) { job = p.dataset.pick; byJob(); return; }
+        if (!data || !data.admin) return;
+
+        const mv = ev.target.closest("[data-move]");
+        if (mv) {
+          const d = findDrop(parseInt(mv.dataset.item, 10));
+          const c = current(d);
+          const i = c.order.indexOf(mv.dataset.job), k = i + parseInt(mv.dataset.move, 10);
+          if (i >= 0 && k >= 0 && k < c.order.length) [c.order[i], c.order[k]] = [c.order[k], c.order[i]];
+          edits[d.item_id] = c; byBoss(); return;
+        }
+        const jb = ev.target.closest(".lp-job[data-item]");
+        if (jb) {
+          const d = findDrop(parseInt(jb.dataset.item, 10));
+          const c = current(d), j = jb.dataset.job;
+          if (c.order.includes(j)) { c.order = c.order.filter(x => x !== j); c.never.push(j); }
+          else if (c.never.includes(j)) { c.never = c.never.filter(x => x !== j); }
+          else c.order.push(j);
+          edits[d.item_id] = c; status[d.item_id] = ""; byBoss(); return;
+        }
+        const sv = ev.target.closest("[data-save],[data-clear]");
+        if (sv) {
+          const itemId = parseInt(sv.dataset.save || sv.dataset.clear, 10);
+          const d = findDrop(itemId);
+          const c = sv.dataset.clear ? { order: [], never: [] } : current(d);
+          try {
+            const r = await fetch("/api/loot/priorities", {
+              method: "POST", headers: { "Content-Type": "application/json" }, credentials: "same-origin",
+              body: JSON.stringify({ item_id: itemId, order: c.order, never: c.never }),
+            });
+            const out = await r.json();
+            if (!r.ok) throw new Error(out.error || r.statusText);
+            d.order = out.order; d.never = out.never;
+            delete edits[itemId];
+            status[itemId] = "Saved - the bots use it from now on.";
+          } catch (e) {
+            status[itemId] = `Not saved: ${e.message}`;
+          }
+          byBoss();
+        }
+      });
+
+      // A sponsor's own bot: its pick for each boss - after fair shares, ahead
+      // of the GM's job order (one item per boss, from what its job can wear).
+      const mineEl = document.getElementById("lp-mine");
+      let mine = null;
+      const mineStatus = {};
+      function mineHtml() {
+        if (!mine || !data) { mineEl.innerHTML = ""; return; }
+        const rows = data.bosses.map(b => {
+          const usable = b.drops.filter(d => !d.jobs.length || d.jobs.includes(mine.job));
+          if (!usable.length) return "";
+          const pick = mine.picks[b.key] || 0;
+          const picked = b.drops.find(d => d.item_id === pick);
+          return `
+            <li class="lp-mine-row">
+              <span class="lp-mine-boss">${B.esc(b.name)}</span>
+              <select data-mine-boss="${b.key}">
+                <option value="0">- no pick -</option>
+                ${usable.map(d => `<option value="${d.item_id}" ${d.item_id === pick ? "selected" : ""}>${B.esc(d.name)}${d.makes ? ` (becomes ${B.esc(d.makes)})` : ""}</option>`).join("")}
+              </select>
+              <button type="button" class="filter-chip" data-mine-set="${b.key}">Set</button>
+              ${pick ? `<button type="button" class="filter-chip" data-mine-clear="${b.key}">Clear</button>` : ""}
+              <span class="console-meta">${B.esc(mineStatus[b.key] || (picked ? `picked: ${picked.name}` : pick ? `picked: item ${pick}` : ""))}</span>
+            </li>`;
+        }).join("");
+        mineEl.innerHTML = `
+          <div class="ls-loot-drop lp-mine">
+            <h2 class="section-label">Your bot's picks</h2>
+            <p class="ls-prospect-intro">You sponsor <a href="bot.html?id=${mine.charid}">${B.esc(mine.name)}</a>${mine.job ? ` (<span class="job-chip" data-job="${B.esc(mine.job)}">${B.esc(mine.job)}</span>)` : ""}.
+              Pick one item per boss for it: in its linkshell's loot council it goes ahead of the GM's job order - only members with fewer items had come first.
+              Items listed are the ones its current job can wear.</p>
+            <ul class="lp-mine-list">${rows || `<li class="feed-empty">Nothing in the endgame drop tables for its job.</li>`}</ul>
+          </div>`;
+      }
+      mineEl.addEventListener("click", async ev => {
+        const b = ev.target.closest("[data-mine-set],[data-mine-clear]");
+        if (!b || !mine) return;
+        const key = b.dataset.mineSet || b.dataset.mineClear;
+        const item = b.dataset.mineClear ? 0 : parseInt(mineEl.querySelector(`[data-mine-boss="${key}"]`).value, 10) || 0;
+        try {
+          const r = await fetch(`/api/bots/${mine.charid}/sponsor/actions`, {
+            method: "POST", headers: { "Content-Type": "application/json" }, credentials: "same-origin",
+            body: JSON.stringify({ action: "hnmwish", boss: key, item }),
+          });
+          const out = await r.json();
+          if (!r.ok) throw new Error(out.error || r.statusText);
+          if (item) mine.picks[key] = item; else delete mine.picks[key];
+          mineStatus[key] = item ? "Saved." : "Cleared.";
+        } catch (e) {
+          mineStatus[key] = `Not saved: ${e.message}`;
+        }
+        mineHtml();
+      });
+
+      (async function load() {
+        try {
+          data = await B.getJson("/api/loot/priorities");
+        } catch (e) {
+          root.innerHTML = `<p class="feed-empty">Couldn't read the drop tables.</p>`;
+          return;
+        }
+        render();
+        try {
+          mine = (await B.getJson("/api/loot/mybot")).bot;
+        } catch (e) {
+          mine = null;
+        }
+        mineHtml();
+      })();
+    })();
+  </script>
+</body>
+</html>

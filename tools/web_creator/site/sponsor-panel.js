@@ -48,7 +48,10 @@
     // NM hunt: search an item an NM drops, then pick the NM to get it from.
     let nmResults = [];   // item search hits: { item_id, name, nms: [{ id, name, zone, min, max, chance }] }
     let nmPick = null;    // { item_id, itemName, nm } - null = any NMs, best for gear
+    let hnmDrops = null;  // endgame bosses' drops, for the loot council pick (/api/endgame/drops)
     let nmTimer = null;
+    let wishResults = []; // wishlist search hits (any monster): { item_id, name, nms: [{ id, name, zone, min, max, chance, nm }], more }
+    let wishTimer = null;
 
     const CHANCE_LABEL = { always: "always", very_common: "very common", common: "common", uncommon: "uncommon",
                            rare: "rare", very_rare: "very rare", super_rare: "super rare", ultra_rare: "ultra rare" };
@@ -65,10 +68,19 @@
         </div>`).join("");
     }
 
+    function wishResultsHtml() {
+      return wishResults.map(it => `
+        <div class="sp-nm-item"><strong>${B.esc(it.name)}</strong> from
+          ${it.nms.map(n => `<button type="button" class="filter-chip" data-wish-mob="${n.id}" data-item="${it.item_id}" title="Add to the wishlist">${nmLabel(n)}${n.nm ? ` <span class="console-meta">NM</span>` : ""}</button>`).join(" ")}
+          ${it.more ? `<span class="console-meta">+${it.more} more</span>` : ""}
+        </div>`).join("");
+    }
+
     // ── Gear sets and item tags (sponsor_gear.py) ──────────────────────
     let gear = null;        // GET /sponsor/gear: items, sets, jobs, slots
     let gearJob = null;     // job whose sets are being edited (defaults to its main job)
     let gearSet = "engaged";
+    let bazaarData = null;  // GET /api/bots/<id>/bazaar: its requests, listings, buys
     let itemFilter = "";
     let gearLoading = false;
     let cards = {};         // item id -> its stats card (/api/character/<id>/item-cards, as the watch page's hover cards)
@@ -135,6 +147,15 @@
       });
     }
 
+    // An item's augments for a label: " [STR+3 Acc+2]"; copies with
+    // different augments: " [2 augmented copies]".
+    function augText(it) {
+      const a = it.augments || [];
+      if (!a.length) return "";
+      if (a.length > 1) return ` [${a.length} augmented copies]`;
+      return ` [${Object.entries(a[0]).map(([k, v]) => k + v).join(" ")}]`;
+    }
+
     function gearSetsHtml() {
       if (!gear) return `<p class="rel-empty">Loading its gear…</p>`;
       const job = jobInfo();
@@ -143,8 +164,12 @@
       const chosen = ((gear.sets[gearJob] || {})[gearSet]) || {};
       const weapons = gearSet === "weapons";
       const jobBit = 1 << (job.bit - 1);
+      // Weapons in any set but Weapon skill (a weapon swap zeroes TP): the
+      // Weapons set is what it wields by default; another set's weapons go on
+      // when it switches to that set with under 100 TP.
+      const slotShown = sl => weapons ? sl.weapon : (gearSet === "ws" ? !sl.weapon : true);
 
-      const rows = gear.slots.filter(sl => sl.weapon === weapons).map(sl => {
+      const rows = gear.slots.filter(slotShown).map(sl => {
         const fits = gear.items.filter(it => (it.slots & (1 << sl.id)) && (it.jobs & jobBit))
           .sort((a, b) => b.level - a.level || a.name.localeCompare(b.name));
         const current = chosen[String(sl.id)];
@@ -156,7 +181,7 @@
             <select class="console-select gear-slot-pick" data-gear-slot="${sl.id}">
               <option value="0">Its own choice</option>
               ${missing ? `<option value="${current}" selected>(no longer owned)</option>` : ""}
-              ${fits.map(it => `<option value="${it.item_id}"${it.item_id === current ? " selected" : ""} title="${B.esc(statList(cards[it.item_id]).join("  "))}">${B.esc(it.name)}${it.level ? ` · Lv ${it.level}` : ""}</option>`).join("")}
+              ${fits.map(it => `<option value="${it.item_id}"${it.item_id === current ? " selected" : ""} title="${B.esc(statList(cards[it.item_id]).join("  "))}">${B.esc(it.name)}${it.level ? ` · Lv ${it.level}` : ""}${augText(it)}</option>`).join("")}
             </select>
             ${current && !missing ? `<span class="gear-slot-stats">${stats.length ? stats.map(s => `<span>${B.esc(s)}</span>`).join("") : `<span class="console-meta">no stats listed</span>`}</span>` : ""}
           </label>`;
@@ -170,6 +195,9 @@
           <select id="gs-set" class="console-select" aria-label="Set">${job.sets.map(st =>
             `<option value="${st.id}"${st.id === gearSet ? " selected" : ""}>${B.esc(st.name)}</option>`).join("")}</select>
         </div>
+        ${weapons ? `<p class="console-meta">Its weapons for this job, worn by default.</p>`
+          : gearSet === "ws" ? `<p class="console-meta">No weapons here: changing main, sub or ranged resets TP, so the weapon skill would be lost.</p>`
+          : `<p class="console-meta">Weapons here go on when it switches to this set with under 100 TP (changing main, sub or ranged resets TP); ammo any time. Empty: its Weapons set.</p>`}
         <div class="gear-slots">${rows}</div>
         ${totals.length ? `<div class="gear-totals"><span class="gear-totals-label">Set totals</span>${totals.map(s => `<span>${B.esc(s)}</span>`).join("")}</div>` : ""}`;
     }
@@ -180,7 +208,7 @@
       const shown = gear.items.filter(it => !q || it.name.toLowerCase().includes(q));
       const rows = shown.map(it => `
         <li class="gear-item${it.tag ? " is-" + it.tag : ""}">
-          <span class="gear-item-name">${B.esc(it.name)}${it.quantity > 1 ? ` ×${it.quantity}` : ""}${it.equipped ? ` <span class="console-meta">worn</span>` : ""}</span>
+          <span class="gear-item-name">${B.esc(it.name)}${it.quantity > 1 ? ` ×${it.quantity}` : ""}${it.equipped ? ` <span class="console-meta">worn</span>` : ""}${(it.augments || []).map(a => ` <span class="bz-aug">${B.esc(Object.entries(a).map(([k, v]) => k + v).join(" "))}</span>`).join("")}</span>
           <span class="console-meta gear-item-bags">${B.esc(it.bags.join(", "))}</span>
           <span class="gear-item-tags">
             <button type="button" class="filter-chip${it.tag === "junk" ? " is-active" : ""}" data-tag="junk" data-item="${it.item_id}" title="Sell it: auction house if that pays more, else a vendor">Junk</button>
@@ -251,6 +279,22 @@
       return bits.length ? `<p class="campaign-facts"><span>Haul so far: ${bits.map(B.esc).join(" · ")}</span></p>` : "";
     }
 
+    // Queued campaigns and the wishlist (everyone sees them; its sponsor can
+    // take entries off).
+    function listsHtml() {
+      const canControl = data.mine || data.admin;
+      const q = data.queue || [], w = data.wishlist || [];
+      if (!q.length && !w.length) return "";
+      const off = (act, attr) => canControl ? ` <button type="button" class="filter-chip" data-act="${act}" ${attr} title="Take it off">✕</button>` : "";
+      return `
+        <div class="story-card campaign-lists">
+          ${q.length ? `<p class="campaign-list-h">Up next <span class="console-meta">(${q.length} of 3 queued)</span></p>
+            <ol class="campaign-list">${q.map(e => `<li>${B.esc(e.text)}${off("queue_remove", `data-n="${e.n}"`)}</li>`).join("")}</ol>` : ""}
+          ${w.length ? `<p class="campaign-list-h">Wishlist <span class="console-meta">- hunted in turn when it has no campaign</span></p>
+            <ol class="campaign-list">${w.map(e => `<li><strong>${B.esc(e.name)}</strong> <span class="console-meta">from ${B.esc(e.nm)}${e.zone ? ` (${B.esc(e.zone)})` : ""}</span>${off("wish_remove", `data-item="${e.item}"`)}</li>`).join("")}</ol>` : ""}
+        </div>`;
+    }
+
     function campaignHtml() {
       const c = data.campaign;
       const sponsorLine = data.sponsor
@@ -277,9 +321,62 @@
     }
 
     // ── Sponsor / admin: controls ───────────────────────────────────────
-    function selectHtml(id, items, placeholder) {
+    function selectHtml(id, items, placeholder, selected) {
       return `<select id="${id}" class="console-select">${placeholder ? `<option value="">${B.esc(placeholder)}</option>` : ""}${items
-        .map(([value, label]) => `<option value="${B.esc(value)}">${B.esc(label)}</option>`).join("")}</select>`;
+        .map(([value, label]) => `<option value="${B.esc(value)}"${selected != null && String(selected) === String(value) ? " selected" : ""}>${B.esc(label)}</option>`).join("")}</select>`;
+    }
+
+    // Puppetmaster: its automaton - role, head, frame, maneuvers, attachments
+    // (worldbots_pets.lua; empty = its own choice). The capacity line adds up
+    // what the chosen attachments cost against the head and frame's elements.
+    function automatonHtml(cur, A) {
+      if (!A) return "";
+      const roles = A.roles.map(r => [r, r[0].toUpperCase() + r.slice(1)]);
+      const heads = A.heads.map(h => [h.enum, h.name]);
+      const frames = A.frames.map(f => [f.enum, f.name]);
+      const mans = A.maneuvers.map(m => [m, m]);
+      const atts = A.attachments.map(a => [a.id, `${a.name} (${a.elements.map((n, i) => n ? A.elements[i] + " " + n : "").filter(Boolean).join(", ")})`]);
+      const chosenMan = (cur.maneuvers || []).map(n => A.maneuvers[n - 1]);
+      return `
+          <details class="sponsor-group" data-group="automaton"${groupOpen("automaton")}>
+            <summary class="sponsor-h">Automaton <span class="console-meta">Puppetmaster: ${cur.role || cur.head || (cur.attachments || []).length ? "set by you" : "its own choice"} - it refits at Shamarhaan (Bastok Markets) when next free</span></summary>
+            <div class="sponsor-row">
+              <span class="sponsor-label">Body</span>
+              ${selectHtml("sp-auto-role", roles, "role: its choice", cur.role)}
+              ${selectHtml("sp-auto-head", heads, "head: by role", cur.head)}
+              ${selectHtml("sp-auto-frame", frames, "frame: by role", cur.frame)}
+            </div>
+            <div class="sponsor-row">
+              <span class="sponsor-label">Maneuvers</span>
+              ${[0, 1, 2].map(i => selectHtml(`sp-auto-man${i}`, mans, "-", chosenMan[i])).join("")}
+            </div>
+            <div class="sponsor-row sp-auto-atts">
+              <span class="sponsor-label">Attachments</span>
+              ${Array.from({ length: 12 }, (_, i) => selectHtml(`sp-auto-att${i}`, atts, "-", (cur.attachments || [])[i])).join("")}
+            </div>
+            <p class="console-meta sp-auto-capacity" id="sp-auto-capacity"></p>
+            <div class="sponsor-row">
+              <button type="button" class="btn btn-primary" data-act="automaton">Set automaton</button>
+            </div>
+            <p class="console-meta">No attachments chosen: it fits a kit for the role. Chosen ones are bought (if it can afford them) and fitted in order, as far as the head and frame's elemental capacity allows. Maneuvers: up to 3, kept up in that order.</p>
+          </details>`;
+    }
+
+    // What the chosen attachments cost against the head + frame's capacity.
+    function autoCapacity() {
+      const A = options && options.automaton;
+      const box = el.querySelector("#sp-auto-capacity");
+      if (!A || !box) return;
+      const head = A.heads.find(h => String(h.enum) === value("sp-auto-head"));
+      const frame = A.frames.find(f => String(f.enum) === value("sp-auto-frame"));
+      if (!head || !frame) { box.textContent = "Pick a head and frame to see their elemental capacity."; return; }
+      const left = head.elements.map((n, i) => n + frame.elements[i]);
+      for (let i = 0; i < 12; i++) {
+        const a = A.attachments.find(x => String(x.id) === value(`sp-auto-att${i}`));
+        if (a) a.elements.forEach((n, j) => { left[j] -= n; });
+      }
+      box.innerHTML = "Capacity left: " + left.map((n, i) => `<span${n < 0 ? ' class="is-over"' : ""}>${A.elements[i]} ${n}</span>`).join(" · ") +
+        (left.some(n => n < 0) ? " - over: the last attachments won't all fit" : "");
     }
 
     function controlsHtml() {
@@ -319,9 +416,35 @@
               <span class="sp-fields" data-kind="treasure" hidden>open <input id="sp-tr-count" class="sponsor-num" type="number" min="1" max="${L.caskets || 30}" value="5">
                 ${selectHtml("sp-tr-grade", [["any", "caskets (any)"], ["locked", "locked caskets (brown or Gold)"], ["gold", "Gold caskets"]])}
                 <span class="console-meta">grinding monsters at its level where caskets drop - limit points too at 75. A THF in the party finds far more Gold.</span></span>
-              <button type="button" class="btn btn-primary" data-act="campaign">Start</button>
+              <button type="button" class="btn btn-primary" data-act="campaign">${data.campaign ? "Start now" : "Start"}</button>
+              <button type="button" class="btn btn-ghost" data-act="queue" title="Start it when the current campaign ends (up to 3 queued)">Queue</button>
+              ${nmPick ? `<button type="button" class="btn btn-ghost" data-act="wish" title="Hunt for it in turn whenever it has no campaign">Add to wishlist</button>` : ""}
               ${data.campaign ? `<button type="button" class="btn btn-ghost" data-act="campaign_clear">Call off</button>` : ""}
             </div>
+            <div class="sponsor-row">
+              <button type="button" class="btn btn-ghost" data-act="noendgame" data-on="${ctl.noendgame ? "0" : "1"}">${ctl.noendgame ? "Allow endgame recruitment" : "Ignore endgame recruitment"}</button>
+              <span class="console-meta">${ctl.noendgame
+                ? "Linkshell leaders can't call it away from its campaign for endgame events."
+                : "Its linkshell's leader may call it away to endgame events (NMs, Dynamis) mid-campaign."}</span>
+            </div>
+            ${hnmDrops ? `<div class="sponsor-row">
+              ${selectHtml("sp-hnm", hnmDrops.flatMap(b => b.drops.map(d => [`${b.key}:${d.item_id}`, `${b.name}: ${d.name}`])))}
+              <button type="button" class="btn btn-ghost" data-act="hnmwish">Set as priority item</button>
+              <span class="console-meta">One item per boss: in its linkshell's loot council it comes first for it among those who've had the same number of HNM items (fair shares still come first).</span>
+            </div>
+            ${Object.keys(ctl.hnmwish || {}).length ? `<ul class="campaign-list">${Object.entries(ctl.hnmwish).map(([k, id]) => {
+              const b = hnmDrops.find(x => x.key === k); const d = b && b.drops.find(x => x.item_id === id);
+              return `<li>${B.esc(b ? b.name : k)}: <strong>${B.esc(d ? d.name : String(id))}</strong> <button type="button" class="btn btn-ghost" data-act="hnmwish_clear" data-boss="${B.esc(k)}">Clear</button></li>`;
+            }).join("")}</ul>` : ""}` : ""}
+          </details>
+
+          <details class="sponsor-group" data-group="wishlist"${groupOpen("wishlist")}>
+            <summary class="sponsor-h">Wishlist <span class="console-meta">${(data.wishlist || []).length} of 5 - gear it hunts for in turn when it has no campaign</span></summary>
+            <div class="sponsor-row">
+              <input id="sp-wish-search" class="console-input sp-nm-search" type="search" maxlength="40" placeholder="search an item any monster drops, e.g. shikaree ring" aria-label="Search for an item to wishlist" spellcheck="false" autocomplete="off">
+            </div>
+            <div class="sp-wish-results">${wishResultsHtml()}</div>
+            <p class="console-meta">Pick the monster to get it from. An NM is camped for; an ordinary monster is farmed in its zone until it drops (once the bot is within a few levels of it).</p>
           </details>
 
           <details class="sponsor-group" data-group="jobs"${groupOpen("jobs")}>
@@ -334,13 +457,26 @@
           </details>
 
           <details class="sponsor-group" data-group="career"${groupOpen("career")}>
-            <summary class="sponsor-h">Career <span class="console-meta">${ctl.career ? `now: ${B.esc(ctl.career)}${ctl.second === "none" ? ", no second" : ctl.second ? ` + ${B.esc(ctl.second)}` : ""}` : "not chosen yet"} - the job it works towards for life</span></summary>
+            <summary class="sponsor-h">Career <span class="console-meta">${ctl.career
+              ? `now: ${B.esc(ctl.career)}${ctl.mains == null ? " + its choice" : ctl.mains.length ? ` + ${B.esc(ctl.mains.join(", "))}` : ", no other mains"}${(ctl.subs || []).length ? ` · subs ${B.esc(ctl.subs.join(", "))}` : ""}`
+              : "not chosen yet"} - the jobs it works towards for life</span></summary>
             <div class="sponsor-row">
-              ${selectHtml("sp-career", jobs)} + ${selectHtml("sp-second", [["none", "no second career"], ...jobs], "second career: its choice")}
+              <span class="sponsor-label">Mains</span>
+              ${selectHtml("sp-career", jobs, null, ctl.career)}
+              ${[0, 1, 2, 3].map(i => selectHtml(`sp-main${i}`, i === 0 ? [["none", "no other mains"], ...jobs] : jobs, i === 0 ? "its choice" : "-",
+                ctl.mains == null ? null : (i === 0 && !ctl.mains.length ? "none" : ctl.mains[i]))).join("")}
+            </div>
+            <div class="sponsor-row">
+              <span class="sponsor-label">Subjobs to 37</span>
+              ${[0, 1, 2, 3, 4].map(i => selectHtml(`sp-sjob${i}`, jobs, "-", (ctl.subs || [])[i])).join("")}
               <button type="button" class="btn btn-primary" data-act="career">Set career</button>
             </div>
-            <p class="console-meta">An advanced career (PLD, DRK, BLU...) needs any job at 30 first - it levels a job that suits the career until then.</p>
+            <p class="console-meta">The career comes first; the other mains are levelled once it reaches 30, the furthest behind first. Subjobs are kept at half its main level, up to 37. An advanced job (PLD, DRK, BLU...) needs any job at 30 first.</p>
           </details>
+
+          ${automatonHtml(ctl.automaton || {}, o.automaton)}
+
+          ${bazaarHtml()}
 
           <details class="sponsor-group" data-group="online"${groupOpen("online")}>
             <summary class="sponsor-h">Online <span class="console-meta">${data.online ? "in the world" : "resting"}${ctl.hold ? " · kept online" : ""}</span></summary>
@@ -394,7 +530,7 @@
       el.querySelectorAll("select[id], input[id]").forEach(f => { kept[f.id] = f.value; });
       const focused = document.activeElement && el.contains(document.activeElement) ? document.activeElement.id : null;
 
-      const campaign = campaignHtml();
+      const campaign = campaignHtml() + listsHtml();
       const body = campaign + (canControl ? controlsHtml() : "");
       el.innerHTML = body ? `<h2 class="section-label">Campaign</h2>${body}` : "";
 
@@ -403,6 +539,7 @@
         if (f && [...(f.options || [{ value: v }])].some(o => o.value === v)) f.value = v;
       });
       if (el.querySelector("#sp-kind")) showKind(el.querySelector("#sp-kind").value);
+      autoCapacity();
       if (focused && el.querySelector("#" + focused)) el.querySelector("#" + focused).focus();
     }
 
@@ -415,11 +552,41 @@
       return f ? f.value : "";
     }
 
+    // The augmented bazaar: its requests (bought on its next Auction Counter
+    // visit, gil permitting), what it has up for sale, and what it bought.
+    function bazaarHtml() {
+      const z = bazaarData;
+      if (!z) return "";
+      const gil = n => `${Number(n).toLocaleString()} gil`;
+      const reqs = z.requests.map(r => `
+        <li>${r.item ? `<strong>${B.esc(r.item.name)}</strong> for ${gil(r.item.price)}` : `listing #${r.listing} <span class="console-meta">(gone)</span>`}
+          <span class="console-meta">- up to ${gil(r.max_price)}${r.note ? ` · ${B.esc(r.note.replace(/^.*?: /, ""))}` : " · waiting for its next Auction Counter visit"}</span>
+          <button type="button" class="filter-chip" data-act="bazaar_cancel" data-n="${r.n}" title="Cancel this request">✕</button></li>`).join("");
+      const past = (z.past_requests || []).slice(0, 5).map(r => `
+        <li class="console-meta">${B.esc(r.name || "a piece")} - ${B.esc(r.status)}${r.closed_at ? ` ${B.ago(r.closed_at)}` : ""}</li>`).join("");
+      const listed = z.listed.map(l => `<li>${B.esc(l.name)} <span class="console-meta">${gil(l.price)}${l.junk ? " · your junk" : ""}</span></li>`).join("");
+      const bought = z.bought.slice(0, 5).map(l => `<li>${B.esc(l.name)} <span class="console-meta">${gil(l.price)} · ${B.ago(l.closed_at)}</span></li>`).join("");
+      return `
+          <details class="sponsor-group" data-group="bazaar"${groupOpen("bazaar")}>
+            <summary class="sponsor-h">Bazaar <span class="console-meta">${z.requests.length ? `${z.requests.length} request${z.requests.length === 1 ? "" : "s"} waiting` : "augmented gear"} - <a href="bazaar.html">browse</a></span></summary>
+            <p class="console-meta">Ask it to buy a piece from the <a href="bazaar.html">bazaar page</a> (up to 3 at a time). Augmented pieces you mark Junk are listed there first.</p>
+            ${reqs ? `<ul class="campaign-list">${reqs}</ul>` : `<p class="rel-empty">No requests.</p>`}
+            ${past ? `<ul class="campaign-list">${past}</ul>` : ""}
+            ${listed ? `<div class="sponsor-label">Up for sale</div><ul class="campaign-list">${listed}</ul>` : ""}
+            ${bought ? `<div class="sponsor-label">Bought lately</div><ul class="campaign-list">${bought}</ul>` : ""}
+          </details>`;
+    }
+
     function payloadFor(button) {
       const act = button.dataset.act;
-      if (act === "campaign") {
+      if (act === "bazaar_cancel") return { action: act, n: button.dataset.n };
+      if (act === "wish") return { action: act, nm: nmPick && nmPick.nm.id, item: nmPick && nmPick.item_id };
+      if (act === "queue_remove") return { action: act, n: button.dataset.n };
+      if (act === "wish_remove") return { action: act, item: button.dataset.item };
+      if (act === "campaign" || act === "queue") {
         const kind = value("sp-kind");
         if (kind === "level") return { action: act, kind, job: value("sp-level-job"), level: value("sp-level-to") };
+
         if (kind === "craft") return { action: act, kind, craft: value("sp-craft"), level: value("sp-craft-to") };
         if (kind === "nm") return nmPick
           ? { action: act, kind, count: value("sp-nm-count"), nm: nmPick.nm.id, item: nmPick.item_id }
@@ -428,15 +595,24 @@
         return { action: act, kind, zone: value("sp-zone"), hours: value("sp-zone-hours") };
       }
       if (act === "job") return { action: act, main: value("sp-main"), sub: value("sp-sub") };
-      if (act === "career") return { action: act, career: value("sp-career"), second: value("sp-second") };
-      if (act === "hold") return { action: act, on: button.dataset.on === "1" };
+      if (act === "automaton") return { action: act, role: value("sp-auto-role"), head: value("sp-auto-head"), frame: value("sp-auto-frame"),
+        maneuvers: [0, 1, 2].map(i => value(`sp-auto-man${i}`)).filter(Boolean),
+        attachments: Array.from({ length: 12 }, (_, i) => value(`sp-auto-att${i}`)).filter(Boolean) };
+      if (act === "career") return { action: act, career: value("sp-career"),
+        mains: [0, 1, 2, 3].map(i => value(`sp-main${i}`)), subs: [0, 1, 2, 3, 4].map(i => value(`sp-sjob${i}`)) };
+      if (act === "hold" || act === "noendgame") return { action: act, on: button.dataset.on === "1" };
+      if (act === "hnmwish") { const [boss, item] = (value("sp-hnm") || ":").split(":"); return { action: act, boss, item }; }
+      if (act === "hnmwish_clear") return { action: "hnmwish", boss: button.dataset.boss, item: 0 };
       if (act === "partywith" || act === "ban") return { action: act, other: value("sp-other") };
       if (act === "unban") return { action: act, other: button.dataset.other };
       return { action: act };
     }
 
     async function act(button) {
-      const payload = payloadFor(button);
+      return sendAction(payloadFor(button), button);
+    }
+
+    async function sendAction(payload, button) {
       if (payload.action === "campaign" && data.campaign &&
           !confirm(`Replace the current campaign ("${data.campaign.text}")?`)) return;
       if ((payload.action === "partywith" || payload.action === "ban") && !payload.other) {
@@ -495,6 +671,12 @@
       clearTimeout(timer);
       try {
         data = await B.getJson(`/api/bots/${charid}/sponsor`);
+        if (data.mine || data.admin) {
+          try { bazaarData = await B.getJson(`/api/bots/${charid}/bazaar`); } catch (e) { /* kept */ }
+          if (!hnmDrops) {
+            try { hnmDrops = (await B.getJson(`/api/endgame/drops`)).bosses || null; } catch (e) { /* later */ }
+          }
+        }
         if ((data.mine || data.admin) && !options) {
           options = await B.getJson("/api/sponsor/options");
         }
@@ -508,6 +690,7 @@
 
     el.addEventListener("change", ev => {
       if (ev.target.id === "sp-kind") showKind(ev.target.value);
+      if (/^sp-auto-/.test(ev.target.id)) autoCapacity();
       if (ev.target.id === "gs-job") { gearJob = ev.target.value; render(); }
       if (ev.target.id === "gs-set") { gearSet = ev.target.value; render(); }
       if (ev.target.dataset && ev.target.dataset.gearSlot !== undefined) {
@@ -522,6 +705,18 @@
         if (box) box.innerHTML = itemsHtml();
         return;
       }
+      if (ev.target.id === "sp-wish-search") {
+        clearTimeout(wishTimer);
+        const wq = ev.target.value.trim();
+        wishTimer = setTimeout(async () => {
+          try {
+            wishResults = wq.length < 2 ? [] : (await B.getJson(`/api/sponsor/drops?q=${encodeURIComponent(wq)}`)).items || [];
+          } catch (e) { wishResults = []; }
+          const box = el.querySelector(".sp-wish-results");
+          if (box) box.innerHTML = wq.length >= 2 && !wishResults.length ? `<span class="console-meta">Nothing drops an item called that.</span>` : wishResultsHtml();
+        }, 250);
+        return;
+      }
       if (ev.target.id !== "sp-nm-search") return;
       clearTimeout(nmTimer);
       const q = ev.target.value.trim();
@@ -534,6 +729,14 @@
       }, 250);
     });
     el.addEventListener("click", ev => {
+      const wishHit = ev.target.closest("[data-wish-mob]");
+      if (wishHit) {
+        wishResults = [];
+        const s = el.querySelector("#sp-wish-search");
+        if (s) s.value = "";
+        sendAction({ action: "wish", nm: wishHit.dataset.wishMob, item: wishHit.dataset.item }, wishHit);
+        return;
+      }
       const hit = ev.target.closest("[data-nm]");
       if (hit) {
         const it = nmResults.find(i => String(i.item_id) === hit.dataset.item);

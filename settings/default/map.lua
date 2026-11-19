@@ -313,7 +313,7 @@ xi.settings.map =
     -- players in them. Zones with real players don't count. When more zones want
     -- a slot than this, the busiest go first and the rest take turns.
     -- 0 = no limit.
-    WORLDBOTS_MAX_AWAKE_ZONES = 32,
+    WORLDBOTS_MAX_AWAKE_ZONES = 64,
 
     -- World bots: activity log (world_bot_log) - what each bot does, for a website.
     -- 0 = off, 1 = milestones (created, level-ups, job changes, deaths),
@@ -336,7 +336,7 @@ xi.settings.map =
     -- comes back early. Log-offs never take it more than 5% below the target.
     -- E.g. 200 bots with a target of 100: 100 online, taking turns.
     -- 0 = no target: each bot logs off and on by its own session timer.
-    WORLDBOTS_POPULATION = 105,
+    WORLDBOTS_POPULATION = 600,
 
     -- World bots: the most bots that log in at once (every 3 seconds). Each
     -- login loads a whole character on the main thread; a burst of them can
@@ -348,7 +348,14 @@ xi.settings.map =
     -- ones players only reach through a quest or a gate bots can't work yet.
     -- They can still walk out of one. Read at server start.
     -- 169 Toraimarai Canal: the Inner Horutoto mage gate, or a Windurst Walls quest.
-    WORLDBOTS_CLOSED_ZONES = '169',
+    -- 33 Al'Taieu: Chains of Promathia's end.
+    -- Dynamis (an hourglass to enter - bots on a linkshell run are taken in
+    -- directly, worldbots_endgame.lua): 39 Valkurm, 40 Buburimu, 41 Qufim,
+    -- 42 Tavnazia, 134 Beaucedine, 135 Xarcabard, 185 San d'Oria, 186 Bastok,
+    -- 187 Windurst, 188 Jeuno. (Fallen walked into Dynamis-Windurst on the way
+    -- to change jobs.)
+    -- Warps never land a bot in one either (worldbots_warp.lua).
+    WORLDBOTS_CLOSED_ZONES = '169,33,39,40,41,42,134,135,185,186,187,188',
 
     -- World bots: the Auction House. Bots list loot (7 listings max, as for
     -- players), relist what doesn't sell, and buy gear upgrades for their job,

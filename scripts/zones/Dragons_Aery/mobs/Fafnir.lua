@@ -46,6 +46,16 @@ entity.onMobFight = function(mob, target)
     end
 end
 
+-- Each move it uses, noted for a linkshell event fighting it (worldbots_endgame.lua).
+entity.onMobWeaponSkill = function(mob, target, skill, action)
+    if xi.worldbots and xi.worldbots.endgame and xi.worldbots.endgame.noteBossSkill then
+        local ok, err = pcall(xi.worldbots.endgame.noteBossSkill, mob, target, skill)
+        if not ok then
+            print('[boss] Fafnir skill note failed: ' .. tostring(err))
+        end
+    end
+end
+
 entity.onMobDeath = function(mob, player, optParams)
     if player then
         player:addTitle(xi.title.FAFNIR_SLAYER)

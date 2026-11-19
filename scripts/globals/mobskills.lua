@@ -1470,6 +1470,12 @@ end
 ---@return boolean
 -- Used as a conditional filter for target:takeDamage so the target doesn't take chip damage through shadows.
 xi.mobskills.processDamage = function(actor, target, skill, action, info)
+    -- A linkshell event's boss: its moves noted (worldbots_endgame.lua) - who
+    -- it hit, from what angle, for how much.
+    if xi.worldbots and xi.worldbots.endgame and xi.worldbots.endgame.noteBossSkill then
+        pcall(xi.worldbots.endgame.noteBossSkill, actor, target, skill, info and info.damage)
+    end
+
     if info.hitsLanded > 0 then
         target:updateEnmityFromDamage(actor, info.damage)
 

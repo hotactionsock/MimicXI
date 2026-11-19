@@ -20,6 +20,7 @@
 */
 
 #include "botinventory.h"
+#include "botauction.h"
 #include "botcrafting.h"
 #include "botlog.h"
 #include "trade_container.h"
@@ -58,6 +59,7 @@
 #include "common/utils.h"
 
 #include <algorithm>
+#include <set>
 #include <cmath>
 #include <format>
 #include <functional>
@@ -77,6 +79,16 @@ namespace
 constexpr float kVendorReachYalms = 6.0f;
 
 // Containers a character can equip from.
+// First time this bot wears (kind 0) or plans (kind 1) this item? Recorded in
+// world_bot_worn so it holds across restarts: the gear log gets one line per
+// new piece, not one every time the planner puts the same piece back on
+// (over 600,000 "equipped" lines, most of them repeats).
+auto firstTimeGear(uint32 charId, uint16 itemId, uint8 kind) -> bool
+{
+    const auto rset = db::preparedStmt("INSERT IGNORE INTO world_bot_worn (charid, itemid, kind) VALUES (?, ?, ?)", charId, itemId, kind);
+    return rset && rset->rowsAffected() > 0;
+}
+
 constexpr std::array<uint8, 9> kEquipContainers = {
     LOC_INVENTORY, LOC_WARDROBE, LOC_WARDROBE2, LOC_WARDROBE3, LOC_WARDROBE4,
     LOC_WARDROBE5, LOC_WARDROBE6, LOC_WARDROBE7, LOC_WARDROBE8,
@@ -377,6 +389,7 @@ auto equipBest(CCharEntity* PChar, const Slots& slots, Scorer&& rawScore) -> uin
                 ++changed;
 
                 const auto name = HumanName(PCandidate->getName());
+                if (firstTimeGear(PChar->id, PCandidate->getID(), 0))
                 LogBotEvent(PChar->id, BotLogLevel::Notable, "gear", "equipped", std::format("{} equipped {}", PChar->getName(), name),
                             std::format(R"({{"item_id":{},"item":"{}","slot":{},"score":{:.2f},"replaced_score":{:.2f}}})", PCandidate->getID(), JsonEscape(name),
                                         static_cast<uint8>(slot), bestScore, currentScore));
@@ -1838,6 +1851,9 @@ auto pairedSlot(SLOTTYPE slot) -> SLOTTYPE
 // SetBotDualWieldFocus. They take a one-handed main over a two-handed one
 // that's only a little better, and always a weapon over a shield.
 std::unordered_set<uint32> g_dualWieldFocus;
+// Keeps its shield whatever the off hand could hold (a Paladin tanking an
+// endgame fight: the shield's blocks over a second weapon - SetBotShieldFirst).
+std::unordered_set<uint32> g_shieldFirst;
 
 // Off-hand weapons are only worth so much: the second weapon swings about as
 // often but its damage counts for less (and it hits less often).
@@ -1848,7 +1864,7 @@ constexpr float kOffHandWorth = 0.6f;
 // the shield is worth more and dual wield isn't its style). Returns slots changed.
 auto equipDualWield(CCharEntity* PChar, const BotGearWeights& weights) -> uint8
 {
-    if (!charutils::hasTrait(PChar, TRAIT_DUAL_WIELD))
+    if (!charutils::hasTrait(PChar, TRAIT_DUAL_WIELD) || g_shieldFirst.contains(PChar->id))
     {
         return 0;
     }
@@ -1896,14 +1912,15 @@ auto equipDualWield(CCharEntity* PChar, const BotGearWeights& weights) -> uint8
 
     uint8 changed = 0;
 
-    // A dual wielder with a two-handed main: a one-handed one instead, if it's
-    // not far behind (two of them out-damage one big swing).
+    // A dual wielder with a two-handed main: a one-handed one instead, whenever
+    // it has one - a dual-wield style (a /NIN Warrior) fights with two
+    // one-handed weapons, not one big swing and wasted Dual Wield.
     auto* PMain = dynamic_cast<CItemWeapon*>(PChar->getEquip(SLOT_MAIN));
     if (focus && PMain != nullptr && PMain->isTwoHanded())
     {
         uint8       container = 0, index = 0;
         const float best      = bestOneHanded(SLOT_MAIN, nullptr, container, index);
-        if (best > 0.0f && best * (1.0f + kOffHandWorth) >= score(PMain))
+        if (best > 0.0f)
         {
             charutils::EquipItem(PChar, index, SLOT_MAIN, container);
             ++changed;
@@ -1939,6 +1956,7 @@ auto equipDualWield(CCharEntity* PChar, const BotGearWeights& weights) -> uint8
         {
             ++changed;
             const auto name = HumanName(PItem->getName());
+            if (firstTimeGear(PChar->id, PItem->getID(), 0))
             LogBotEvent(PChar->id, BotLogLevel::Notable, "gear", "equipped", std::format("{} equipped {} in their off hand", PChar->getName(), name),
                         std::format(R"({{"item_id":{},"item":"{}","slot":{}}})", PItem->getID(), JsonEscape(name), static_cast<uint8>(SLOT_SUB)));
         }
@@ -2125,6 +2143,7 @@ auto equipRanged(CCharEntity* PChar) -> uint8
         {
             ++changed;
             const auto name = HumanName(PItem->getName());
+            if (firstTimeGear(PChar->id, PItem->getID(), 0))
             LogBotEvent(PChar->id, BotLogLevel::Notable, "gear", "equipped", std::format("{} equipped {}", PChar->getName(), name),
                         std::format(R"({{"item_id":{},"item":"{}","slot":{}}})", PItem->getID(), JsonEscape(name), static_cast<uint8>(slot)));
         }
@@ -2290,6 +2309,126 @@ auto equipSponsorWeapons(CCharEntity* PChar) -> uint8
     return changed;
 }
 
+// ---- weapons in a set (sponsor gear sets) ----
+//
+// A sponsor can put weapons in any set but the weapon skill one: a multi-hit
+// off-hand for TP, something heavier elsewhere. Changing main, sub or ranged
+// zeroes TP (charutils::EquipItem, as on retail), so those only go on while
+// TP is under kWeaponSwapTp - at the start of a fight, out of one, or a
+// caster's swap - and wait otherwise; ammo goes on any time. A slot the set
+// leaves empty falls back to the sponsor's "weapons" set, else to what it wore
+// before a set changed it (g_setWeaponRestore).
+
+constexpr uint16 kWeaponSwapTp = 100;
+
+std::unordered_map<uint32, std::unordered_map<uint8, uint16>> g_setWeaponRestore; // charid -> slot -> item to go back to
+
+auto equipSetWeapons(CCharEntity* PChar, const std::string& name) -> uint8
+{
+    if (name == "ws")
+    {
+        return 0; // (a weapon swap here would throw away the TP it's about to use)
+    }
+
+    const auto& prefs = sponsorPrefs(PChar->id);
+    const auto  jobIt = prefs.sets.find(static_cast<uint8>(PChar->GetMJob()));
+    const std::unordered_map<uint8, uint16>* own  = nullptr;
+    const std::unordered_map<uint8, uint16>* base = nullptr;
+    if (jobIt != prefs.sets.end())
+    {
+        if (const auto it = jobIt->second.find(name); it != jobIt->second.end())
+        {
+            own = &it->second;
+        }
+        if (const auto it = jobIt->second.find("weapons"); it != jobIt->second.end())
+        {
+            base = &it->second;
+        }
+    }
+
+    auto& restore = g_setWeaponRestore[PChar->id];
+    uint8 changed = 0;
+    for (const auto slot : { SLOT_MAIN, SLOT_SUB, SLOT_RANGED, SLOT_AMMO })
+    {
+        const auto key    = static_cast<uint8>(slot);
+        uint16     target = 0;
+        bool       fromSet = false;
+        if (own)
+        {
+            if (const auto it = own->find(key); it != own->end() && it->second != 0)
+            {
+                target  = it->second;
+                fromSet = true;
+            }
+        }
+        if (target == 0 && base)
+        {
+            if (const auto it = base->find(key); it != base->end())
+            {
+                target = it->second;
+            }
+        }
+        if (target == 0)
+        {
+            if (const auto it = restore.find(key); it != restore.end())
+            {
+                target = it->second;
+            }
+        }
+        if (target == 0)
+        {
+            continue; // nothing asked of this slot: the planner's weapon stands
+        }
+
+        auto* PWorn = PChar->getEquip(slot);
+        if (PWorn != nullptr && PWorn->getID() == target)
+        {
+            if (!fromSet)
+            {
+                restore.erase(key); // back on what it had
+            }
+            continue;
+        }
+
+        if (slot != SLOT_AMMO && PChar->health.tp >= kWeaponSwapTp)
+        {
+            continue; // building TP: not now (the next set change tries again)
+        }
+
+        // A two-handed main leaves no room for a sub.
+        if (slot == SLOT_SUB)
+        {
+            if (auto* PMain = dynamic_cast<CItemWeapon*>(PChar->getEquip(SLOT_MAIN)); PMain && (PMain->isTwoHanded() || PMain->isHandToHand()))
+            {
+                continue;
+            }
+        }
+
+        const auto pick = findWearable(PChar, target, nullptr, slot);
+        if (pick.slot == 0)
+        {
+            continue; // doesn't have it, or can't use it on this job/level
+        }
+
+        if (fromSet && PWorn != nullptr && !restore.contains(key))
+        {
+            restore[key] = PWorn->getID(); // what to go back to after this set
+        }
+
+        charutils::EquipItem(PChar, pick.slot, slot, pick.container);
+        if (auto* PNow = PChar->getEquip(slot); PNow != nullptr && PNow->getID() == target)
+        {
+            ++changed;
+            if (!fromSet)
+            {
+                restore.erase(key);
+            }
+        }
+    }
+
+    return changed;
+}
+
 } // namespace
 
 auto PlanBotGear(uint32 charId, const std::vector<std::pair<std::string, BotGearWeights>>& sets, const std::string& weaponSet) -> uint8
@@ -2322,20 +2461,63 @@ auto PlanBotGear(uint32 charId, const std::vector<std::pair<std::string, BotGear
 
     plans.clear();
 
+    // Weapon slots its sponsor chose for this job: left to equipSponsorWeapons
+    // below - picking its own first only to be overridden filled its log
+    // ("Fallen equipped Acantha Shavers" every few seconds, Retaliators chosen).
+    std::unordered_set<uint8> sponsorSlots;
+    {
+        const auto& prefs = sponsorPrefs(PChar->id);
+        if (const auto jobIt = prefs.sets.find(static_cast<uint8>(PChar->GetMJob())); jobIt != prefs.sets.end())
+        {
+            if (const auto setIt = jobIt->second.find("weapons"); setIt != jobIt->second.end())
+            {
+                for (const auto& [slot, itemId] : setIt->second)
+                {
+                    // Worn already counts too (findWearable looks for a copy to put
+                    // on: with its only one in hand, the planner took the slot back
+                    // and Fallen flipped Spartan Cesti / Retaliators every minute).
+                    auto* PWorn = PChar->getEquip(static_cast<SLOTTYPE>(slot));
+                    if (itemId != 0 && ((PWorn && PWorn->getID() == itemId) ||
+                                        findWearable(PChar, itemId, nullptr, static_cast<SLOTTYPE>(slot)).slot != 0))
+                    {
+                        sponsorSlots.insert(slot);
+                    }
+                }
+            }
+        }
+    }
+    std::vector<SLOTTYPE> ownWeaponSlots;
+    for (const auto slot : kWeaponSlots)
+    {
+        if (!sponsorSlots.contains(static_cast<uint8>(slot)))
+        {
+            ownWeaponSlots.push_back(slot);
+        }
+    }
+
     for (const auto& [name, baseWeights] : sets)
     {
-        if (name == weaponSet)
+        if (name == weaponSet && !ownWeaponSlots.empty())
         {
             const auto weights = physicalWeights(PChar, baseWeights);
 
             // A dual wielder weighs a two-handed main against a one-handed
             // one plus the off-hand it frees up (equipDualWield).
             const bool dualWield = g_dualWieldFocus.contains(PChar->id) && charutils::hasTrait(PChar, TRAIT_DUAL_WIELD);
-            changed = equipBest(PChar, kWeaponSlots,
-                                [&weights, PChar, dualWield](CItemEquipment* PItem)
+            // A Paladin fights sword (or club) and board: never a two-handed
+            // main - it would cost the shield (Testpld tanked Fafnir with an
+            // Iron Ram Lance and a Relic Shield in his bag).
+            const bool shieldJob = PChar->GetMJob() == xi::Job::PLD;
+            changed = equipBest(PChar, ownWeaponSlots,
+                                [&weights, PChar, dualWield, shieldJob](CItemEquipment* PItem)
                                 {
                                     float score = weightedScore(PItem, weights, PChar);
-                                    if (auto* PWeapon = dynamic_cast<CItemWeapon*>(PItem); dualWield && PWeapon && PWeapon->isTwoHanded())
+                                    auto* PWeapon = dynamic_cast<CItemWeapon*>(PItem);
+                                    if (shieldJob && PWeapon && PWeapon->isTwoHanded())
+                                    {
+                                        return 0.0f;
+                                    }
+                                    if (dualWield && PWeapon && PWeapon->isTwoHanded())
                                     {
                                         score /= 1.0f + kOffHandWorth;
                                     }
@@ -2344,17 +2526,52 @@ auto PlanBotGear(uint32 charId, const std::vector<std::pair<std::string, BotGear
         }
     }
 
-    // A second weapon in the off hand, for those who can dual wield.
+    // A second weapon in the off hand, for those who can dual wield (not
+    // when its sponsor chose either hand).
     for (const auto& [name, weights] : sets)
     {
-        if (name == weaponSet)
+        if (name == weaponSet && !sponsorSlots.contains(SLOT_MAIN) && !sponsorSlots.contains(SLOT_SUB))
         {
             changed += equipDualWield(PChar, physicalWeights(PChar, weights));
         }
     }
 
+    // Shield first (a Paladin tanking an endgame fight - SetBotShieldFirst): a
+    // shield in the off hand whatever weapon pass put there (one-handed
+    // swords score over a shield in it - Testpldb went to Fafnir with two).
+    if (g_shieldFirst.contains(PChar->id) && !sponsorSlots.contains(SLOT_SUB))
+    {
+        auto* PSub = PChar->getEquip(SLOT_SUB);
+        if (PSub == nullptr || !PSub->IsShield())
+        {
+            uint8 bestContainer = 0, bestIndex = 0, bestLevel = 0;
+            for (const auto containerId : kEquipContainers)
+            {
+                auto* PContainer = PChar->getStorage(containerId);
+                for (uint8 i = 1; PContainer && i <= PContainer->GetSize(); ++i)
+                {
+                    auto* PItem = dynamic_cast<CItemEquipment*>(PContainer->GetItem(i));
+                    if (PItem && PItem->IsShield() && canWear(PChar, PItem) && PItem->getReqLvl() >= bestLevel)
+                    {
+                        bestContainer = containerId;
+                        bestIndex     = i;
+                        bestLevel     = PItem->getReqLvl();
+                    }
+                }
+            }
+            if (bestIndex != 0)
+            {
+                charutils::EquipItem(PChar, bestIndex, SLOT_SUB, bestContainer);
+                ++changed;
+            }
+        }
+    }
+
     // Ranged weapon and ammo, for any job with the skill (pulling, or RNG/COR's main attack).
-    changed += equipRanged(PChar);
+    if (!sponsorSlots.contains(SLOT_RANGED) && !sponsorSlots.contains(SLOT_AMMO))
+    {
+        changed += equipRanged(PChar);
+    }
 
     // Weapons its sponsor picked for this job win over all of the above.
     changed += equipSponsorWeapons(PChar);
@@ -2381,6 +2598,10 @@ auto PlanBotGear(uint32 charId, const std::vector<std::pair<std::string, BotGear
                 }
 
                 logged.insert(item.itemId);
+                if (!firstTimeGear(PChar->id, item.itemId, 1))
+                {
+                    continue; // (planned before - a restart forgets, the table doesn't)
+                }
                 if (auto* PItem = PChar->getStorage(item.container)->GetItem(item.slot))
                 {
                     const auto itemName = HumanName(PItem->getName());
@@ -2453,6 +2674,8 @@ auto EquipBotGearSet(uint32 charId, const std::string& name) -> uint8
             ++changed;
         }
     }
+
+    changed += equipSetWeapons(PChar, name); // (the sponsor's weapons for this set, when TP allows)
 
     if (changed > 0)
     {
@@ -2797,6 +3020,18 @@ auto RetrieveBotJobWeapon(uint32 charId, bool insideMogHouse) -> bool
     return moved;
 }
 
+void SetBotShieldFirst(uint32 charId, bool on)
+{
+    if (on)
+    {
+        g_shieldFirst.insert(charId);
+    }
+    else
+    {
+        g_shieldFirst.erase(charId);
+    }
+}
+
 void SetBotDualWieldFocus(uint32 charId, bool on)
 {
     if (on)
@@ -2926,10 +3161,16 @@ auto GetBotWeaponScore(uint32 charId, uint16 itemId) -> float
     return 0.0f;
 }
 
-auto EvaluateBotGearItem(uint32 charId, uint16 itemId) -> float
+namespace
+{
+
+// How much better off a piece leaves the bot - this exact item (a bazaar
+// piece's augments count): its best gain over any set's planned piece for a
+// slot it fits, or over its weapons.
+auto evaluateGearPiece(uint32 charId, CItemEquipment* PItem) -> float
 {
     auto* PChar = liveBot(charId);
-    if (PChar == nullptr)
+    if (PChar == nullptr || PItem == nullptr || !canWear(PChar, PItem))
     {
         return 0.0f;
     }
@@ -2937,12 +3178,6 @@ auto EvaluateBotGearItem(uint32 charId, uint16 itemId) -> float
     const auto weightsIt = g_gearWeights.find(charId);
     const auto plansIt   = g_gearPlans.find(charId);
     if (weightsIt == g_gearWeights.end() || plansIt == g_gearPlans.end())
-    {
-        return 0.0f;
-    }
-
-    auto* PItem = const_cast<CItemEquipment*>(dynamic_cast<const CItemEquipment*>(xi::items::lookup(itemId)));
-    if (PItem == nullptr || !canWear(PChar, PItem))
     {
         return 0.0f;
     }
@@ -3028,6 +3263,94 @@ auto EvaluateBotGearItem(uint32 charId, uint16 itemId) -> float
     }
 
     return best;
+}
+
+} // namespace
+
+auto EvaluateBotGearItem(uint32 charId, uint16 itemId) -> float
+{
+    return evaluateGearPiece(charId, const_cast<CItemEquipment*>(dynamic_cast<const CItemEquipment*>(xi::items::lookup(itemId))));
+}
+
+auto EvaluateBotBazaarItem(uint32 charId, uint32 listingId) -> float
+{
+    auto PItem = SpawnBazaarItem(listingId);
+    return evaluateGearPiece(charId, dynamic_cast<CItemEquipment*>(PItem.get()));
+}
+
+auto GetBotAugmentedItems(uint32 charId) -> std::vector<BotAugmentedItem>
+{
+    std::vector<BotAugmentedItem> out;
+    auto* PChar = liveBot(charId);
+    if (PChar == nullptr)
+    {
+        return out;
+    }
+
+    // Planned in any set (bag + slot), or worn: in use.
+    std::set<std::pair<uint8, uint8>> planned;
+    if (const auto plansIt = g_gearPlans.find(charId); plansIt != g_gearPlans.end())
+    {
+        for (const auto& [name, plan] : plansIt->second)
+        {
+            for (const auto& item : plan)
+            {
+                if (item.slot != 0)
+                {
+                    planned.insert({ item.container, item.slot });
+                }
+            }
+        }
+    }
+
+    for (const auto containerId : kEquipContainers)
+    {
+        auto* PContainer = PChar->getStorage(containerId);
+        if (PContainer == nullptr)
+        {
+            continue;
+        }
+        for (uint8 i = 1; i <= PContainer->GetSize(); ++i)
+        {
+            auto* PEquip = dynamic_cast<CItemEquipment*>(PContainer->GetItem(i));
+            if (PEquip == nullptr || PEquip->getAugment(0) == 0)
+            {
+                continue;
+            }
+
+            bool worn = false;
+            for (uint8 equipSlot = 0; equipSlot <= SLOT_BACK; ++equipSlot)
+            {
+                worn = worn || PChar->getEquip(static_cast<SLOTTYPE>(equipSlot)) == PEquip;
+            }
+
+            BotAugmentedItem item;
+            item.location = containerId;
+            item.slot     = i;
+            item.itemId   = PEquip->getID();
+            item.level    = PEquip->getReqLvl();
+            item.worn     = worn;
+            item.planned  = planned.contains({ containerId, i });
+            item.tag      = sponsorTag(charId, PEquip->getID());
+            item.inSet    = sponsorPrefs(charId).inSets.contains(PEquip->getID());
+            item.finder   = PEquip->getSignature();
+            item.jobs     = PEquip->getJobs();
+            item.rare     = PEquip->hasFlag(ItemFlag::Rare);
+            item.ex       = PEquip->hasFlag(ItemFlag::Exclusive);
+            for (uint8 augSlot = 0; augSlot < 4; ++augSlot)
+            {
+                if (const uint16 aug = PEquip->getAugment(augSlot); aug != 0)
+                {
+                    ++item.augCount;
+                    const auto value = static_cast<uint8>(((aug >> 11) & 0x1F) + 1); // (value bits: 0 = +1)
+                    item.augTotal += value;
+                    item.augments.emplace_back(static_cast<uint16>(aug & 0x7FF), value);
+                }
+            }
+            out.push_back(item);
+        }
+    }
+    return out;
 }
 
 auto GetBotGearReadiness(uint32 charId) -> BotGearReadiness

@@ -108,20 +108,28 @@ def _items(cur, charid):
 
     cur.execute(
         'SELECT ci.location, ci.slot, ci.itemId, ci.quantity, ib.name, ie.slot, ie.jobs, ie.level, '
-        '       (ib.flags & 0x8000) <> 0, (ib.flags & 0x4000) <> 0 '
+        '       (ib.flags & 0x8000) <> 0, (ib.flags & 0x4000) <> 0, ci.extra '
         'FROM char_inventory ci '
         'LEFT JOIN item_basic ib ON ib.itemid = ci.itemId '
         'LEFT JOIN item_equipment ie ON ie.itemId = ci.itemId '
         'WHERE ci.charid = ? AND ci.itemId != ? ORDER BY ci.location, ci.slot', (charid, GIL_ITEM_ID))
     items = {}
-    for loc, slot, item_id, qty, name, slots, jobs, level, rare, ex in cur.fetchall():
+    import bazaar as bazaar_module  # (augment labels: set up by app.py)
+    for loc, slot, item_id, qty, name, slots, jobs, level, rare, ex, extra in cur.fetchall():
         e = items.get(item_id)
         if e is None:
             e = items[item_id] = {
                 'item_id': item_id, 'name': _label(name) or 'Item #%d' % item_id, 'quantity': 0, 'bags': [],
                 'slots': int(slots or 0), 'jobs': int(jobs or 0), 'level': int(level or 0),
                 'rare_ex': bool(rare or ex), 'equipped': False, 'tag': TAG_NAMES.get(tags.get(item_id)),
+                'augments': [],
             }
+        # Each augmented copy's augments ({'STR': '+3', ...}) - copies of one
+        # item can carry different ones.
+        if extra and slots and bazaar_module.augment_stats:
+            augs = bazaar_module.augment_stats(cur, extra)
+            if augs and augs not in e['augments']:
+                e['augments'].append(augs)
         e['quantity'] += int(qty or 1)
         bag = BAG_NAMES.get(loc, 'Bag %d' % loc)
         if bag not in e['bags']:
@@ -225,7 +233,10 @@ def api_sponsor_gear_set(charid):
                 slot = int(data.get('slot'))
             except (TypeError, ValueError):
                 return jsonify(error='Pick a slot'), 400
-            if slot not in SLOT_NAMES or (setname == 'weapons') != (slot in WEAPON_SLOTS):
+            # Weapons go in any set but the weapon skill one (a swap there
+            # would zero the TP it's about to use - botinventory.cpp
+            # equipSetWeapons); the Weapons set is weapons only.
+            if slot not in SLOT_NAMES or (setname == 'weapons' and slot not in WEAPON_SLOTS) or                (setname == 'ws' and slot in WEAPON_SLOTS):
                 return jsonify(error='That slot is not part of this set'), 400
             job_id = S.JOB_ABBR.index(job)
 

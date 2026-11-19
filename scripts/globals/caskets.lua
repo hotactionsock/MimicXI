@@ -966,12 +966,15 @@ local function giveRareItem(player, npc, itemNum, subOption)
             }
         end
 
-        if player:addItem({ id = itemID, exdata = { augmentKind = xi.augment.kind.HAS_AUGMENTS, augmentSubKind = xi.augment.subKind.STANDARD, augments = augments } }) then
+        -- Signed with whoever found it (shown on the item, kept through the
+        -- augmented bazaar - its "found by"): in the augment data's own
+        -- signature field, which the augments leave free.
+        if player:addItem({ id = itemID, exdata = { augmentKind = xi.augment.kind.HAS_AUGMENTS, augmentSubKind = xi.augment.subKind.STANDARD, augments = augments, signature = player:getName() } }) then
             messageChest(player, 'PLAYER_OBTAINS_ITEM', itemID, 0, 0, 0)
             npc:setLocalVar(itemQuery, 0)
             checkItemChestIsEmpty(npc)
         end
-    elseif player:addItem(itemID, 1) then
+    elseif player:addItem({ id = itemID, signature = not casketInfo.multipleItems[itemID] and player:getName() or nil }) then
         messageChest(player, 'PLAYER_OBTAINS_ITEM', itemID, 0, 0, 0)
         npc:setLocalVar(itemQuery, 0)
         checkItemChestIsEmpty(npc)
@@ -1167,7 +1170,10 @@ local function botTakeContents(bot, npc, dropType)
                     }
                 end
 
-                added = bot:addItem({ id = itemId, exdata = { augmentKind = xi.augment.kind.HAS_AUGMENTS, augmentSubKind = xi.augment.subKind.STANDARD, augments = augments } })
+                -- Signed with the bot that found it (see giveRareItem).
+                added = bot:addItem({ id = itemId, exdata = { augmentKind = xi.augment.kind.HAS_AUGMENTS, augmentSubKind = xi.augment.subKind.STANDARD, augments = augments, signature = bot:getName() } })
+            elseif dropType == casketInfo.dropTypes.RARE_ITEM and pick.rank <= botRankGear and not casketInfo.multipleItems[itemId] then
+                added = bot:addItem({ id = itemId, signature = bot:getName() }) -- (Gold casket gear: signed too)
             else
                 added = bot:addItem(itemId, casketInfo.multipleItems[itemId] and 33 or 1)
             end
