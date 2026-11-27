@@ -328,6 +328,13 @@ xi.settings.map =
     -- afternoon and evening. Offline bots gain nothing. false = always online.
     WORLDBOTS_SESSIONS = true,
 
+    -- World bots: real job unlocks. true = a bot earns subjobs (at 18) and
+    -- each advanced job (once a job is at 30) by going and doing its unlock
+    -- quest - The Old Lady / Elder Memories, A Knight's Test, The Holy Crest...
+    -- (scripts/globals/worldbots_quests.lua). false = they unlock the moment
+    -- the bot qualifies. Unlocks a bot already has are kept either way.
+    WORLDBOTS_REAL_UNLOCKS = false,
+
     -- World bots: how many bots are online at once, out of every active bot.
     -- Log-offs and log-ons keep the count here: a bot whose session is up
     -- only logs off if a rested bot is waiting to take its place (else it

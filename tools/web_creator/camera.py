@@ -29,6 +29,8 @@ the website clears it.
     GET  /api/spotlight/camera   what's on camera, the stream, and whether you may pick
     POST /api/spotlight/camera   {"charid": n} - a sponsor's or admin's pick
     POST /api/spotlight/camera/next   skip to the director's next pick (sponsors, admins)
+    POST   /api/spotlight/camera/hold   {"charid": n} or {"name": "..."} - pause the camera on that bot (admins)
+    DELETE /api/spotlight/camera/hold   let the director carry on (admins)
     POST   /api/spotlight/camera/upnext   {"charid": n} or {"name": "..."} - add to the staff list (admins)
     DELETE /api/spotlight/camera/upnext/<charid>   take one off; DELETE .../upnext: clear (admins)
     GET  /live/cam/...           the video (HLS), passed on from MediaMTX
@@ -97,8 +99,9 @@ STREAM_URL   = '/live/cam/index.m3u8'
 _stream_up   = {'at': 0, 'up': False}
 
 _lock   = threading.Lock()
-_state  = {'recent': [], 'queued_at': 0, 'up_next': [], 'cuts': 0, 'why': {}}
+_state  = {'recent': [], 'queued_at': 0, 'up_next': [], 'cuts': 0, 'why': {}, 'held': None}
 # up_next: charids staff lined up; cuts: director cuts so far; why: charid -> the director's reason
+# held: a bot staff paused the camera on (no cuts, no time limit) - till released, or it logs off
 _picked = {}  # accid -> last pick time
 
 
@@ -386,6 +389,21 @@ def _director_tick(cur):
         return
 
     shot = _current(cur)
+
+    # Paused on a bot by staff: stay there, whatever the shot's length (and
+    # back to it if anything else moved the camera) - until it logs off.
+    with _lock:
+        held = _state['held']
+    if held:
+        if held not in online:
+            with _lock:
+                _state['held'] = None
+            print('[camera] hold released: charid %d went offline' % held)
+        else:
+            if not shot or shot['charid'] != held:
+                _queue(cur, held, 'admin')
+            return
+
     parties = _parties(cur, online)
     try:
         fighting = _probe(cur, online, parties, shot)
@@ -458,13 +476,16 @@ def api_camera():
                       'reason': why,
                       'job': bots._abbr(row[2]), 'level': row[3] or 0, 'race': row[4], 'face': row[5],
                       'since': shot['since'], 'by': shot['by'], 'until': shot['since'] + _hold(shot)}
+                with _lock:
+                    if _state['held'] == shot['charid']:
+                        on['held'], on['until'] = True, None  # (paused: no end)
         role = _may_pick(cur)
         wait = 0
         if role == 'sponsor':  # (staff have no wait - the pick and Next don't hold them to one)
             wait = max(0, int(_picked.get(session['accid'], 0) + PICK_COOLDOWN_SEC - now))
         return {'on': on, 'live': _camera_online(cur), 'stream': STREAM_URL if _stream_ready() else None, 'now': now,
                 'can_pick': role is not None, 'pick_wait': wait,
-                'up_next': _up_next_list(cur), 'can_queue': role == 'admin'}
+                'up_next': _up_next_list(cur), 'can_queue': role == 'admin', 'can_hold': role == 'admin'}
 
     return jsonify(_with_cursor(load))
 
@@ -711,6 +732,56 @@ def _up_next_list(cur):
                 ' LEFT JOIN accounts_sessions s ON s.charid = c.charid WHERE c.charid IN (%s)' % marks, tuple(ids))
     rows = {r[0]: (r[1], bool(r[2])) for r in cur.fetchall()}
     return [{'charid': c, 'name': rows[c][0], 'online': rows[c][1]} for c in ids if c in rows]
+
+
+@camera.route('/api/spotlight/camera/hold', methods=['POST'])
+def api_camera_hold():
+    """Pause the camera on a bot (staff): it stays there, no time limit, till
+    released (DELETE) or the bot logs off."""
+    data = request.get_json(silent=True) or {}
+
+    def hold(cur):
+        if _may_pick(cur) != 'admin':
+            return 403, {'error': 'Only staff can pause the camera.'}
+        if data.get('charid') not in (None, ''):
+            try:
+                charid = int(data.get('charid'))
+            except (TypeError, ValueError):
+                return 400, {'error': 'charid must be a number'}
+        else:
+            name = str(data.get('name') or '').strip()
+            cur.execute('SELECT w.charid FROM world_bots w INNER JOIN chars c ON c.charid = w.charid'
+                        ' WHERE c.charname = ? LIMIT 1', (name,))
+            row = cur.fetchone()
+            if not name or row is None:
+                return 404, {'error': 'No world bot by that name.'}
+            charid = row[0]
+        if charid not in _online(cur):
+            return 409, {'error': 'That bot is not online.'}
+        if not _camera_online(cur):
+            return 409, {'error': 'The camera is not running right now.'}
+        with _lock:
+            _state['held'] = charid
+        shot = _current(cur)
+        if not shot or shot['charid'] != charid:
+            _queue(cur, charid, 'admin')
+        return 201, {'ok': True, 'held': charid}
+
+    status, body = _with_cursor(hold)
+    return jsonify(body), status
+
+
+@camera.route('/api/spotlight/camera/hold', methods=['DELETE'])
+def api_camera_release():
+    def release(cur):
+        if _may_pick(cur) != 'admin':
+            return 403, {'error': 'Only staff can pause the camera.'}
+        with _lock:
+            _state['held'] = None
+        return 200, {'ok': True}
+
+    status, body = _with_cursor(release)
+    return jsonify(body), status
 
 
 @camera.route('/api/spotlight/camera/upnext', methods=['POST'])

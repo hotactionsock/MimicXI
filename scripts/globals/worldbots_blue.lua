@@ -1,8 +1,11 @@
 -----------------------------------
 -- xi.worldbots.blue - Blue Magic, first pass (BLU main).
 --
--- Learning is the engine's, as for players: a BLU that helps defeat a monster
--- that used a learnable skill may learn the spell (blueutils::TryLearningSpells).
+-- Learning: the engine's, as for players (a BLU that helps defeat a monster
+-- that used a learnable skill may learn the spell - blueutils::TryLearningSpells)
+-- - but bots kill too fast for monsters' moves to come out, and low level
+-- BLUs knew next to nothing (one spell by 24). So a BLU main also learns
+-- each Blue Magic spell when its level reaches it (blue.learnSpells).
 -- What's new here:
 --   * Setting: out of combat, it fills its slots and set points with the
 --     best of what it has learned (SPELLS: each spell's role and worth),
@@ -294,6 +297,31 @@ function blue.act(bot, charId, state, m, now, cast)
     end
 
     return false
+end
+
+-- Teaches a BLU main every Blue Magic spell its level allows: its Blue Mage
+-- level from the spell list (GetSpell:getLevel - canLearnSpell won't do: the
+-- engine counts Blue Magic usable only once it's set). Out of combat
+-- (upkeep). Blue Magic is ids 512-767.
+local BLUE_FIRST, BLUE_LAST = 512, 767
+function blue.learnSpells(bot)
+    if bot:getMainJob() ~= xi.job.BLU then
+        return 0
+    end
+    local level, learned = bot:getMainLvl(), 0
+    for id = BLUE_FIRST, BLUE_LAST do
+        local spell = not bot:hasSpell(id) and GetSpell(id)
+        local need  = spell and spell:getLevel(xi.job.BLU) or 0
+        if need > 0 and need <= level then
+            bot:addSpell(id, { silentLog = true, saveToDB = true })
+            learned = learned + 1
+        end
+    end
+    if learned > 0 then
+        xi.worldbots.log.event(bot, xi.worldbots.log.DETAIL, 'magic', 'learned_spell',
+            string.format('%s learned %d new blue magic spell%s', bot:getName(), learned, learned == 1 and '' or 's'), { count = learned })
+    end
+    return learned
 end
 
 return blue

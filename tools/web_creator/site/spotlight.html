@@ -184,7 +184,7 @@
       function drawBar() {
         const b = current;
         if (live()) {
-          const by = cam.on.by === "sponsor" ? "picked by a sponsor" : cam.on.by === "admin" ? "picked by staff" : "the director's pick";
+          const by = cam.on.held ? "paused here by staff" : cam.on.by === "sponsor" ? "picked by a sponsor" : cam.on.by === "admin" ? "picked by staff" : "the director's pick";
           setHtml(bar, `
           ${B.avatar(b, "sp-av")}
           <div class="sp-who">
@@ -195,7 +195,8 @@
             ${note ? `<div class="sp-note">${B.esc(note)}</div>` : ""}
           </div>
           <div class="sp-actions">
-            ${cam.can_pick ? `<button type="button" class="filter-chip" id="sp-cam-next"${cam.pick_wait ? ` disabled title="You can move the camera again in ${cam.pick_wait}s"` : ` title="Skip to the director's next pick"`}>${cam.pick_wait ? `Next in ${cam.pick_wait}s` : "Next &rarr;"}</button>` : ""}
+            ${cam.can_hold ? `<button type="button" class="filter-chip" id="sp-cam-hold" title="${cam.on.held ? "Let the director carry on" : "Keep the camera on this bot - no time limit, until resumed or it logs off"}">${cam.on.held ? "&#9654; Resume director" : "&#10074;&#10074; Pause here"}</button>` : ""}
+            ${cam.can_pick && !cam.on.held ? `<button type="button" class="filter-chip" id="sp-cam-next"${cam.pick_wait ? ` disabled title="You can move the camera again in ${cam.pick_wait}s"` : ` title="Skip to the director's next pick"`}>${cam.pick_wait ? `Next in ${cam.pick_wait}s` : "Next &rarr;"}</button>` : ""}
             <button type="button" class="filter-chip" id="sp-mapview">${mapView ? "&#9654; Camera" : "Map view"}</button>
             ${B.followButton(b.charid)}
             <a class="btn btn-ghost" href="watch.html?id=${b.charid}">Full view</a>
@@ -234,6 +235,7 @@
             ${canCam || canQueue ? `<div class="sp-cam-row">
               ${canCam ? `<button type="button" class="filter-chip sp-cam-btn" data-cam="${b.charid}"${cam.pick_wait ? " disabled" : ""}>&#127909; Put on camera</button>` : ""}
               ${canQueue && !lined.has(b.charid) ? `<button type="button" class="filter-chip sp-cam-btn" data-upnext="${b.charid}" title="The director's next cut takes it">+ Up next</button>` : ""}
+              ${cam.can_hold ? `<button type="button" class="filter-chip sp-cam-btn" data-hold="${b.charid}" title="Put it on camera and stay there - no time limit">&#10074;&#10074; Pause on camera</button>` : ""}
             </div>` : ""}
           </div>`).join("") || `<p class="feed-empty">Nobody else is up to much.</p>`);
       }
@@ -299,8 +301,25 @@
         setTimeout(() => { note = ""; if (live()) drawBar(); }, 8000);
       }
 
+      // Staff: pause the camera on a bot (no cuts, no time limit) or let the director carry on.
+      async function holdCamera(charid) {
+        note = charid ? "Pausing the camera..." : "Handing back to the director...";
+        drawBar();
+        try {
+          const r = await fetch("/api/spotlight/camera/hold", { method: charid ? "POST" : "DELETE", credentials: "same-origin",
+            headers: { "Content-Type": "application/json" }, body: charid ? JSON.stringify({ charid }) : undefined });
+          const body = await r.json().catch(() => ({}));
+          note = r.ok ? (charid ? "Paused - the camera stays on this bot." : "The director has the camera again.") : (body.error || "Couldn't change the camera.");
+        } catch (_) { note = "Couldn't change the camera."; }
+        await pollCamera();
+        setTimeout(() => { note = ""; if (live()) drawBar(); }, 8000);
+      }
+
       document.addEventListener("click", ev => {
         if (ev.target.closest("#sp-mapview")) { mapView = !mapView; show(current); return; }
+        if (ev.target.closest("#sp-cam-hold")) { holdCamera(cam.on.held ? null : cam.on.charid); return; }
+        const holdBtn = ev.target.closest("[data-hold]");
+        if (holdBtn) { holdCamera(Number(holdBtn.dataset.hold)); return; }
         if (ev.target.closest("#sp-cam-next")) { pickCamera(null); return; }
         const addBtn = ev.target.closest("[data-upnext]");
         if (addBtn) { upNext("POST", "", { charid: Number(addBtn.dataset.upnext) }); return; }
@@ -339,8 +358,8 @@
             || { charid: on.charid, name: on.name, level: on.level, job: on.job || "", zone: on.zone || "", race: on.race, face: on.face, reason: "" };
           if (on.reason) shown = Object.assign({}, shown, { reason: on.reason }); // (why the director cut to it)
           if (!current || current.charid !== on.charid) show(shown);
-          const span = Math.max(1, on.until - on.since);
-          const done = Math.min(1, Math.max(0, (Date.now() / 1000 - on.since) / span));
+          const span = Math.max(1, (on.until || on.since) - on.since);
+          const done = on.held ? 1 : Math.min(1, Math.max(0, (Date.now() / 1000 - on.since) / span));
           document.getElementById("sp-timer").style.width = done * 100 + "%";
           return;
         }
@@ -380,6 +399,7 @@
           current = null;
         }
         drawQueue();
+        if (live() && current) drawBar(); // (a pause or resume on the same bot: its buttons and "by" line)
       }
 
       // ── Captions over the live video ──────────────────────────────────────

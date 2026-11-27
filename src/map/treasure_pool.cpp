@@ -299,9 +299,15 @@ uint8 CTreasurePool::addItem(uint16 ItemID, CBaseEntity* PEntity, std::vector<st
                 // and in the linkshell's loot history (its Events tab).
                 // (gear only: crystals and materials the leader banks don't count)
                 // (and not what the leader only keeps for the linkshell)
-                if (councilCounts && (dynamic_cast<const CItemEquipment*>(xi::items::lookup(ItemID)) != nullptr || botutils::LootItemProxy(ItemID) != 0))
+                const bool isGear = dynamic_cast<const CItemEquipment*>(xi::items::lookup(ItemID)) != nullptr || botutils::LootItemProxy(ItemID) != 0;
+                if (councilCounts && isGear)
                 {
                     charutils::SetCharVar(PWinner, "[WB]HnmLoot", charutils::GetCharVar(PWinner, "[WB]HnmLoot") + 1);
+                }
+                // Not gear (crystals, cloth, elixirs): the linkshell's, for its bank.
+                if (!isGear && botutils::IsBotEntity(PWinner))
+                {
+                    botutils::NoteBotShellLoot(PWinner->id, ItemID, 1);
                 }
                 if (botutils::IsBotEntity(PWinner))
                 {
@@ -316,6 +322,20 @@ uint8 CTreasurePool::addItem(uint16 ItemID, CBaseEntity* PEntity, std::vector<st
                 treasureWon(PWinner, FreeSlotID);
                 return m_count;
             }
+        }
+
+        // A council drop nobody could take (a Rare one they all have, full
+        // bags): on the linkshell's loot history all the same - a Pixie
+        // Earring off King Behemoth went nowhere and the Events page never
+        // showed it dropped. It stays in the pool as usual.
+        if (const uint32 leaderId = botutils::LootCouncilLeader(PEntity->id); leaderId != 0)
+        {
+            const auto* PItem = xi::items::lookup(ItemID);
+            const auto  name  = PItem ? botutils::HumanName(PItem->getName()) : std::string("an item");
+            botutils::LogBotEvent(leaderId, botutils::BotLogLevel::Notable, "linkshell", "ls_loot_unclaimed",
+                                  std::format("{} dropped from {}, but nobody could take it", name, botutils::HumanName(PEntity->getName())),
+                                  std::format(R"({{"item_id":{},"item":"{}","mob_id":{},"mob":"{}"}})", ItemID, botutils::JsonEscape(name),
+                                              PEntity->id, botutils::JsonEscape(botutils::HumanName(PEntity->getName()))));
         }
     }
 

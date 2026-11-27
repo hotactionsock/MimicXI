@@ -258,6 +258,12 @@ auto expPerHourWeight(EMobDifficulty con, uint8 partySize) -> float
 }
 
 constexpr float kTargetTravelYalms = 30.0f; // a mob this far away is worth half as much (walking time)
+constexpr float kNeighbourYalms    = 20.0f; // what lives this far around prey is looked at (links, adds)
+constexpr float kDangerBesideYalms = 15.0f; // an aggressive mob that outclasses the bot this close to prey: not that prey
+constexpr float kSoloDangerBesideYalms = 20.0f; // ...for a bot on its own
+constexpr float kAddYalms          = 12.0f; // an aggressive mob this close to prey joins the fight
+constexpr float kLinkPenalty       = 2.0f;  // each mob that would link: worth this many times less (1 + n * this)
+constexpr float kAddPenalty        = 0.75f;
 
 } // namespace
 
@@ -278,14 +284,40 @@ auto FindBotTarget(uint32 charId, float radius, uint8 partySize, uint8 huntLevel
 
     struct Candidate
     {
-        BotTarget target;
-        float     score;
+        BotTarget   target;
+        float       score;
+        CMobEntity* mob;
     };
     std::vector<Candidate> candidates;
+
+    // What else lives around the prey (a pull that brings friends kills
+    // parties): mobs that would link to it, aggressive ones that would join
+    // the fight, and ones that outclass the bot right beside it.
+    struct Neighbour
+    {
+        CMobEntity* mob;
+        bool        aggressive;
+        bool        outclasses;
+    };
+    std::vector<Neighbour> neighbours;
 
     // clang-format off
     PChar->loc.zone->GetZoneEntities()->ForEachMob([&](CMobEntity* PMob)
     {
+        if (PMob != nullptr && !PMob->isDead() && PMob->PAI->IsSpawned() && PMob->PMaster == nullptr && !PMob->PAI->IsEngaged() &&
+            distance(PChar->loc.p, PMob->loc.p) <= radius + kNeighbourYalms)
+        {
+            const bool aggressive = (PMob->getMobMod(xi::MobMod::AlwaysAggro) != 0 || PMob->m_Aggro) && !PMob->m_neutral &&
+                                    PMob->getMobMod(xi::MobMod::NoAggro) == 0 && charutils::CheckMob(level, PMob) > EMobDifficulty::TooWeak;
+            // (tougher than its prey band - and than an Even Match, whatever the band)
+            const int32 mobLevel   = PMob->GetMLevel() + PMob->getMod(xi::Mod::EXP_LVL_MOD);
+            // (solo, much tighter: anything aggressive above Easy Prey - a lone bot can't take a second mob)
+            const auto  con        = charutils::CheckMobLevel(level, mobLevel);
+            const bool  outclasses = partySize <= 1 ? con > EMobDifficulty::EasyPrey
+                                                    : !IsBotPrey(level, mobLevel, partySize) && con > EMobDifficulty::EvenMatch;
+            neighbours.push_back({ PMob, aggressive, outclasses });
+        }
+
         if (!isFightable(PMob) || PMob->m_Type != xi::MobType::Normal || !suitsLevel(PMob, level, partySize) ||
             unreachable(PChar->id, PMob->id))
         {
@@ -306,9 +338,64 @@ auto FindBotTarget(uint32 charId, float radius, uint8 partySize, uint8 huntLevel
 
         const auto  con   = charutils::CheckMobLevel(level, PMob->GetMLevel() + PMob->getMod(xi::Mod::EXP_LVL_MOD));
         const float score = expPerHourWeight(con, partySize) / (1.0f + d / kTargetTravelYalms);
-        candidates.push_back(Candidate{ BotTarget{ PMob->id, PMob->loc.p, d, false }, score });
+        candidates.push_back(Candidate{ BotTarget{ PMob->id, PMob->loc.p, d, false }, score, PMob });
     });
     // clang-format on
+
+    // A mob that outclasses the bot right beside the prey: not that one at
+    // all. Each that would link (its link party - the engine's own rule: other
+    // families always, its own family when it links) or aggro in the fight:
+    // worth much less - an isolated mob is the pull.
+    const bool solo = partySize <= 1;
+    for (auto& c : candidates)
+    {
+        uint32 links = 0;
+        uint32 adds  = 0;
+        for (const auto& n : neighbours)
+        {
+            if (n.mob == c.mob)
+            {
+                continue;
+            }
+
+            const float d = distance(c.mob->loc.p, n.mob->loc.p);
+            if (n.outclasses && n.aggressive && d <= (solo ? kSoloDangerBesideYalms : kDangerBesideYalms))
+            {
+                c.score = 0.0f;
+                break;
+            }
+
+            const bool sameParty = c.mob->PParty != nullptr && n.mob->PParty == c.mob->PParty &&
+                                   (n.mob->m_Family != c.mob->m_Family || c.mob->m_Link != 0);
+            const bool kin       = c.mob->m_Link != 0 && n.mob->m_Family == c.mob->m_Family;
+            if ((sameParty || kin) && d <= static_cast<float>(n.mob->getMobMod(xi::MobMod::LinkRadius)) + 3.0f)
+            {
+                ++links;
+            }
+            else if (n.aggressive && d <= kAddYalms)
+            {
+                ++adds;
+            }
+        }
+
+        // Solo: any link at all, or two aggressive mobs that would join in -
+        // not that one (a party can take an add; a lone bot dies to it).
+        if (solo && (links > 0 || adds > 1))
+        {
+            c.score = 0.0f;
+        }
+
+        if (c.score > 0.0f)
+        {
+            c.score /= 1.0f + kLinkPenalty * static_cast<float>(links) + kAddPenalty * static_cast<float>(adds);
+        }
+    }
+
+    std::erase_if(candidates,
+                  [](const Candidate& c)
+                  {
+                      return c.score <= 0.0f;
+                  });
 
     std::sort(candidates.begin(), candidates.end(),
               [](const Candidate& a, const Candidate& b)
@@ -584,6 +671,24 @@ void SetMobLootCouncil(uint32 mobId, uint32 leaderId, uint32 seconds)
         return;
     }
     g_lootCouncils[mobId] = { leaderId, std::time(nullptr) + static_cast<time_t>(seconds) };
+}
+
+auto LootCouncilLeader(uint32 mobId) -> uint32
+{
+    const auto it = g_lootCouncils.find(mobId);
+    if (it == g_lootCouncils.end() || std::time(nullptr) >= it->second.until)
+    {
+        return 0;
+    }
+    return it->second.leaderId;
+}
+
+void NoteBotShellLoot(uint32 charId, uint16 itemId, uint32 quantity)
+{
+    if (auto note = luautils::detail::findGlobalLuaFunction("xi.worldbots.lsbank.noteShellLoot"); note.valid())
+    {
+        note(charId, itemId, quantity);
+    }
 }
 
 auto LootCouncilWinner(const std::vector<CCharEntity*>& members, uint32 mobId, uint16 itemId, bool* counts) -> CCharEntity*
@@ -880,6 +985,15 @@ auto UseBotWeaponSkill(uint32 charId, uint16 wsId) -> uint16
         return 0;
     }
 
+    // Just finished a spell: the engine won't take a weapon skill for 2.5s
+    // after one (CPlayerController::canAct) - not yet either. (Most of the
+    // "engine refused it" lines: casters - WHM, PLD, RDM, a /NIN's shadows -
+    // weapon skilling straight after a spell.)
+    if (!controller->canAct())
+    {
+        return 0;
+    }
+
     // Turned to face it, as the client turns a player who uses a weapon skill
     // (the engine refuses one at a target off to the side - a bot that had
     // drifted round a mob sat on 3000 TP for a whole fight).
@@ -904,8 +1018,17 @@ auto UseBotWeaponSkill(uint32 charId, uint16 wsId) -> uint16
         {
             loggedAt[charId] = now;
             const float dist   = distance(PChar->loc.p, PTarget->loc.p);
+            const bool  amnesia = PChar->StatusEffectContainer->HasStatusEffect(xi::StatusEffect::Amnesia) ||
+                                 PChar->StatusEffectContainer->HasStatusEffect(xi::StatusEffect::Impairment);
+            const bool  ammo    = (static_cast<xi::SkillType>(PBest->getType()) == xi::SkillType::Archery ||
+                                   static_cast<xi::SkillType>(PBest->getType()) == xi::SkillType::Marksmanship) &&
+                                 PChar->getEquip(SLOT_AMMO) == nullptr;
             const char* reason = !facing(PChar->loc.p, PTarget->loc.p, 64)                      ? "it wasn't facing its target"
                                  : dist > PTarget->modelHitboxSize + PChar->modelHitboxSize + 4.0f ? "it was out of range"
+                                 : amnesia                                                        ? "it had amnesia"
+                                 : ammo                                                           ? "it had no ammo"
+                                 : !charutils::canUseWeaponSkill(PChar, PBest->getID())           ? "its skill was too low"
+                                 : PTarget->PAI->IsUntargetable()                                 ? "its target couldn't be targeted"
                                                                                                   : "the engine refused it";
             LogBotEvent(charId, BotLogLevel::Notable, "combat", "ws_failed",
                         std::format("{} could not use a weapon skill: {} ({} TP)", PChar->getName(), reason, PChar->health.tp),
@@ -1204,8 +1327,11 @@ auto CastBotSpell(uint32 charId, uint16 spellId, uint32 targetId) -> BotCastResu
     }
     else if (targetId != 0 && targetId != PChar->id)
     {
-        // A party member: the spell must allow it, and they must be here.
-        if ((PSpell->getValidTarget() & TARGET_PLAYER_PARTY) == 0 || PChar->PParty == nullptr)
+        // A party member: the spell must allow it, and they must be here. (An
+        // Indi- spell under Entrust: on a party member, as the ability allows.)
+        const bool entrusted = (PSpell->getValidTarget() & TARGET_PLAYER_PARTY_ENTRUST) != 0 &&
+                               PChar->StatusEffectContainer->HasStatusEffect(xi::StatusEffect::Entrust);
+        if (((PSpell->getValidTarget() & TARGET_PLAYER_PARTY) == 0 && !entrusted) || PChar->PParty == nullptr)
         {
             return BotCastResult::Invalid;
         }
@@ -1236,6 +1362,14 @@ auto CastBotSpell(uint32 charId, uint16 spellId, uint32 targetId) -> BotCastResu
         {
             path->LookAt(PTarget->loc.p);
         }
+    }
+
+    // A Geo- spell puts its luopan where it's cast (petutils reads the spot): a
+    // player's client sends it with the action, a bot has none - it went down
+    // at the zone's origin. On its target.
+    if (spellId >= static_cast<uint16>(SpellID::Geo_Regen) && spellId <= static_cast<uint16>(SpellID::Geo_Gravity))
+    {
+        PChar->m_ActionOffsetPos = { PTarget->loc.p.x, PTarget->loc.p.y, PTarget->loc.p.z, 0, 0 };
     }
 
     return controller->Cast(EntityId(PTarget), static_cast<SpellID>(spellId)) ? BotCastResult::Cast : BotCastResult::NotReady;
@@ -1474,6 +1608,68 @@ auto ScanBotThreats(uint32 charId, float radius, uint8 partySize) -> std::vector
 
     std::sort(result.begin(), result.end(),
               [](const BotThreat& a, const BotThreat& b)
+              {
+                  return a.distance < b.distance;
+              });
+
+    return result;
+}
+
+auto ScanBotDangers(uint32 charId, float radius, uint8 partySize, uint32 excludeId) -> std::vector<BotDanger>
+{
+    std::vector<BotDanger> result;
+
+    auto* PChar = liveBot(charId);
+    if (PChar == nullptr)
+    {
+        return result;
+    }
+
+    const uint8 level = PChar->GetMLevel();
+
+    // clang-format off
+    PChar->loc.zone->GetZoneEntities()->ForEachMob([&](CMobEntity* PMob)
+    {
+        if (PMob == nullptr || PMob->id == excludeId || PMob->isDead() || !PMob->PAI->IsSpawned() || PMob->PMaster != nullptr ||
+            PMob->PAI->IsEngaged())
+        {
+            return;
+        }
+
+        const float d = distance(PChar->loc.p, PMob->loc.p);
+        if (d > radius)
+        {
+            return;
+        }
+
+        const bool aggressive = (PMob->getMobMod(xi::MobMod::AlwaysAggro) != 0 || PMob->m_Aggro) && !PMob->m_neutral &&
+                                PMob->getMobMod(xi::MobMod::NoAggro) == 0 &&
+                                !(((PMob->m_roamFlags & xi::RoamFlag::Worm) != xi::RoamFlag::None) && PMob->IsNameHidden());
+        if (!aggressive || charutils::CheckMob(level, PMob) <= EMobDifficulty::TooWeak)
+        {
+            return;
+        }
+
+        const auto detects = static_cast<xi::Detects>(PMob->getMobMod(xi::MobMod::Detection));
+
+        BotDanger danger{};
+        danger.mobId         = PMob->id;
+        danger.pos           = PMob->loc.p;
+        danger.distance      = d;
+        danger.sight         = (detects & xi::Detects::Sight) != xi::Detects::None;
+        danger.sound         = (detects & xi::Detects::Hearing) != xi::Detects::None;
+        danger.trueDetection = PMob->m_TrueDetection;
+        danger.sightRange    = static_cast<float>(PMob->getMobMod(xi::MobMod::SightRange));
+        danger.soundRange    = static_cast<float>(PMob->getMobMod(xi::MobMod::SoundRange));
+        danger.prey          = suitsLevel(PMob, level, partySize);
+        danger.links         = PMob->m_Link != 0 || (PMob->PParty != nullptr && PMob->PParty->members.size() > 1);
+        danger.nm            = (PMob->m_Type & xi::MobType::Notorious) != xi::MobType::Normal;
+        result.push_back(danger);
+    });
+    // clang-format on
+
+    std::sort(result.begin(), result.end(),
+              [](const BotDanger& a, const BotDanger& b)
               {
                   return a.distance < b.distance;
               });

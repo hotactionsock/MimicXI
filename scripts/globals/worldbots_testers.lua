@@ -375,6 +375,39 @@ function testers.revive()
     return n
 end
 
+-----------------------------------
+-- Idle: when nobody is testing, they log off - two dozen bots standing about
+-- take up the server for nothing. Any tester command or tester event marks
+-- them in use (testers.touch); IDLE_SEC after the last, with no event of
+-- theirs running and none of them fighting, each logs off as it's next seen.
+-- A test brings them back (testers on, or endgame test spawns the ones named).
+-----------------------------------
+testers.IDLE_SEC = 20 * 60
+local USED_VAR   = 'WB_TESTERS_USED'
+
+function testers.touch(now)
+    SetServerVariable(USED_VAR, now or GetSystemTime())
+end
+
+-- Logs this tester off if they've been idle long enough. True if it did.
+function testers.idleOff(bot, charId, state, now)
+    if now < (state.testerIdleAt or 0) then
+        return false
+    end
+    state.testerIdleAt = now + 30
+
+    local lsId = testers.shell()
+    if xi.worldbots.endgame and xi.worldbots.endgame.active and lsId ~= 0 and xi.worldbots.endgame.active[lsId] then
+        testers.touch(now) -- (a test of theirs is still on: in use)
+        return false
+    end
+    if now - GetServerVariable(USED_VAR) < testers.IDLE_SEC or bot:isEngaged() or bot:isDead() then
+        return false
+    end
+
+    return testers.logOff(charId)
+end
+
 function testers.logOff(charId)
     local bot = GetPlayerByID(charId)
     if bot == nil then

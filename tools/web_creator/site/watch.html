@@ -110,6 +110,7 @@
                 <h2 class="section-label">Items</h2>
                 <div class="gear-tabs" id="gear-tabs"></div>
               </div>
+              <div class="bag-space" id="bag-space"></div>
               <div class="inv-grid" id="inv-grid"><p class="feed-empty">Loading…</p></div>
             </section>
           </div>
@@ -1027,8 +1028,13 @@
         await loadTags();
 
         try {
+          bagInfo = await B.getJson(`/api/bots/${charid}/bags`);
+          renderSpace();
+        } catch (e) { /* keep what's shown */ }
+
+        try {
           const inv = await B.getJson(`/api/bots/${charid}/inventory`);
-          const text = JSON.stringify(inv) + tagKey();
+          const text = JSON.stringify(inv) + tagKey() + JSON.stringify(bagInfo && bagInfo.goes);
           if (text !== invJson) {
             invJson = text;
             invData = inv;
@@ -1037,6 +1043,75 @@
           }
         } catch (e) { /* keep what's shown */ }
       }
+
+      // -- Bag space (bags.py): how full, what takes the room, what the next clear-out removes
+      let bagInfo = null, cleanMsg = "";
+      const GOES_LABEL = { junk: "junk - goes", spare: "spare copy - goes", ammo: "ammo no job uses - goes", crystal: "crystal - sold" };
+      const CAT_LABEL = { gear: "Gear", ammo: "Ammo", crystals: "Crystals", materials: "Materials", usable: "Usable", rare: "Rare/Ex", other: "Other" };
+
+      function renderSpace() {
+        const el = document.getElementById("bag-space");
+        if (!bagInfo) { el.innerHTML = ""; return; }
+        const bars = bagInfo.containers.filter(c => c.size).map(c => {
+          const pct = Math.min(100, Math.round(c.used / c.size * 100));
+          return `<div class="bag-bar ${pct >= 90 ? "is-full" : ""}" data-tip="${B.esc(c.name)}: ${c.used} of ${c.size}">
+              <span class="bag-bar-name">${B.esc(c.name.replace("Wardrobe ", "W").replace("Wardrobe", "W1").replace("Mog ", ""))}</span>
+              <span class="bag-bar-track"><span style="width:${pct}%"></span></span></div>`;
+        }).join("");
+        const cats = bagInfo.categories.map(c => `<span class="bag-cat">${CAT_LABEL[c.key] || c.key} <b>${c.slots}</b>${c.goes ? ` <i>-${c.goes}</i>` : ""}</span>`).join("");
+        const canClean = !!tagGear; // its sponsor or an admin
+        el.innerHTML = `
+          <div class="bag-bars">${bars}</div>
+          <div class="bag-cats">${cats}</div>
+          <div class="bag-foot">
+            <span>${bagInfo.total_goes ? `<b>${bagInfo.total_goes}</b> slot${bagInfo.total_goes === 1 ? "" : "s"} will be cleared at its next clean-up (marked ✕ below)` : "Nothing for the next clean-up to clear."}${bagInfo.crafter ? "" : " · not a crafter: crystals are sold"}</span>
+            ${canClean ? `<button type="button" class="filter-chip" id="bag-clean" ${bagInfo.total_goes ? "" : "disabled"}>Clean up now</button>` : ""}
+          </div>
+          ${canClean ? rulesHtml() : ""}
+          ${cleanMsg ? `<p class="bag-msg">${B.esc(cleanMsg)}</p>` : ""}`;
+      }
+
+      // Its sponsor's bag rules (sponsors.py "bagrule" -> botinventory.cpp bagRule).
+      const BAG_RULES = [
+        { key: "crys", label: "Crystals", options: ["Auto", "Sell all", "Keep 1 stack each", "Keep 2 stacks each"] },
+        { key: "spare", label: "Spare copies", options: ["Thin to 1", "Keep all"] },
+        { key: "ammo", label: "Unused ammo", options: ["Clear", "Keep"] },
+        { key: "outgrown", label: "Outgrown gear", options: ["Clear", "Keep"] },
+      ];
+      function rulesHtml() {
+        const r = bagInfo.rules || {};
+        return `<details class="bag-rules"><summary>Bag rules</summary><div class="bag-rules-grid">${BAG_RULES.map(rule => `
+          <label>${rule.label}</label>
+          <select data-bag-rule="${rule.key}">${rule.options.map((o, i) => `<option value="${i}" ${Number(r[rule.key] || 0) === i ? "selected" : ""}>${o}</option>`).join("")}</select>`).join("")}
+          </div></details>`;
+      }
+
+      document.addEventListener("change", async ev => {
+        const sel = ev.target.closest("[data-bag-rule]");
+        if (!sel) return;
+        const r = await fetch(`/api/bots/${charid}/sponsor/actions`, {
+          method: "POST", credentials: "include", headers: { "Content-Type": "application/json", Accept: "application/json" },
+          body: JSON.stringify({ action: "bagrule", rule: sel.dataset.bagRule, value: Number(sel.value) }),
+        });
+        let body = null; try { body = await r.json(); } catch (e) { /* not JSON */ }
+        cleanMsg = r.ok ? (body && body.detail) || "Saved." : (body && body.error) || "Couldn't save that.";
+        setTimeout(loadGear, 1500);
+        renderSpace();
+      });
+
+      document.addEventListener("click", async ev => {
+        const b = ev.target.closest("#bag-clean");
+        if (!b) return;
+        b.disabled = true;
+        const r = await fetch(`/api/bots/${charid}/sponsor/actions`, {
+          method: "POST", credentials: "include", headers: { "Content-Type": "application/json", Accept: "application/json" },
+          body: JSON.stringify({ action: "cleanup" }),
+        });
+        let body = null; try { body = await r.json(); } catch (e) { /* not JSON */ }
+        cleanMsg = r.ok ? "Cleaning up - its bags update in a few seconds." : (body && body.error) || "Couldn't clean up.";
+        renderSpace();
+        if (r.ok) setTimeout(() => { cleanMsg = ""; loadGear(); }, 6000);
+      });
 
       function cardAugmented(bagId, slot) {
         const c = itemCards[`${bagId}:${slot}`];
@@ -1056,9 +1131,10 @@
         document.body.classList.toggle("can-tag", !!tagGear);
         const cells = bag.items.map(it => {
           const tag = tagOf(it.item_id);
+          const goes = bagInfo && bagInfo.goes[`${bag.id}:${it.slot}`];
           return `
-          <div class="inv-cell ${cardAugmented(bag.id, it.slot) ? "is-augmented" : ""} ${tag ? "is-" + tag : ""}" data-card="${bag.id}:${it.slot}" data-item="${it.item_id}"
-               data-qty="${it.quantity}" data-equipped="${it.equipped ? 1 : 0}" data-tip="${B.esc(it.name)}${it.quantity > 1 ? ` ×${it.quantity}` : ""}${it.equipped ? " · equipped" : ""}${tag ? ` · ${TAG_LABEL[tag]}` : ""}">
+          <div class="inv-cell ${cardAugmented(bag.id, it.slot) ? "is-augmented" : ""} ${tag ? "is-" + tag : ""} ${goes ? "is-going" : ""}" data-card="${bag.id}:${it.slot}" data-item="${it.item_id}"
+               data-qty="${it.quantity}" data-equipped="${it.equipped ? 1 : 0}" data-tip="${B.esc(it.name)}${it.quantity > 1 ? ` ×${it.quantity}` : ""}${it.equipped ? " · equipped" : ""}${tag ? ` · ${TAG_LABEL[tag]}` : ""}${goes ? ` · ${GOES_LABEL[goes]}` : ""}">
             ${icon(it.item_id, it.name)}
             ${it.equipped ? `<span class="inv-e">E</span>` : ""}
             ${tag ? `<span class="inv-tag is-${tag}" aria-hidden="true">${tag === "junk" ? "✕" : "✓"}</span>` : ""}

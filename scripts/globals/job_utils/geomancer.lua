@@ -10,6 +10,10 @@ xi.job_utils = xi.job_utils or {}
 xi.job_utils.geomancer = xi.job_utils.geomancer or {}
 -----------------------------------
 
+-- MimicXI: Geomancy + Handbell skill counts this many times over in an
+-- effect's potency (getEffectPotency) - a level-75 cap, not 99.
+local SKILL_SCALE = 1.5
+
 local luopanModels =
 {
     FIRE    = 2850,
@@ -247,7 +251,11 @@ local function getEffectPotency(player, effect)
         handbellSkill = 0
     end
 
-    local combinedSkillLevel = utils.clamp(handbellSkill + geoSkill, 0, 900)
+    -- MimicXI (level 75 cap): the curve runs to 900 combined skill, but a capped
+    -- Geomancer has ~450 (Geomancy and Handbell at 225 each) - half strength.
+    -- Counted at SKILL_SCALE times its skill: ~75% of full at the cap, the
+    -- rest left for Geomancy+ gear.
+    local combinedSkillLevel = utils.clamp((handbellSkill + geoSkill) * SKILL_SCALE, 0, 900)
     local maxSkill           = potencyData[effect].maxSkill
     local minPotency         = potencyData[effect].minPotency
     local maxPotency         = potencyData[effect].maxPotency
@@ -322,6 +330,50 @@ xi.job_utils.geomancer.fullCircle = function(player, target, ability)
 
     player:restoreMP(mpReturned)
     player:despawnPet()
+end
+
+-----------------------------------
+-- Mending Halation / Radial Arcana (level 75): the luopan is given up and
+-- party members within 10 yalms of it get HP / MP back - more the more HP it
+-- has left and the higher the Geomancer's level. (MimicXI: run as the
+-- Geomancer's own abilities - ability.cpp isPetAbility.)
+-----------------------------------
+local LUOPAN_SACRIFICE_RANGE = 10
+
+local function luopanSacrifice(player, restore)
+    local luopan = getLuopan(player)
+    if not luopan then
+        return 0
+    end
+
+    local hpp   = luopan:getHPP() / 100
+    local count = 0
+    local party = player:getParty() or {}
+    for _, member in pairs(party) do
+        if member:isAlive() and member:getZoneID() == player:getZoneID() and member:checkDistance(luopan) <= LUOPAN_SACRIFICE_RANGE then
+            restore(member, hpp)
+            count = count + 1
+        end
+    end
+
+    player:despawnPet()
+    return count
+end
+
+xi.job_utils.geomancer.mendingHalation = function(player, target, ability)
+    -- About 10% of max HP plus a level-based base, scaled by the luopan's HP.
+    return luopanSacrifice(player, function(member, hpp)
+        member:restoreHP(math.floor((player:getMainLvl() * 3 + member:getMaxHP() * 0.10) * hpp))
+    end)
+end
+
+xi.job_utils.geomancer.radialArcana = function(player, target, ability)
+    -- About 10% of max MP plus a level-based base, scaled by the luopan's HP.
+    return luopanSacrifice(player, function(member, hpp)
+        if member:getMaxMP() > 0 then
+            member:restoreMP(math.floor((player:getMainLvl() * 1.5 + member:getMaxMP() * 0.10) * hpp))
+        end
+    end)
 end
 
 xi.job_utils.geomancer.lastingEmanation = function(player, target, ability, action)

@@ -11,6 +11,14 @@
 --     closer. After WAIT_MAX_SEC it gives up waiting and carries on anyway, so
 --     a mob camped on a doorway can't strand it forever.
 -- Fighting back still comes first: the AI loop handles anything that does aggro.
+--
+-- Prey too (2026-11-26: "many bots simply don't bother trying to sneak or
+-- invisible and just end up running into multiple links"): on its way
+-- somewhere a bot hides from aggressive mobs it could fight as well
+-- (ScanBotDangers) - it's not hunting on the way, and one aggro brings its
+-- links. Those it only hides from; it never stops and waits for them.
+-- travel.cover: the hiding alone, for a puller on its way out (its target
+-- left out) and party members walking to camp.
 -----------------------------------
 xi = xi or {}
 xi.worldbots = xi.worldbots or {}
@@ -100,6 +108,49 @@ local function backOff(bot, charId, threat)
         bot:getZPos() + dz / len * BACKOFF_YALMS)
 end
 
+-- What's around that would aggro it: ScanBotDangers (prey included, after
+-- the rebuild that added it) - else ScanBotThreats (only what outclasses it).
+function travel.scan(charId, partySize, excludeId)
+    if ScanBotDangers then
+        return ScanBotDangers(charId, SCAN_RADIUS_YALMS, partySize or 1, excludeId or 0) or {}
+    end
+    return ScanBotThreats(charId, SCAN_RADIUS_YALMS, partySize or 1) or {}
+end
+
+-- Sneak / Invisible against what would notice it on the way (excludeId left
+-- out - a puller's own target). No waiting, no backing off. True = it's
+-- putting one on this tick (hold still).
+function travel.cover(bot, charId, state, now, excludeId)
+    local safety = safetyState(state)
+    if IsBotCasting(charId) or now < (safety.busyUntil or 0) then
+        return true
+    end
+    if now < (safety.nextCoverAt or 0) then
+        return false
+    end
+    safety.nextCoverAt = now + SCAN_INTERVAL_SEC
+
+    local hasSneak, hasInvisible = bot:hasStatusEffect(xi.effect.SNEAK), bot:hasStatusEffect(xi.effect.INVISIBLE)
+    local needSneak, needInvisible = false, false
+    for _, threat in ipairs(travel.scan(charId, bot:getPartySize(), excludeId)) do
+        if not threat.trueDetection and threat.mobId ~= excludeId then
+            needSneak     = needSneak or (threat.sound and not hasSneak and threat.distance < threat.soundRange + DETECT_MARGIN_YALMS)
+            needInvisible = needInvisible or (threat.sight and not hasInvisible and threat.distance < threat.sightRange + DETECT_MARGIN_YALMS)
+        end
+    end
+
+    if (needSneak or needInvisible) and spectralJig(bot, charId, state, now) then
+        return true
+    end
+    if needSneak and applyCover(bot, charId, state, now, 'sneak', SNEAK_ITEMS) then
+        return true
+    end
+    if needInvisible and applyCover(bot, charId, state, now, 'invisible', INVISIBLE_ITEMS) then
+        return true
+    end
+    return false
+end
+
 -- Call before each walking step. True = hold this tick (hiding, waiting for a
 -- mob to pass, or backing off); false = carry on walking.
 function travel.step(bot, charId, state, now)
@@ -122,13 +173,16 @@ function travel.step(bot, charId, state, now)
     local needSneak, needInvisible = false, false
     local unavoidable
 
-    for _, threat in ipairs(ScanBotThreats(charId, SCAN_RADIUS_YALMS)) do
+    for _, threat in ipairs(travel.scan(charId, bot:getPartySize())) do
         local hearsUs = threat.sound and threat.distance < threat.soundRange + DETECT_MARGIN_YALMS
         local seesUs  = threat.sight and threat.distance < threat.sightRange + DETECT_MARGIN_YALMS
 
         if hearsUs or seesUs then
             if threat.trueDetection then
-                unavoidable = unavoidable or threat
+                -- (prey it can't hide from: it'll just have to fight it)
+                if not threat.prey then
+                    unavoidable = unavoidable or threat
+                end
             else
                 needSneak     = needSneak or (hearsUs and not hasSneak)
                 needInvisible = needInvisible or (seesUs and not hasInvisible)
@@ -157,10 +211,11 @@ function travel.step(bot, charId, state, now)
         end
     end
 
-    -- Couldn't hide: the nearest exposed threat has to be waited out too.
+    -- Couldn't hide: the nearest exposed threat has to be waited out too
+    -- (not prey - that one it can fight).
     if (needSneak or needInvisible) and unavoidable == nil then
-        for _, threat in ipairs(ScanBotThreats(charId, SCAN_RADIUS_YALMS)) do
-            if not threat.trueDetection then
+        for _, threat in ipairs(travel.scan(charId, bot:getPartySize())) do
+            if not threat.trueDetection and not threat.prey then
                 unavoidable = threat
                 break
             end

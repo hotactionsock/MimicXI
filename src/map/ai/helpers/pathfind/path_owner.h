@@ -54,6 +54,13 @@ public:
     virtual auto onPathPoint() -> void    = 0; // luautils::OnPathPoint
     virtual auto onPathComplete() -> void = 0; // luautils::OnPathComplete
 
+    // Yalms its path corners keep from walls (NavMesh::setWallClearance) - 0:
+    // the plain shortest path. World bots walk the middle of corridors.
+    virtual auto wallClearance() const -> float
+    {
+        return 0.0f;
+    }
+
     virtual auto name() const -> const std::string& = 0; // diagnostics (Tracy / logging)
     virtual auto id() const -> uint32               = 0; // diagnostics
 };

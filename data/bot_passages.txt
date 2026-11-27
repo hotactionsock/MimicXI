@@ -1,0 +1,57 @@
+# Bot passages: walk-throughs a short cutscene takes a player through.
+# A bot at one end is put at the other. Read at each zone's door scan
+# (map server start). One per line:
+#   zoneId npc ax ay az bx by bz [oneway]   (npc "-" for none; oneway: a to b only)
+# Sea Serpent Grotto (176), to Charybdis:
+176 _4w1 -200.0 8.55 112.0 -200.0 8.55 98.0     # entrance halls -> central floor
+176 -    -110.4 8.7 -298.5 -137.2 19.1 -297.0   # cracked wall: lower floor -> south-west rise
+176 _4w8 -176.2 26.2 -310.6 -186.4 31.5 -323.2  # door into Charybdis's chamber
+
+# Ru'Aun Gardens (130): its portals - a cutscene moves a player; bots step across.
+# Each end 5 yalms from its portal toward the island (out of its trigger area).
+130 -    163.1 -42.0 -346.6 272.4 -42.0 -272.7   # blue Main-SE
+130 -    377.5 -42.0 59.6 343.6 -42.0 174.8   # blue SE-NE
+130 -    59.9 -42.0 377.5 -60.1 -42.0 380.7   # blue NE-NW
+130 -    -340.5 -42.0 173.6 -380.7 -42.0 60.5   # blue NW-SW
+130 -    -270.3 -42.0 -270.1 -163.1 -42.0 -346.6   # blue SW-Main
+130 -    276.6 -40.0 -381.2 185.3 -41.0 -398.8   # red Galka platform-Main
+130 -    276.6 -40.0 -381.2 310.9 -37.0 -310.9   # red Galka platform-SE
+130 -    447.9 -40.0 145.2 432.8 -37.0 68.1   # red Elvaan platform-SE
+130 -    447.9 -40.0 145.2 392.0 -37.0 199.0   # red Elvaan platform-NE
+130 -    0.4 -40.0 471.0 68.3 -37.0 433.4   # red Hume platform-NE
+130 -    0.4 -40.0 471.0 -67.7 -37.0 434.4   # red Hume platform-NW
+130 -    -447.6 -40.0 145.9 -391.2 -37.0 198.3   # red Mithra platform-NW
+130 -    -447.6 -40.0 145.9 -433.9 -37.0 68.0   # red Mithra platform-SW
+130 -    -277.2 -40.0 -380.8 -309.9 -37.0 -310.4   # red Taru platform-SW
+130 -    -277.2 -40.0 -380.8 -186.3 -41.0 -398.8   # red Taru platform-Main
+130 -    451.7 -42.0 -151.4 546.8 -71.0 -21.7   # yellow SE-Seiryu
+130 -    281.9 -42.0 380.4 189.0 -71.0 513.3   # yellow NE-Genbu
+130 -    -276.4 -42.0 388.0 -428.6 -71.0 338.8   # yellow NW-Byakko
+130 -    -454.5 -42.0 -143.0 -455.3 -71.0 -303.4   # yellow SW-Suzaku
+
+# The Shrine of Ru'Avitau (178): its 20 teleport pads - a cutscene moves a player.
+# Landings measured in game (Saffra, 2026-11-22). Each start 5 yalms off its pad, toward its floor's middle.
+178 -    -17.0 30.0 -54.2 108.1 0.1 -53.3 oneway   # pad 1
+178 -    17.0 30.0 54.2 -93.8 0.1 -67.4 oneway   # pad 2
+178 -    -82.5 -17.0 82.5 -116.1 32.3 8.0 oneway   # pad 3
+178 -    -135.0 -17.0 -18.3 -116.1 32.3 8.0 oneway   # pad 4
+178 -    -135.4 -17.0 56.6 72.2 -15.7 43.6 oneway   # pad 5
+178 -    82.5 -17.0 -82.5 72.2 -15.7 43.6 oneway   # pad 6
+178 -    -82.5 -17.0 -82.5 720.0 100.6 640.0 oneway   # pad 7
+178 -    135.0 -17.0 -18.3 0.0 -15.4 0.0 oneway   # pad 8
+178 -    134.4 -17.0 57.0 -72.2 -15.7 -43.5 oneway   # pad 9
+178 -    82.5 -17.0 82.5 879.8 100.6 559.9 oneway   # pad 10
+178 -    728.5 98.0 721.7 116.3 32.3 -8.0 oneway   # pad 11
+178 -    870.5 98.0 721.7 790.0 0.1 -112.0 oneway   # pad 12
+178 -    870.5 98.0 477.3 0.0 -15.4 0.0 oneway   # pad 13
+178 -    728.5 98.0 477.3 770.1 0.1 71.9 oneway   # pad 14
+178 -    818.4 -1.0 55.3 140.1 0.4 20.2 oneway   # pad 15
+178 -    743.8 -1.0 17.5 860.0 -99.6 -660.0 oneway   # pad 16
+178 -    855.3 -1.0 -18.4 740.0 -99.6 -660.1 oneway   # pad 17
+178 -    780.7 -1.0 -55.3 -140.1 0.4 20.0 oneway   # pad 18
+178 -    781.6 -101.0 -504.7 -93.8 0.1 -67.4 oneway   # pad 19
+178 -    817.5 -101.0 -504.8 108.1 0.1 -53.3 oneway   # pad 20
+
+# Ru'Aun Gardens: the entrance platform (survival guide, arrivals from Delkfutt's Tower) and the main island.
+130 -    3.9 -55.0 -585.5 147.9 -42.0 -442.7   # blue entrance-Main (east pad)
+130 -    3.9 -55.0 -585.5 -147.9 -42.0 -442.7   # blue entrance-Main (west pad)

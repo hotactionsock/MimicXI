@@ -113,8 +113,40 @@ def _timed_by_script(folder):
     return timed
 
 
-def _build(zone_ids, want_all=False):
+# Voidwalker NMs (scripts/zones/*/mobs/*.lua that call xi.voidwalker): left out
+# as a source for now - the Voidwalker system is off (ENABLE_VOIDWALKER = 0),
+# so nothing can hunt them (asked for 2026-11-25).
+_ZONE_SCRIPTS = os.path.normpath(os.path.join(os.path.dirname(__file__), '..', '..', 'scripts', 'zones'))
+_voidwalkers = None
+
+
+def _voidwalker_mobs():
+    """{(zone folder lower, mob name lower)} of every Voidwalker NM."""
+    global _voidwalkers
+    if _voidwalkers is None:
+        found = set()
+        for folder in os.listdir(_ZONE_SCRIPTS):
+            mobs = os.path.join(_ZONE_SCRIPTS, folder, 'mobs')
+            if not os.path.isdir(mobs):
+                continue
+            for fname in os.listdir(mobs):
+                if fname.endswith('.lua'):
+                    try:
+                        with open(os.path.join(mobs, fname), encoding='utf-8') as f:
+                            if 'xi.voidwalker' in f.read():
+                                found.add((folder.lower(), fname[:-4].lower()))
+                    except OSError:
+                        pass
+        _voidwalkers = found
+    return _voidwalkers
+
+
+def _build(zone_ids, want_all=False, scripted=False):
+    """scripted: NMs that spawn from a script too (HNMs on their own timers,
+    pop-item NMs) - not huntable by the bots' NM camps, but sources of gear
+    (the gear planner), marked 'scripted'."""
     out = []
+    voidwalkers = _voidwalker_mobs()
     for folder in sorted(os.listdir(_DATA)):
         zone_id = zone_ids.get(folder.lower())
         mobs_path = os.path.join(_DATA, folder, 'mobs.yaml')
@@ -131,9 +163,12 @@ def _build(zone_ids, want_all=False):
         nms = {}
         drops = {}
         notorious_of = {}
+        scripted_of = {}
         timed = None
         for name, t in (mobs.get('templates') or {}).items():
             t = t or {}
+            if (folder.lower(), str(name).lower()) in voidwalkers:
+                continue  # (a Voidwalker NM - the system is off)
             types = set(_as_list(t.get('type')))
             spawn_types = set(_as_list(((t.get('attributes') or {}).get('spawn') or {}).get('type')))
             notorious = 'notorious' in types
@@ -145,7 +180,9 @@ def _build(zone_ids, want_all=False):
                 if timed is None:
                     timed = _timed_by_script(folder)
                 if name.lower() not in timed:
-                    continue  # a forced pop
+                    if not scripted:
+                        continue  # a forced pop
+                    scripted_of[name] = True
             if True:
                 nms[name] = None
                 notorious_of[name] = notorious
@@ -163,7 +200,8 @@ def _build(zone_ids, want_all=False):
             if entry is None:
                 nms[name] = {'id': mob_id, 'name': name.replace('_', ' '), 'zone_id': zone_id,
                              'zone': folder.replace('_', ' ').title(), 'min': lo, 'max': hi,
-                             'drops': drops.get(name, []), 'nm': notorious_of.get(name, True)}
+                             'drops': drops.get(name, []), 'nm': notorious_of.get(name, True),
+                             'scripted': scripted_of.get(name, False)}
             else:
                 entry['id'] = min(entry['id'], mob_id)
                 entry['min'] = min(entry['min'], lo)
@@ -316,3 +354,86 @@ def find(cur, mob_id):
         if e['id'] == mob_id:
             return e
     return None
+
+
+# ---------------------------------------------------------------- every source (the gear planner)
+_sources = None
+
+
+def _battlefield_loot(item_ids):
+    """[(item id, {name, zone, cap, orb, chance})] from scripts/battlefields/*/*.lua content.loot."""
+    root = os.path.normpath(os.path.join(os.path.dirname(__file__), '..', '..', 'scripts', 'battlefields'))
+    out = []
+    for zone in sorted(os.listdir(root)):
+        folder = os.path.join(root, zone)
+        if not os.path.isdir(folder):
+            continue
+        for fname in os.listdir(folder):
+            if not fname.endswith('.lua'):
+                continue
+            try:
+                text = open(os.path.join(folder, fname), encoding='utf-8').read()
+            except OSError:
+                continue
+            if 'content.loot' not in text:
+                continue
+            head = [l[2:].strip() for l in text.splitlines()[:4] if l.startswith('-- ') and not l.startswith('---')]
+            name = head[0] if head else fname[:-4].replace('_', ' ').title()
+            about = head[1] if len(head) > 1 else ''
+            cap = re.search(r'levelCap\s*=\s*(\d+)', text)
+            loot = text[text.index('content.loot'):]
+            loot = loot[:loot.find('\n}\n') + 2] if '\n}\n' in loot else loot
+            for group in re.findall(r'{\s*\n((?:\s*{[^{}]*itemId[^{}]*},?\s*\n)+)\s*}', loot):
+                entries = re.findall(r'itemId\s*=\s*xi\.item\.([A-Z0-9_]+)\s*,\s*weight\s*=\s*(\d+)', group)
+                total = sum(int(w) for _, w in entries) or 1
+                for key, w in entries:
+                    if key in item_ids:
+                        out.append((item_ids[key], {'name': name, 'zone': zone.replace('_', ' '), 'about': about,
+                                                    'cap': int(cap.group(1)) if cap else None,
+                                                    'chance': round(int(w) / total * 100, 1)}))
+    return out
+
+
+def source_items(cur):
+    """item id -> {'nms': [...mobs, 'scripted' marks HNMs / pop NMs], 'battlefields': [...]}:
+    everywhere gear comes from, for the gear planner - the huntable mobs of
+    all_items plus scripted NMs and battlefield crates (orb fights, KSNMs).
+    Voidwalker NMs stay out (_voidwalker_mobs)."""
+    global _sources
+    with _lock:
+        if _sources is not None:
+            return _sources
+    cur.execute('SELECT zoneid, name FROM zone_settings')
+    zone_ids = {(name or '').lower(): zid for zid, name in cur.fetchall()}
+    mobs = _build(zone_ids, want_all=True, scripted=True)
+    names = sorted({item for e in mobs for item, _ in e['drops']})
+    ids = {}
+    for i in range(0, len(names), 500):
+        chunk = names[i:i + 500]
+        cur.execute('SELECT itemid, name FROM item_basic WHERE name IN (%s)' % ','.join('?' * len(chunk)), tuple(chunk))
+        ids.update({name: item_id for item_id, name in cur.fetchall()})
+    built = {}
+    for e in mobs:
+        for item, chance in e['drops']:
+            item_id = ids.get(item)
+            if item_id is None:
+                continue
+            entry = built.setdefault(item_id, {'item_id': item_id, 'name': _item_label(item), 'nms': [], 'battlefields': []})
+            entry['nms'].append({'id': e['id'], 'name': e['name'], 'zone_id': e['zone_id'], 'zone': e['zone'], 'min': e['min'],
+                                 'max': e['max'], 'chance': chance, 'nm': e['nm'], 'scripted': e.get('scripted', False)})
+    for entry in built.values():
+        # Huntable first (a bot can camp it), then by chance and level.
+        entry['nms'].sort(key=lambda n: (n['scripted'], CHANCES.index(n['chance']) if n['chance'] in CHANCES else 99, n['min']))
+    item_ids = {}
+    enum = os.path.normpath(os.path.join(os.path.dirname(__file__), '..', '..', 'scripts', 'enum', 'item.lua'))
+    for line in open(enum, encoding='utf-8'):
+        m = re.match(r'\s*([A-Z0-9_]+)\s*=\s*(\d+),', line)
+        if m:
+            item_ids[m.group(1)] = int(m.group(2))
+    for item_id, bf in _battlefield_loot(item_ids):
+        built.setdefault(item_id, {'item_id': item_id, 'name': '', 'nms': [], 'battlefields': []})['battlefields'].append(bf)
+    for entry in built.values():
+        entry['battlefields'].sort(key=lambda b: -b['chance'])
+    with _lock:
+        _sources = built
+    return built

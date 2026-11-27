@@ -57,6 +57,7 @@ struct BotAuctionMarket
     uint32 sales7d{ 0 };       // sold in the last 7 days
     uint32 median{ 0 };        // median sale price over the last 30 days (0 = no history)
     uint32 historyCount{ 0 };  // sales that median is from
+    uint32 seedMedian{ 0 };    // median of the seeded price history (sales dated in the future - sql/auction_house.sql), 0 = none
     uint32 vendorPrice{ 0 };   // what a vendor pays for one (or a stack)
 };
 

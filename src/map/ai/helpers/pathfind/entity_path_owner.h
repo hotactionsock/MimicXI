@@ -49,6 +49,7 @@ public:
     auto onPathPoint() -> void override;
     auto onPathComplete() -> void override;
 
+    auto wallClearance() const -> float override;
     auto name() const -> const std::string& override;
     auto id() const -> uint32 override;
 

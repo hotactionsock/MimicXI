@@ -134,6 +134,9 @@ local FAMILY_DEFS =
 -- Self-buff upkeep order (most valuable first).
 local BUFF_ORDER    = { 'protect', 'shell', 'phalanx', 'refresh', 'haste', 'stoneskin', 'blink', 'aquaveil', 'spikes' }
 local NUKE_FAMILIES = { 'fire', 'blizzard', 'aero', 'stone', 'thunder', 'water' }
+local HEALER_SPARE_HPP     = 75 -- a party's healer: anyone below this and it saves its MP for cures...
+local HEALER_ENFEEBLE_MPP  = 70 -- ...enfeebles only above this...
+local HEALER_SELFBUFF_MPP  = 80 -- ...its Blink and Stoneskin only above this
 
 -- Caster profiles by MAIN job. Jobs not listed only cast for themselves
 -- (cures, buffs, shadows) - e.g. a WAR/WHM or a NIN.
@@ -165,6 +168,9 @@ local function profiles()
         [xi.job.RUN] = { nuke = false, enfeebles = {}, reserve = 0.2, standoff = 0 },
         -- SMN: its avatar fights; it stands back and keeps MP for pacts and perpetuation.
         [xi.job.SMN] = { nuke = false, enfeebles = {}, reserve = 0.3, standoff = 12, pureCaster = true },
+        -- GEO: its colures and luopan first (worldbots_geo.lua), nukes with MP
+        -- to spare. Near the fight - its Indi- aura reaches only those close to it.
+        [xi.job.GEO] = { nuke = true, enfeebles = {}, reserve = 0.3, standoff = 0 },
     }
 
     return PROFILES
@@ -256,7 +262,18 @@ end
 -- of MP, close in and melee instead of standing there. In a party a pure
 -- caster always stands off (it rests rather than melee - see partyRest).
 local function updateRange(bot, charId, m, profile, canCast)
-    local range = (profile and canCast) and profile.standoff or 0
+    -- Out of MP for its spells in this fight: into melee - and it stays there
+    -- till the fight's over. (Its MP hovering round the reserve flipped the
+    -- answer every few points of regen: it walked in, out, in again.)
+    local target   = bot:isEngaged() and bot:getTarget() or nil
+    local targetId = target and target:getID() or 0
+    if targetId == 0 or m.dryTarget ~= targetId then
+        m.dryTarget = nil
+    end
+    if profile and not canCast and targetId ~= 0 then
+        m.dryTarget = targetId
+    end
+    local range = (profile and canCast and m.dryTarget == nil) and profile.standoff or 0
     if profile and profile.pureCaster and inParty(bot) then
         range = math.max(profile.standoff, PARTY_STANDOFF_YALMS)
     end
@@ -417,13 +434,51 @@ function magic.debugShadows(bot, state, now)
     return table.concat(parts, ' | ')
 end
 
+-- Shadows kept up the way a Ninja does it (2026-11-26: "Testnin is awful at
+-- using shadows"): COPY_IMAGE's power is the tier that cast it (1 Ichi, 2 Ni,
+-- 3 San) and its subPower the shadows left; a tier only overwrites its own
+-- or a lower one. So: none up - the best one that's ready; down to 2 - Ni
+-- (or San) the moment it's off recast; down to 1 under Ichi - Ichi over it;
+-- Ni's last one gone with Ni still recasting - Ichi at once (none up).
+-- Ready = off its real recast (hasRecast), not just not refused lately.
+local function shadowReady(bot, m, id, now)
+    local s = id and m.spells[id]
+    return s ~= nil and s.mpCost <= bot:getMP() and now >= (m.blocked[id] or 0) and
+        not bot:hasRecast(xi.recast.MAGIC, id)
+end
+
 local function tryShadows(bot, charId, m, now)
-    if hasShadows(bot) then
+    local ids  = families().utsusemi.ids
+    local eff  = bot:getStatusEffect(xi.effect.COPY_IMAGE)
+    if eff == nil and hasShadows(bot) then
+        return false -- (an older kind of shadow effect: leave it)
+    end
+    local tier  = eff and eff:getPower() or 0
+    local count = eff and eff:getSubPower() or 0
+    if eff == nil or count <= 0 then
+        for t = #ids, 1, -1 do
+            if shadowReady(bot, m, ids[t], now) then
+                return cast(bot, charId, m, ids[t], now)
+            end
+        end
         return false
     end
+    if count <= 2 then
+        for t = #ids, 2, -1 do
+            if t >= tier and shadowReady(bot, m, ids[t], now) then
+                return cast(bot, charId, m, ids[t], now)
+            end
+        end
+    end
+    if count <= 1 and tier <= 1 and shadowReady(bot, m, ids[1], now) then
+        return cast(bot, charId, m, ids[1], now)
+    end
+    return false
+end
 
-    local id = bestOf(bot, m, families().utsusemi, now)
-    return id ~= nil and cast(bot, charId, m, id, now)
+-- (a boss fight's hold tank, disengaged: its shadows all the same - worldbots_strategy.lua)
+function magic.keepShadows(bot, charId, state, now)
+    return tryShadows(bot, charId, magicState(state), now)
 end
 
 -- Missing self-buffs, in BUFF_ORDER. prebuffOnly: only families marked prebuff.
@@ -529,6 +584,31 @@ local function tryNuke(bot, charId, m, profile, target, now)
     if #choices == 0 then
         return false
     end
+
+    -- (the element it resists least - Kirin is earth: Aero, not Stone; a
+    -- random one among equals)
+    local RES = { FIRE = 'FIRE', ICE = 'ICE', WIND = 'WIND', EARTH = 'EARTH', THUNDER = 'THUNDER', WATER = 'WATER',
+                  LIGHT = 'LIGHT', DARK = 'DARK' }
+    local best, bestRank = {}, math.huge
+    for _, id in ipairs(choices) do
+        local s    = m.spells[id]
+        local el   = nil
+        if s and s.element then
+            for name, v in pairs(xi.element or {}) do
+                if v == s.element and RES[name] then
+                    el = name
+                end
+            end
+        end
+        local mod  = el and xi.mod[el .. '_RES_RANK']
+        local rank = mod and target:getMod(mod) or 0
+        if rank < bestRank then
+            best, bestRank = { id }, rank
+        elseif rank == bestRank then
+            table.insert(best, id)
+        end
+    end
+    choices = #best > 0 and best or choices
 
     return cast(bot, charId, m, choices[math.random(1, #choices)], now)
 end
@@ -686,8 +766,27 @@ function magic.combat(bot, charId, state, now)
         return true
     end
 
+    -- A Geomancer's colures, luopan and its abilities (worldbots_geo.lua).
+    if xi.worldbots.geo and xi.worldbots.geo.act(bot, charId, state, m, now, cast) then
+        return true
+    end
+
+    -- A party's healer saves its MP for cures (2026-11-26 audit: White Mages'
+    -- most-cast spells were Blink and Paralyze, ahead of every cure): enfeebles
+    -- only with MP to spare and nobody hurt, never on a boss; its own Blink
+    -- and Stoneskin only with plenty.
+    local partyHealer = bot:getPartySize() > 1 and (bot:getMainJob() == xi.job.WHM or bot:getMainJob() == xi.job.SCH)
+    local hurt = false
+    if partyHealer then
+        for _, p in ipairs(GetBotParty(charId) or {}) do
+            hurt = hurt or (not p.dead and (p.hpp or 100) < HEALER_SPARE_HPP)
+        end
+    end
+    local boss = xi.worldbots.strategy and xi.worldbots.strategy.inFight and xi.worldbots.strategy.inFight(charId)
+    local mayEnfeeble = not partyHealer or (bot:getMPP() >= HEALER_ENFEEBLE_MPP and not hurt and not boss)
+
     if target and not target:isDead() then
-        if tryEnfeebles(bot, charId, m, profile, target, now) then
+        if mayEnfeeble and tryEnfeebles(bot, charId, m, profile, target, now) then
             return true
         end
 
@@ -707,7 +806,26 @@ function magic.combat(bot, charId, state, now)
     end
 
     -- Short buffs that wear off mid-fight.
+    if partyHealer and bot:getMPP() < HEALER_SELFBUFF_MPP then
+        return tryBuffs(bot, charId, m, now, { 'regen' }, false)
+    end
     return tryBuffs(bot, charId, m, now, { 'stoneskin', 'blink', 'regen' }, false)
+end
+
+-- A Geomancer not engaged (standing back resting in a boss fight, or the
+-- fight just over) on any goal - magic.idle only runs for a bot levelling:
+-- its colures and luopan while its party fights, else its luopan back
+-- (worldbots_geo.lua). True if it cast or used something.
+function magic.geomancer(bot, charId, state, now)
+    local geo = xi.worldbots.geo
+    if geo == nil or bot:getMainJob() ~= xi.job.GEO then
+        return false
+    end
+    local m = magicState(state)
+    if geo.partyFighting(bot, charId) then
+        return geo.act(bot, charId, state, m, now, cast)
+    end
+    return geo.idle(bot, charId, state, now)
 end
 
 -- Between fights, before resting or looking for prey: cure up, then put
@@ -728,6 +846,19 @@ function magic.idle(bot, charId, state, now)
 
     if tryShadows(bot, charId, m, now) then
         return true
+    end
+
+    -- A Geomancer (worldbots_geo.lua): its party still fighting (it's standing
+    -- back, resting MP in a boss fight) - its colures and luopan as in the
+    -- fight; otherwise its luopan back and its handbell on.
+    if xi.worldbots.geo then
+        if xi.worldbots.geo.partyFighting(bot, charId) then
+            if xi.worldbots.geo.act(bot, charId, state, m, now, cast) then
+                return true
+            end
+        elseif xi.worldbots.geo.idle(bot, charId, state, now) then
+            return true
+        end
     end
 
     return tryBuffs(bot, charId, m, now, BUFF_ORDER, true)
@@ -758,9 +889,16 @@ end
 -- A pure caster in a party that's low on MP: it stays out of melee and rests
 -- (partyRest). Party assist leaves it be - engaging it only for partyRest to
 -- disengage it again looped forever.
-function magic.staysOutOfMelee(bot)
+-- With its state: once resting (state.healing) it stays out till rested
+-- (REST_UNTIL_MPP) - not back in at 31% for partyRest to pull it out again.
+function magic.staysOutOfMelee(bot, state)
     local profile = profileOf(bot)
-    return profile ~= nil and profile.pureCaster and inParty(bot) and bot:getMPP() < REST_BELOW_MPP and bot:getHPP() >= COMBAT_CURE_HPP
+    if profile == nil or not profile.pureCaster or not inParty(bot) or bot:getHPP() < COMBAT_CURE_HPP then
+        return false
+    end
+
+    local below = (state and state.healing) and REST_UNTIL_MPP or REST_BELOW_MPP
+    return bot:getMPP() < below
 end
 
 function magic.partyRest(bot, charId, state, now)
@@ -792,7 +930,31 @@ local function helped(started, charId, member, kind, now)
     return started
 end
 
+-- One cure at a time on anyone (2026-11-27: "healers need to be careful
+-- over healing or doubling up" - cures cost hate as well as MP): a cure
+-- started on someone holds them for CURE_HOLD_SEC - the other healers leave
+-- them be unless they're in real danger.
+local CURE_HOLD_SEC  = 4
+local CURE_HOLD_HPP  = 40
+local CURE_HATE_SMALLER = 0.50 -- a healer this close to the top hate cures a tier smaller...
+local CURE_HATE_LEAVE   = 0.75 -- ...and from this close leaves the non-urgent cures to the others
 function magic.cureMember(bot, charId, state, now, member)
+    local claims = xi.worldbots.roles and xi.worldbots.roles.cureClaims
+    local tid    = member:getID()
+    local claim  = claims and claims[tid]
+    if claim and claim.by ~= charId and now < claim.untilAt and member:getHPP() >= CURE_HOLD_HPP then
+        return false
+    end
+    -- A boss fight: its own hate (2026-11-27: Testwhm took as many of
+    -- Kirin's moves as any tank - cures cost hate): a tier smaller from
+    -- CURE_HATE_SMALLER of the top hate; from CURE_HATE_LEAVE, someone not in
+    -- danger is left to the other healers.
+    local S     = xi.worldbots.strategy
+    local fight = S and S.fightOf and S.fightOf(charId, now)
+    local share = fight and S.hateShare and S.hateShare(fight, charId)
+    if share and share >= CURE_HATE_LEAVE and member:getHPP() >= CURE_HOLD_HPP and member:getID() ~= charId then
+        return false
+    end
     local m       = magicState(state)
     local missing = member:getMaxHP() - member:getHP()
     local tier    = 1
@@ -801,9 +963,16 @@ function magic.cureMember(bot, charId, state, now, member)
             tier = i
         end
     end
+    if share and share >= CURE_HATE_SMALLER and tier > 1 and member:getHPP() >= CURE_HOLD_HPP then
+        tier = tier - 1
+    end
 
     local id = bestOf(bot, m, families().cure, now, tier)
-    return helped(id ~= nil and cast(bot, charId, m, id, now, member:getID()), charId, member, 'cure', now)
+    local ok = helped(id ~= nil and cast(bot, charId, m, id, now, member:getID()), charId, member, 'cure', now)
+    if ok and claims then
+        claims[tid] = { by = charId, untilAt = now + CURE_HOLD_SEC }
+    end
+    return ok
 end
 
 -- Curaga on a party member - everyone hurt around them healed at once (an

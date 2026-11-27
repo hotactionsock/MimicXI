@@ -48,9 +48,20 @@ local function maxRunes(bot)
     return level >= 65 and 3 or level >= 35 and 2 or 1
 end
 
+-- A boss fight against a breath of one element (def.barElement): the rune
+-- that resists it - its wards (Valiance, Vallation) are the party's
+-- resistance then, not Lunge's damage. Unda resists fire, and round the wheel.
+local RESISTS = { FIRE = 'UNDA', ICE = 'IGNIS', WIND = 'GELUS', EARTH = 'FLABRA', THUNDER = 'TELLUS', WATER = 'SULPOR',
+                  LIGHT = 'TENEBRAE', DARK = 'LUX' }
+
 -- The rune whose element the mob resists least (Lunge hits harder, and
 -- Gambit/Rayke would work with it); keeps the current rune on a tie.
 local function bestRune(bot, mob)
+    local S = xi.worldbots.strategy
+    local f = S and S.fightOf and S.fightOf(bot:getID(), GetSystemTime())
+    if f and f.def and f.def.barElement and RESISTS[f.def.barElement] then
+        return RESISTS[f.def.barElement]
+    end
     local current = bot:getActiveRuneCount() > 0 and bot:getHighestRuneEffect() or 0
     local best, bestRank = nil, math.huge
     for _, r in ipairs(RUNES) do

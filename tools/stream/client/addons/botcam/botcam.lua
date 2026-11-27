@@ -254,6 +254,20 @@ local function scanStep()
         else
             local r    = sc.cur;
             local take = math.min(SCAN_SLICE, r.size - r.pos);
+            -- Still there? The scan spans frames, and zoning frees game
+            -- memory under it: reading a region released since it was
+            -- queried was an access violation, which killed the addon (and
+            -- with it the interface hiding) at 06:53 on 17 Nov.
+            local live = C.VirtualQuery(ffi.cast('void*', r.base + r.pos), mbi, ffi.sizeof(mbi)) ~= 0
+            if (live) then
+                local b = tonumber(ffi.cast('uintptr_t', mbi.BaseAddress));
+                live = mbi.State == 0x1000 and WRITABLE[bit.band(mbi.Protect, 0xFF)] and bit.band(mbi.Protect, 0x100) == 0
+                    and r.base + r.pos + take <= b + tonumber(mbi.RegionSize);
+            end
+            if (not live) then
+                sc.cur = nil; -- (gone or changed: on to the next region)
+                goto continue;
+            end
             local p    = ffi.cast('float*', r.base + r.pos);
             local n    = math.floor(take / 4) - 13;
             for i = 0, n do
@@ -275,6 +289,7 @@ local function scanStep()
                 r.pos = r.pos + take - SCAN_TAIL; -- (overlap: no match straddles slices)
             end
         end
+        ::continue::
     end
 end
 
@@ -394,6 +409,12 @@ end
 -----------------------------------------------------------------------------
 
 local ROUTES = {
+    -- The client patched on 2026-11-24 (FFXiMain.dll grew): the late-data
+    -- block moved +0x33C98 (the interface switch went 0x5EEE0C -> 0x622AA4),
+    -- so these two shifted first; the pre-patch routes are kept below. A
+    -- route that doesn't check out is skipped (the scan finds the camera).
+    { off = 0x622BC4, add = 0x990 },
+    { off = 0x65DCBC, add = 0xC54 },
     { off = 0x45694C, add = 0xC4 },
     { off = 0x456DAC, add = 0x44 },
     { off = 0x5EEF2C, add = 0x990 },
@@ -898,7 +919,7 @@ local uf = nil
 -- The game's own "interface hidden" switch (found with /botcam uifind: 0 =
 -- shown, 1 = hidden - what Scroll Lock toggles). Held at 1 every frame in
 -- spectator mode, so nothing - zoning, cutscenes - brings the interface back.
-local UI_HIDDEN_OFF = 0x5EEE0C;
+local UI_HIDDEN_OFF = 0x622AA4; -- (0x5EEE0C before the 2026-11-24 client patch; /botcam uifind 08:26 on 25 Nov)
 local uiHiddenAddr  = nil;
 
 function holdUiHidden()
@@ -1120,6 +1141,14 @@ ashita.events.register('text_in', 'botcam_text_in', function (e)
     local pick = m:match('BOTCAMSET:([%a]+)');
     if (pick ~= nil) then
         e.blocked = true;
+        -- Only the spectator character is sent these (scripts/globals/
+        -- botcam.lua): spectator mode, even if "/botcam spectator" in its
+        -- startup script was missed (typed before the addon had loaded - the
+        -- client at 21:25 ran with its interface showing).
+        if (not cam.spectator) then
+            cam.spectator = true;
+            cam.chase     = true;
+        end
         if (cam.name == nil or cam.name:lower() ~= pick:lower()) then
             followBot(pick, false);
             startShot('wide'); -- (a new bot: where are we?)

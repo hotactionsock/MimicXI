@@ -210,6 +210,7 @@ body.nav-open .nav-burger span:nth-child(3) { transform: translateY(-5.5px) rota
 }
 body.nav-open .nav-drawer { transform: translateX(0); }
 .nav-link {
+  white-space: nowrap; /* ("My bots", signed in: it wrapped onto two lines) */
   color: var(--ink-soft);
   font-size: 0.94rem;
   padding: 8px 14px;

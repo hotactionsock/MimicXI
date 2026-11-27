@@ -56,13 +56,14 @@
         // (repeats together: "Fire Crystal x4 to Testpld")
         const groups = new Map();
         for (const l of e.loot || []) {
-          const k = `${l.item}|${l.charid}`;
+          const k = `${l.item}|${l.unclaimed ? "-" : l.charid}`;
           const g = groups.get(k) || { ...l, n: 0 };
           g.n += 1;
           groups.set(k, g);
         }
-        const loot = [...groups.values()].map(l =>
-          `<li><strong>${B.esc(l.item || "?")}</strong>${l.n > 1 ? ` x${l.n}` : ""} to <a href="bot.html?id=${l.charid}">${B.esc(l.name)}</a></li>`).join("");
+        const loot = [...groups.values()].map(l => l.unclaimed
+          ? `<li class="ev-unclaimed" title="Dropped, but nobody in the linkshell could take it (a Rare item they all have, or full bags)"><strong>${B.esc(l.item || "?")}</strong>${l.n > 1 ? ` x${l.n}` : ""} - nobody could take it</li>`
+          : `<li><strong>${B.esc(l.item || "?")}</strong>${l.n > 1 ? ` x${l.n}` : ""} to <a href="bot.html?id=${l.charid}">${B.esc(l.name)}</a></li>`).join("");
         return `
           <li class="ev-event${e.won ? " is-won" : ""}">
             <div class="ev-event-head">
@@ -102,7 +103,8 @@
           </div>`).join("");
         const shares = (loot.shares || []).map(r => `
           <li><a href="bot.html?id=${r.charid}">${B.esc(r.name)}</a> <span class="job-chip" data-job="${B.esc(r.job || "")}">${B.esc(r.job || "?")}</span> <strong>${r.had}</strong></li>`).join("");
-        const history = (loot.history || []).map(h => `
+        const history = (loot.history || []).map(h => h.unclaimed ? `
+          <li class="ev-unclaimed"><time data-ts="${h.ts}">${B.ago(h.ts)}</time> <strong>${B.esc(h.item || "?")}</strong> dropped${h.mob ? ` from ${B.esc(h.mob)}` : ""} - nobody could take it</li>` : `
           <li><time data-ts="${h.ts}">${B.ago(h.ts)}</time> <a href="bot.html?id=${h.charid}">${B.esc(h.name)}</a> got <strong>${B.esc(h.item || "?")}</strong>${h.mob ? ` from ${B.esc(h.mob)}` : ""}</li>`).join("");
         return `
           <h2 class="section-label">Priority by boss</h2>${bosses}

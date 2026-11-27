@@ -1,7 +1,7 @@
 """Sponsors: accounts an admin trusts to direct one world bot each.
 
-An admin assigns a sponsor to a bot (one bot per account, one sponsor per
-bot). The sponsor can then, from the bot's page:
+An admin assigns a sponsor to a bot, or an account creates its own bot
+(bot_create.py) - up to BOTS_PER_ACCOUNT bots per account, one sponsor per bot. The sponsor can then, from the bot's page:
   * set its campaign - its "big goal" until done or 48 hours online: level a
     job, raise a craft, hunt notorious monsters, or train in a zone
   * make it play particular jobs
@@ -24,7 +24,7 @@ when it logs in (scripts/globals/worldbots_campaign.lua documents them).
     GET    /api/me/sponsorship                   the bot the signed-in account sponsors (or null)
     GET    /api/console/sponsors                 admin: every sponsorship
     POST   /api/console/sponsors                 admin: {"account": login, "charid": n}
-    DELETE /api/console/sponsors/<accid>         admin: end a sponsorship
+    DELETE /api/console/sponsors/<charid>        admin: end a sponsorship
 """
 import os
 import re
@@ -38,7 +38,8 @@ import nm_index
 
 sponsors = Blueprint('sponsors', __name__)
 
-BAZAAR_MAX = 3  # bazaar requests a bot holds at once (worldbots_bazaar.lua REQUESTS)
+BAZAAR_MAX = 3
+BUY_ORDERS = 3   # worldbots_ah.lua BUY_ORDERS  # bazaar requests a bot holds at once (worldbots_bazaar.lua REQUESTS)
 
 JOB_ABBR = [
     '', 'WAR', 'MNK', 'WHM', 'BLM', 'RDM', 'THF', 'PLD', 'DRK', 'BST', 'BRD', 'RNG', 'SAM', 'NIN', 'DRG',
@@ -46,14 +47,21 @@ JOB_ABBR = [
 ]
 JOB_COLUMNS = [c.lower() for c in JOB_ABBR[1:]]
 # Jobs the bot AI can play (worldbots_jobs.lua CAREER_WEIGHTS > 0) - pet jobs
-# included (worldbots_pets.lua); not GEO yet.
+# included (worldbots_pets.lua), GEO too (worldbots_geo.lua).
 PLAYABLE_JOBS = ['WAR', 'MNK', 'WHM', 'BLM', 'RDM', 'THF', 'PLD', 'DRK', 'BST', 'BRD', 'RNG', 'SAM', 'NIN', 'DRG',
-                 'SMN', 'BLU', 'COR', 'PUP', 'DNC', 'SCH', 'RUN']
+                 'SMN', 'BLU', 'COR', 'PUP', 'DNC', 'SCH', 'GEO', 'RUN']
 CRAFTS = {49: 'Woodworking', 50: 'Smithing', 51: 'Goldsmithing', 52: 'Clothcraft',
           53: 'Leathercraft', 54: 'Bonecraft', 55: 'Alchemy', 56: 'Cooking'}
 
 # Must match worldbots_campaign.lua.
-KINDS = {1: 'level', 2: 'craft', 3: 'nm', 4: 'zone', 5: 'treasure', 6: 'farm'}
+KINDS = {1: 'level', 2: 'craft', 3: 'nm', 4: 'zone', 5: 'treasure', 6: 'farm', 7: 'story'}
+# A story campaign's category (WB_C_A; worldbots_quests.lua quests.CATEGORIES):
+# token, what it's called, the nation rank it needs.
+STORY_CATS = {1: ('nation', 'nation missions', 1), 2: ('zilart', 'Rise of the Zilart missions', 6),
+              3: ('cop', 'Chains of Promathia missions', 3), 4: ('toau', 'Treasures of Aht Urhgan missions', 1),
+              5: ('quests', 'quests', 1)}
+STORY_CAT_IDS = {token: cid for cid, (token, _, _) in STORY_CATS.items()}
+MAX_STORY = 10
 KIND_IDS = {v: k for k, v in KINDS.items()}
 CAP_ONLINE_SEC = 48 * 3600
 MAX_JOB_LEVEL = 75
@@ -85,8 +93,9 @@ _CREATE_TABLES = [
     '  charid     int(10) unsigned NOT NULL,'
     "  granted_by varchar(32)      NOT NULL DEFAULT '',"
     '  granted_at int(10) unsigned NOT NULL,'
-    '  PRIMARY KEY (accid),'
-    '  UNIQUE KEY charid (charid)'
+    "  kind       varchar(8)       NOT NULL DEFAULT 'granted',"
+    '  PRIMARY KEY (charid),'
+    '  KEY accid (accid)'
     ') ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci',
     'CREATE TABLE IF NOT EXISTS world_bot_sponsor_actions ('
     '  id         int(10) unsigned NOT NULL AUTO_INCREMENT,'
@@ -103,6 +112,24 @@ _CREATE_TABLES = [
 ]
 _tables_ready = False
 
+# How many bots one account may sponsor - the ones it created and any an admin
+# granted, together (asked for 2026-11-25: 3 per account).
+BOTS_PER_ACCOUNT = 3
+KIND_GRANTED = 'granted'  # an admin assigned the account an existing bot
+KIND_CREATED = 'created'  # the account made the bot itself (bot_create.py)
+
+
+def _migrate(cur):
+    """The table before 2026-11-25 was one bot per account (PRIMARY KEY accid):
+    re-key it to one row per bot, add `kind`. Safe to run every start."""
+    cur.execute("SHOW COLUMNS FROM world_bot_sponsors LIKE 'kind'")
+    if cur.fetchone() is None:
+        cur.execute("ALTER TABLE world_bot_sponsors ADD COLUMN kind varchar(8) NOT NULL DEFAULT 'granted'")
+    cur.execute("SHOW KEYS FROM world_bot_sponsors WHERE Key_name = 'PRIMARY'")
+    if [r[4] for r in cur.fetchall()] == ['accid']:
+        cur.execute('ALTER TABLE world_bot_sponsors DROP PRIMARY KEY, DROP INDEX charid,'
+                    ' ADD PRIMARY KEY (charid), ADD KEY accid (accid)')
+
 
 def _with_cursor(fn):
     global _tables_ready
@@ -112,6 +139,7 @@ def _with_cursor(fn):
         if not _tables_ready:
             for sql in _CREATE_TABLES + [console_module._CREATE_TABLE]:
                 cur.execute(sql)
+            _migrate(cur)
             _tables_ready = True
         return fn(cur)  # the connection autocommits (db.py)
     finally:
@@ -132,10 +160,29 @@ def _is_admin():
 
 
 def _sponsor_of(cur, charid):
-    cur.execute('SELECT s.accid, a.login, s.granted_at FROM world_bot_sponsors s'
+    cur.execute('SELECT s.accid, a.login, s.granted_at, s.kind FROM world_bot_sponsors s'
                 ' LEFT JOIN accounts a ON a.id = s.accid WHERE s.charid = ?', (charid,))
     row = cur.fetchone()
-    return {'accid': row[0], 'account': row[1] or 'account %d' % row[0], 'since': row[2]} if row else None
+    return ({'accid': row[0], 'account': row[1] or 'account %d' % row[0], 'since': row[2], 'kind': row[3]}
+            if row else None)
+
+
+def sponsored_bots(cur, accid):
+    """The bots an account sponsors, oldest sponsorship first."""
+    cur.execute('SELECT s.charid, c.charname, s.kind, s.granted_at, st.mjob, st.mlvl,'
+                ' (SELECT COUNT(*) FROM accounts_sessions x WHERE x.charid = s.charid)'
+                ' FROM world_bot_sponsors s INNER JOIN chars c ON c.charid = s.charid'
+                ' LEFT JOIN char_stats st ON st.charid = s.charid'
+                ' WHERE s.accid = ? ORDER BY s.granted_at, s.charid', (accid,))
+    return [{'charid': cid, 'name': name, 'kind': kind, 'since': since,
+             'job': JOB_ABBR[mjob] if mjob and 0 < mjob < len(JOB_ABBR) else None, 'level': mlvl or 0,
+             'online': bool(online)}
+            for cid, name, kind, since, mjob, mlvl, online in cur.fetchall()]
+
+
+def sponsor_count(cur, accid):
+    cur.execute('SELECT COUNT(*) FROM world_bot_sponsors WHERE accid = ?', (accid,))
+    return cur.fetchone()[0]
 
 
 def _is_bot(cur, charid):
@@ -168,6 +215,15 @@ def _zone_names(cur):
 
 # ── Campaign as stored (char vars) -> for display ────────────────────────────
 
+def _nation_rank(cur, charid):
+    cur.execute('SELECT c.nation, p.rank_sandoria, p.rank_bastok, p.rank_windurst FROM chars c '
+                'LEFT JOIN char_profile p ON p.charid = c.charid WHERE c.charid = ?', (charid,))
+    row = cur.fetchone()
+    if not row or row[0] is None or row[0] > 2:
+        return None
+    return int(row[1 + row[0]] or 1)
+
+
 def describe_campaign(kind, a, b, zone_names=None, nm_name=None, item_name=None):
     if kind == 6:
         what = item_name or 'an item'
@@ -187,6 +243,11 @@ def describe_campaign(kind, a, b, zone_names=None, nm_name=None, item_name=None)
     if kind == 5:
         what = GRADES.get(a, GRADES[1])[1]
         return 'Open %d %s%s' % (b, what, '' if b == 1 else 's')
+    if kind == 7:
+        what = STORY_CATS.get(a, STORY_CATS[1])[1]
+        if b == 1:
+            what = 'quest' if a == 5 else what.replace('missions', 'mission')
+        return 'Complete %d %s' % (b, what)
     if kind == 4:
         zone = (zone_names or {}).get(a) or 'zone %d' % a
         return 'Train in %s for %d hour%s' % (zone, b, '' if b == 1 else 's')
@@ -209,7 +270,7 @@ def _campaign(cur, charid):
         cur.execute('SELECT value FROM char_skills WHERE charid = ? AND skillid = ?', (charid, a))
         row = cur.fetchone()
         current = int((row[0] or 0) // 10) if row else 0
-    elif kind in (3, 5, 6):
+    elif kind in (3, 5, 6, 7):
         current = prog
     else:
         current = prog // 3600
@@ -232,10 +293,20 @@ def _campaign(cur, charid):
         'started':     v.get('WB_C_START', 0),
         'online_sec':  v.get('WB_C_TIME', 0),
         'cap_sec':     CAP_ONLINE_SEC,
-        'source':      {1: 'sponsor', 2: 'vote', 3: 'gm'}.get(v.get('WB_C_SRC', 0), 'gm'),
+        'source':      {1: 'sponsor', 2: 'vote', 3: 'gm', 4: 'self'}.get(v.get('WB_C_SRC', 0), 'gm'),
         'treasure':    {'grade': GRADES.get(a, GRADES[1])[0], 'limit_points': v.get('WB_C_LP', 0),
                         'gold': v.get('WB_C_GOLD', 0)} if kind == 5 else None,
     }
+
+
+def _item_name_cache(item_id):
+    conn = get_connection()
+    cur = conn.cursor()
+    try:
+        return _item_name(cur, item_id)
+    finally:
+        cur.close()
+        conn.close()
 
 
 def _item_name(cur, item_id):
@@ -381,6 +452,25 @@ def _list_change(cur, charid, offline_vars):
     if not offline_vars or not any(k.startswith('__') for k in offline_vars):
         return offline_vars
     out = {}
+    if '__buy__' in offline_vars or '__unbuy__' in offline_vars:
+        # Auction House buy orders (worldbots_ah.lua fillBuyOrders): WB_S_BUY<n>_ITEM / _MAX.
+        v = _vars(cur, charid, 'WB_S_BUY')
+        rows = [(v.get('WB_S_BUY%d_ITEM' % i, 0), v.get('WB_S_BUY%d_MAX' % i, 0)) for i in range(1, BUY_ORDERS + 1)]
+        rows = [r for r in rows if r[0]]
+        if '__buy__' in offline_vars:
+            item, max_gil = offline_vars['__buy__']
+            rows = [r for r in rows if r[0] != item]
+            if len(rows) >= BUY_ORDERS:
+                raise ActionError('It has %d buy orders already - cancel one first' % BUY_ORDERS)
+            rows.append((item, max_gil))
+        else:
+            item = offline_vars['__unbuy__']
+            rows = [r for r in rows if item and r[0] != item]
+        for i in range(1, BUY_ORDERS + 1):
+            r = rows[i - 1] if i <= len(rows) else (0, 0)
+            out['WB_S_BUY%d_ITEM' % i] = r[0]
+            out['WB_S_BUY%d_MAX' % i] = r[1]
+        return out
     if '__bazaar__' in offline_vars or '__unbazaar__' in offline_vars:
         v = _vars(cur, charid, 'WB_BZ')
         rows = [(v.get('WB_BZ%d_L' % i, 0), v.get('WB_BZ%d_P' % i, 0)) for i in range(1, BAZAAR_MAX + 1)]
@@ -481,15 +571,11 @@ def api_bot_sponsor(charid):
 @sponsors.route('/api/me/sponsorship')
 def api_my_sponsorship():
     if not _signed_in():
-        return jsonify(sponsoring=None)
+        return jsonify(sponsoring=None, bots=[], limit=BOTS_PER_ACCOUNT)
 
-    def load(cur):
-        cur.execute('SELECT s.charid, c.charname FROM world_bot_sponsors s INNER JOIN chars c ON c.charid = s.charid'
-                    ' WHERE s.accid = ?', (session['accid'],))
-        row = cur.fetchone()
-        return {'charid': row[0], 'name': row[1]} if row else None
-
-    return jsonify(sponsoring=_with_cursor(load))
+    bots = _with_cursor(lambda cur: sponsored_bots(cur, session['accid']))
+    first = {'charid': bots[0]['charid'], 'name': bots[0]['name']} if bots else None
+    return jsonify(sponsoring=first, bots=bots, limit=BOTS_PER_ACCOUNT)
 
 
 @sponsors.route('/api/sponsor/options')
@@ -505,7 +591,8 @@ def api_sponsor_options():
             'crafts': [{'id': k, 'name': v} for k, v in sorted(CRAFTS.items())],
             'zones':  zones,
             'bots':   bots,
-            'limits': {'job_level': MAX_JOB_LEVEL, 'craft_level': CRAFT_MAX_LEVEL,
+            'stories': [{'id': token, 'name': name, 'rank': need} for _, (token, name, need) in sorted(STORY_CATS.items())],
+            'limits': {'job_level': MAX_JOB_LEVEL, 'story': MAX_STORY, 'craft_level': CRAFT_MAX_LEVEL,
                        'nm_count': MAX_NM_COUNT, 'zone_hours': MAX_ZONE_HOURS, 'caskets': MAX_CASKETS, 'cap_hours': CAP_ONLINE_SEC // 3600},
         }
 
@@ -735,6 +822,19 @@ def build_action(data, charid, online, zone_ids=None, find_nm=None, nm_item=None
             grade = GRADE_IDS[token]
             what = GRADES[grade][1] + ('' if count == 1 else 's')
             args, detail, a, b = 'campaign treasure %d %s' % (count, token), 'Open %d %s' % (count, what), grade, count
+        elif kind == 'story':
+            token = str(data.get('story') or '')
+            if token not in STORY_CAT_IDS:
+                raise ActionError('Pick which story')
+            cat = STORY_CAT_IDS[token]
+            count = _int(data.get('count'), 1, MAX_STORY, 'How many')
+            need = STORY_CATS[cat][2]
+            if need > 1:
+                rank = _with_cursor(lambda cur: _nation_rank(cur, charid))
+                if rank is not None and rank < need:
+                    raise ActionError('%s needs nation rank %d first (it is rank %d)' % (STORY_CATS[cat][1].replace(' missions', ''), need, rank))
+            args = 'campaign story %s %d' % (token, count)
+            detail, a, b = describe_campaign(7, cat, count), cat, count
         else:
             raise ActionError('Pick a kind of campaign')
 
@@ -845,6 +945,45 @@ def build_action(data, charid, online, zone_ids=None, find_nm=None, nm_item=None
     if action == 'leaveparty':
         return 'leaveparty', 'Leave its party', None, True
 
+    if action == 'bagrule':
+        rule = str(data.get('rule') or '')
+        names = {'crys': 'WB_R_CRYS', 'spare': 'WB_R_SPARE', 'ammo': 'WB_R_AMMO', 'outgrown': 'WB_R_OUTGROWN'}
+        if rule not in names:
+            raise ActionError('Unknown bag rule')
+        value = _int(data.get('value'), 0, 3 if rule == 'crys' else 1, 'The setting')
+        labels = {'crys': ['auto', 'sell all', 'keep a stack of each', 'keep two stacks of each'],
+                  'spare': ['thin spare copies', 'keep every copy'], 'ammo': ['clear unused ammo', 'keep all ammo'],
+                  'outgrown': ['clear outgrown gear', 'keep outgrown gear']}
+        return 'bagrule %s %d' % (rule, value), 'Bags: %s' % labels[rule][value], {names[rule]: value}, False
+
+    if action == 'buy':
+        # An Auction House buy order (the gear planner's "Prioritise"): bought at
+        # its next visit when listed at or under max_gil (worldbots_ah.lua).
+        item_id = _int(data.get('item'), 1, 65535, 'The item')
+        max_gil = _int(data.get('max'), 1, 99999999, 'The most it may pay')
+        cur_name = _item_name_cache(item_id)
+        return 'buy %d %d' % (item_id, max_gil), 'Buy %s on the auction house (up to %s gil)' % (cur_name, f'{max_gil:,}'),             {'__buy__': (item_id, max_gil)}, False
+
+    if action == 'buy_cancel':
+        item_id = _int(data.get('item'), 1, 65535, 'The item')
+        return 'buy cancel %d' % item_id, 'Cancelled a buy order', {'__unbuy__': item_id}, False
+
+    if action == 'order':
+        # A crafter order (the gear planner's "Have it crafted"): paid now,
+        # made by a crafter bot, delivered to it (worldbots_orders.lua).
+        item_id = _int(data.get('item'), 1, 65535, 'The item')
+        return 'order %d' % item_id, 'Have %s crafted' % _item_name_cache(item_id), None, True
+
+    if action == 'bfwish':
+        # Its battlefield goal (the gear planner's "Run ... for it"): the fight
+        # that drops it comes first for 3 days (worldbots_bcnm.lua).
+        item_id = _int(data.get('item'), 1, 65535, 'The item')
+        return 'bfwish %d' % item_id, 'Run a battlefield for %s' % _item_name_cache(item_id),             {'WB_S_BFWISH': item_id, 'WB_S_BFWISH_AT': int(time.time())}, False
+
+    if action == 'cleanup':
+        # Its bags cleared out now (worldbot.lua sponsor cleanup) - online only.
+        return 'cleanup', 'Clean up its bags', None, True
+
     if action in ('partywith', 'ban', 'unban'):
         other = _int(data.get('other'), 1, 2 ** 31 - 1, 'The other bot')
         if other == charid:
@@ -946,9 +1085,10 @@ def api_console_sponsors():
         return denied
 
     def load(cur):
-        cur.execute('SELECT s.accid, a.login, s.charid, c.charname, s.granted_by, s.granted_at FROM world_bot_sponsors s'
-                    ' LEFT JOIN accounts a ON a.id = s.accid LEFT JOIN chars c ON c.charid = s.charid ORDER BY a.login')
-        rows = [{'accid': r[0], 'account': r[1], 'charid': r[2], 'bot': r[3], 'granted_by': r[4], 'granted_at': r[5]}
+        cur.execute('SELECT s.accid, a.login, s.charid, c.charname, s.granted_by, s.granted_at, s.kind FROM world_bot_sponsors s'
+                    ' LEFT JOIN accounts a ON a.id = s.accid LEFT JOIN chars c ON c.charid = s.charid ORDER BY a.login, c.charname')
+        rows = [{'accid': r[0], 'account': r[1], 'charid': r[2], 'bot': r[3], 'granted_by': r[4], 'granted_at': r[5],
+                 'kind': r[6]}
                 for r in cur.fetchall()]
         cur.execute('SELECT w.charid, c.charname FROM world_bots w INNER JOIN chars c ON c.charid = w.charid'
                     ' WHERE w.charid NOT IN (SELECT charid FROM world_bot_sponsors) ORDER BY c.charname')
@@ -980,27 +1120,26 @@ def api_console_sponsor_add():
         accid = row[0]
         if not _is_bot(cur, charid):
             return 400, {'error': 'That is not a world bot'}
-        cur.execute('SELECT charid FROM world_bot_sponsors WHERE accid = ?', (accid,))
-        if cur.fetchone():
-            return 409, {'error': '%s already sponsors a bot - end that first' % login}
+        if sponsor_count(cur, accid) >= BOTS_PER_ACCOUNT:
+            return 409, {'error': '%s already sponsors %d bots - end one first' % (login, BOTS_PER_ACCOUNT)}
         if _sponsor_of(cur, charid):
             return 409, {'error': 'That bot already has a sponsor'}
-        cur.execute('INSERT INTO world_bot_sponsors (accid, charid, granted_by, granted_at) VALUES (?, ?, ?, ?)',
-                    (accid, charid, _account_name(), int(time.time())))
+        cur.execute('INSERT INTO world_bot_sponsors (accid, charid, granted_by, granted_at, kind) VALUES (?, ?, ?, ?, ?)',
+                    (accid, charid, _account_name(), int(time.time()), KIND_GRANTED))
         return 201, {'ok': True}
 
     status, body = _with_cursor(add)
     return jsonify(body), status
 
 
-@sponsors.route('/api/console/sponsors/<int:accid>', methods=['DELETE'])
-def api_console_sponsor_remove(accid):
+@sponsors.route('/api/console/sponsors/<int:charid>', methods=['DELETE'])
+def api_console_sponsor_remove(charid):
     denied = _admin_error()
     if denied:
         return denied
 
     def remove(cur):
-        cur.execute('DELETE FROM world_bot_sponsors WHERE accid = ?', (accid,))
+        cur.execute('DELETE FROM world_bot_sponsors WHERE charid = ?', (charid,))
         return {'ok': True}
 
     return jsonify(_with_cursor(remove))

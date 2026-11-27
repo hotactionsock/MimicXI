@@ -135,7 +135,21 @@ local KEEP_ACROSS_ZONES =
     -- looked at the fights, and a job change it was recruited for (lost at the
     -- first zone line: recruits never changed, orb trips arrived with no plan).
     'bcnmPlan', 'bcnmConsiderAt', 'bcnmJob', 'bcnmJobTried',
+    -- The last job change (worldbots_jobs.lua plan: no changing straight back).
+    'jobChange',
+    -- Its quest or mission trip (worldbots_quests.lua).
+    'questTrip',
+    -- Its recent zone crossings (a loop between two zones - see the arrival).
+    'zoneHops',
 }
+
+-- Zoning back and forth between the same two zones this often: stuck in a
+-- loop - home, and a new goal. (Khorus crossed Xarcabard / Beaucedine Glacier
+-- 2,485 times in 40 minutes, Crimson 1,942: every crossing writes to the
+-- database, and with the website's load it starved the map server - the
+-- watchdog killed it, 2026-11-19 19:40.)
+local ZONE_LOOP_HOPS = 6
+local ZONE_LOOP_SEC  = 120
 
 -- Logs every decision to the map log as [lua] lines. Testing aid only - keep
 -- false: per-bot, per-step output would swamp the log at any real bot count.
@@ -155,6 +169,7 @@ local INVENTORY_CHECK_SEC        = 5 * 60 -- re-check gear/scrolls this often (a
 
 -- Combat
 local HUNT_RADIUS                = 90     -- look for prey this far from the bot
+local WS_WAIT_SEC                = 3      -- TP ready but the weapon skill not taken: hold spells this long for it
 local ENGAGE_RANGE               = 25     -- engage from here (the engine allows < 30); closer = walk first
 local TARGET_CHECK_SEC           = 2      -- how often an idle hunter looks for prey
 local ATTACKER_CHECK_SEC         = 1      -- how often to check for something attacking it
@@ -169,6 +184,8 @@ local RAISER_CHECK_SEC           = 5      -- how often a dead bot looks round fo
 local DEATH_MAX_WAIT_SEC         = 600    -- never longer than this, whoever is about
 local RAISE_CHECK_SEC            = 3      -- how often a bot that can Raise looks for a fallen member
 local RAISE_ACCEPT_SEC           = 3      -- a beat before accepting a raise
+local RAISE_BOSS_CLEAR           = 20     -- in a boss fight: not while the boss is this close to the body...
+local RAISE_BOSS_WAIT_SEC        = 300    -- ...for up to this long
 local ACTION_CHECK_SEC           = 1      -- in a fight, consider a weapon skill / job ability this often
 local ENGAGE_SETTLE_SEC          = 2      -- start-of-fight abilities wait this long after engaging
 
@@ -302,7 +319,8 @@ local PARTY_HOP_READY            = 0.15    -- ...and a well-geared one less stil
                                            -- zones next door (Shakhrami, Buburimu) for a few more spawns
 local PARTY_MIN_HOPS             = 3       -- a party looks at least this far afield (4-5 when well geared)
 local PARTY_STAY_SHARE           = 0.85    -- a party stays put only if here is at least this good, relatively
-local READY_DANGER_SOLO          = 0.25    -- well geared, outclassing aggressive mobs count this much less solo...
+local READY_DANGER_SOLO          = 0.25    -- (no longer used: solo danger is never discounted - SOLO_DANGER_FACTOR)
+local SOLO_DANGER_FACTOR         = 3       -- solo, outclassing aggressive mobs count this many times over
 local READY_DANGER_PARTY         = 0.4     -- ...and this much less in a party
 local ZONE_CROWD_BOTS            = 8       -- bots training in a zone before it counts as crowded
 local ZONE_JITTER                = 0.1     -- +-10% on zone scores, to spread bots over equal options
@@ -315,6 +333,7 @@ local CAMP_PLAYER_YALMS          = 15      -- a real player this close to the ca
 local HESITATE_CHANCE            = 0.3     -- chance per action check to pause a beat before a weapon skill / spell
 local GOAL_RETRY_SEC             = 60      -- after a failed plan, wait before trying again
 local NO_GOAL_WARP_SEC           = 10 * 60 -- no goal this long and no route out of the zone: warp to its home point
+local NO_ROUTE_DROPS_WARP        = 3       -- goals dropped for "no route" this many times running in one zone: warp to its home point
 local JOBS_RETRY_SEC             = 30 * 60 -- after a failed job change, wait this long before trying again
 
 -- Social spots (cities)
@@ -974,6 +993,40 @@ local STARTER_ZONE_LEVEL_CAP       = 12
 local PARTY_STARTER_ZONE_LEVEL_CAP = 8 -- a party is off out of them sooner: it needs Decent Challenge..Tough prey, and they hardly have any
 local starterZones = nil
 
+-- Zones no zone line leads into, entered by a home point warp (or survival
+-- guide): Tu'Lia - players reach it by the Delkfutt's Tower teleport, which
+-- bots never do. The leveling picker (GetBotLevelingZones) only follows zone
+-- lines, so these are added here as WARP_HOPS away: the zones reachable from
+-- the warp's landing zone. Getting there is the warp itself (travel falls back
+-- to warp.find when no walking route exists).
+local WARP_ENTRY_ZONES = { xi.zone.RUAUN_GARDENS }
+local WARP_HOPS        = 3   -- a warp in counts as this many hops of travel
+local WARP_INNER_HOPS  = 2   -- zones this far on from where it lands (Ru'Aun -> Palace, Shrine)
+
+-- GetBotLevelingZones, plus what a warp opens up. Same rows.
+function xi.worldbots.levelingZones(level, zoneId, maxHops, size, charId)
+    local list = GetBotLevelingZones(level, zoneId, maxHops, size, charId) or {}
+    local have = {}
+    for _, z in ipairs(list) do
+        have[z.zoneId] = true
+    end
+    if maxHops < WARP_HOPS then
+        return list
+    end
+    for _, entry in ipairs(WARP_ENTRY_ZONES) do
+        if entry and not have[entry] then
+            for _, z in ipairs(GetBotLevelingZones(level, entry, math.min(WARP_INNER_HOPS, maxHops - WARP_HOPS), size) or {}) do
+                if not have[z.zoneId] then
+                    have[z.zoneId] = true
+                    z.hops = z.hops + WARP_HOPS
+                    table.insert(list, z)
+                end
+            end
+        end
+    end
+    return list
+end
+
 local function isStarterZone(zoneId)
     if starterZones == nil then
         starterZones = {}
@@ -1040,7 +1093,10 @@ local function levelingOptions(bot, zoneId, maxHops)
     else
         maxHops      = maxHops or tier.maxHops
         decay        = ZONE_HOP_DECAY + ZONE_HOP_READY * ready
-        dangerWeight = tier.dangerWeight * (1 - READY_DANGER_SOLO * ready)
+        -- Solo, much stricter (2026-11-26: a lone 72-75 DRK hunted Xarcabard,
+        -- Ru'Aun and the Shrine - 386 deaths, 75 -> 72): danger counts
+        -- SOLO_DANGER_FACTOR times over, however well geared.
+        dangerWeight = tier.dangerWeight * SOLO_DANGER_FACTOR
     end
 
     local crowd = {}
@@ -1051,11 +1107,13 @@ local function levelingOptions(bot, zoneId, maxHops)
     local mem          = xi.worldbots.memory
     local byZone, list = {}, {}
     local treasure     = xi.worldbots.campaign and xi.worldbots.campaign.partyHuntsTreasure(bot)
-    for _, z in ipairs(GetBotLevelingZones(level, zoneId, maxHops, size, bot:getID())) do
+    for _, z in ipairs(xi.worldbots.levelingZones(level, zoneId, maxHops, size, bot:getID())) do
         -- Experience: skip zones (or trips) that keep killing it.
         local avoided =
             mem.avoid(bot, mem.ZONE, z.zoneId, now) or
-            (z.zoneId ~= zoneId and mem.avoid(bot, mem.ROUTE, z.zoneId, now))
+            (z.zoneId ~= zoneId and mem.avoid(bot, mem.ROUTE, z.zoneId, now)) or
+            -- (a zone behind a mission gate it hasn't passed: worldbots_quests.lua)
+            (xi.worldbots.quests and not xi.worldbots.quests.mayEnter(bot, z.zoneId))
 
         -- Outgrown: starter zones are off the list from STARTER_ZONE_LEVEL_CAP
         -- (PARTY_STARTER_ZONE_LEVEL_CAP for a party).
@@ -1131,12 +1189,24 @@ local function pickLevelingZone(bot, zoneId)
         return zoneId
     end
 
+    -- Solo: only a safe zone, when there's one at all.
+    local solo, anySafe = bot:getPartySize() <= 1, false
+    for _, option in ipairs(list) do
+        anySafe = anySafe or option.safe
+    end
+
     local best, bestScore = nil, 0
     for _, option in ipairs(list) do
-        local score = option.utility * math.randomFloat(1 - ZONE_JITTER, 1 + ZONE_JITTER)
-        if score > bestScore then
-            best, bestScore = option, score
+        if solo and anySafe and not option.safe then
+            goto nextOption
         end
+        do
+            local score = option.utility * math.randomFloat(1 - ZONE_JITTER, 1 + ZONE_JITTER)
+            if score > bestScore then
+                best, bestScore = option, score
+            end
+        end
+        ::nextOption::
     end
 
     return best and best.zoneId or nil
@@ -1182,6 +1252,22 @@ local function pickGoal(bot, charId, state, zoneId)
     -- A tester (worldbots_testers.lua): no goals of its own - it waits for a
     -- test command.
     if xi.worldbots.testers and xi.worldbots.testers.hold(bot, charId, state, zoneId) then
+        return true
+    end
+
+    -- On a linkshell event: the event says where it goes (worldbots_endgame.lua
+    -- prepare / launch / regroup) - nothing of its own meanwhile; it waits here.
+    -- (Viridescent, organising GrandCompass's Charybdis, picked "train in
+    -- Ifrit's Cauldron" every time its wait ran out - as party leader, the
+    -- whole party's destination - and Zack, the healer, chased it back and
+    -- forth for forty minutes until the event was called off.)
+    -- (Not one still to change jobs: that trip is its goal - Gentiana sat in
+    -- Yughott Grotto on RNG, waited there, while the rest went for Charybdis.)
+    if xi.worldbots.endgame and xi.worldbots.endgame.inEvent and xi.worldbots.endgame.inEvent(charId) and
+       not (xi.worldbots.endgame.needsJob and xi.worldbots.endgame.needsJob(charId)) then
+        setGoal(charId, state, 'stay', zoneId)
+        state.goal.settled   = true
+        state.goal.untilTime = GetSystemTime() + 30
         return true
     end
 
@@ -1307,11 +1393,26 @@ local function pickGoal(bot, charId, state, zoneId)
     -- its big goal until it's done (worldbots_campaign.lua). Gear upkeep -
     -- spells, shopping, the Auction House, a PUP's refit, above - still comes first; the
     -- detours below (crafting, NM camps, city visits) don't.
+    -- A job unlock or quest weapon skill due (real unlocks on,
+    -- worldbots_quests.lua): ahead of any campaign - it's what the campaign's
+    -- job needs.
+    if not inParty and xi.worldbots.quests and xi.worldbots.quests.unlockFirst and
+        xi.worldbots.quests.unlockFirst(bot, charId, state, zoneId, now)
+    then
+        return true
+    end
+
     if xi.worldbots.campaign then
         local decided = xi.worldbots.campaign.pickGoal(bot, charId, state, zoneId)
         if decided ~= nil then
             return decided
         end
+    end
+
+    -- No campaign, no party, no linkshell call: a quest or mission worth the
+    -- trip (worldbots_quests.lua - a spell it lacks before a little gil).
+    if not inParty and xi.worldbots.quests and xi.worldbots.quests.consider(bot, charId, state, zoneId, now) then
+        return true
     end
 
     -- A gathering about to start (worldbots_social.lua): a linkshell meeting
@@ -1792,6 +1893,7 @@ local function relocateStep(bot, charId, state, now, currentPos, moving)
             local want = state.goal and state.goal.jobs
             if want and xi.worldbots.jobs.apply(charId, want) then
                 diag(charId, 'changed jobs to %d/%d', want.main, want.sub)
+                state.jobChange = { fromMain = want.fromMain, at = now } -- (jobs.plan: no flipping straight back)
 
                 -- New job: new spells, new stand-off range, new gear sets -
                 -- and its job's weapon, out of the Safe if that's where it is.
@@ -1883,6 +1985,11 @@ local function relocateStep(bot, charId, state, now, currentPos, moving)
             return
         end
 
+        if walk.purpose == 'quest' then
+            xi.worldbots.quests.arrived(bot, charId, state, now, bot:getZoneID())
+            return
+        end
+
         if walk.purpose == 'workshop' then
             xi.worldbots.pets.workshop(bot, charId, state, now)
             state.workshopDone = true
@@ -1932,6 +2039,22 @@ local function relocateStep(bot, charId, state, now, currentPos, moving)
         end
 
         state.campStalls = 0
+
+        -- A gathering point (an endgame team at its NM) far off still: walk on,
+        -- don't settle. The way can lead away from it first - Zack's group,
+        -- bound for Charybdis, settled on the grotto's central floor, the path
+        -- there looping east round by the Gold Beastcoin door. A few tries.
+        if
+            result == 'stuck' and walk.purpose == nil and goal and goal.kind == 'stay' and not goal.settled and goal.reachSpot and
+            distance(currentPos, walk.target) > CAMP_UNREACHED_YALMS
+        then
+            state.stayStalls = (state.stayStalls or 0) + 1
+            diag(charId, 'short of its gathering point (%.1f, %.1f, %.1f) - stall %d', walk.target.x, walk.target.y, walk.target.z, state.stayStalls)
+            if state.stayStalls < 6 then
+                return
+            end
+        end
+        state.stayStalls = nil
 
         -- Settle wherever it got to - a stuck walk usually ends close enough.
         diag(charId, 'settled at (%.1f, %.1f, %.1f)', currentPos.x, currentPos.y, currentPos.z)
@@ -2156,6 +2279,12 @@ local function combatStep(bot, charId, state, now, moving)
         state.nextAttackerCheckAt = now + ATTACKER_CHECK_SEC
 
         local attacker = FindBotAttacker(charId)
+        -- (Not a pure caster resting its MP in a party: its tank takes the mob
+        -- off it - engaging it here only for partyRest to disengage it again
+        -- looped: in, out, in, every tick.)
+        if attacker and xi.worldbots.magic.staysOutOfMelee and xi.worldbots.magic.staysOutOfMelee(bot, state) then
+            attacker = nil
+        end
         if attacker then
             if state.healing then
                 SetBotHealing(charId, false)
@@ -2169,6 +2298,18 @@ local function combatStep(bot, charId, state, now, moving)
         end
     end
 
+    -- A Blue Mage: learned spells set (and new ones learned) between fights,
+    -- whatever its goal - it used to happen only when it picked a new goal,
+    -- and a bot in a party keeps its "party" goal for hours: Viridescent, BLU
+    -- 20, had nothing set at all.
+    if xi.worldbots.blue and not bot:isEngaged() and bot:getMainJob() == xi.job.BLU and now >= (state.nextBluePlanAt or 0) then
+        state.nextBluePlanAt = now + 30
+        xi.worldbots.blue.learnSpells(bot)
+        if xi.worldbots.blue.plan(bot, charId, state, now) then
+            return true
+        end
+    end
+
     if state.healing then
         if
             bot:getHPP() >= REST_UNTIL_HPP and
@@ -2177,6 +2318,31 @@ local function combatStep(bot, charId, state, now, moving)
             SetBotHealing(charId, false)
             state.healing = false
         else
+            -- Mid-cast (it got up to cure): let the spell finish.
+            if IsBotCasting(charId) then
+                return true
+            end
+
+            -- Resting through a party fight: up for a cure when a member
+            -- needs one, then back down (a White Mage out of MP sat out the
+            -- whole fight, or walked in and out of it).
+            if
+                not bot:isEngaged() and
+                bot:getPartySize() > 1 and
+                now >= (state.nextRestCureCheckAt or 0) and
+                xi.worldbots.roles.needsCureWhileResting and
+                xi.worldbots.roles.needsCureWhileResting(bot, charId, state, now)
+            then
+                state.nextRestCureCheckAt = now + 1
+                if bot:hasStatusEffect(xi.effect.HEALING) then
+                    SetBotHealing(charId, false)
+                    return true -- (standing takes a moment: cast next tick)
+                end
+                if xi.worldbots.roles.act(bot, charId, state, now, true) then
+                    return true
+                end
+            end
+
             -- (Re)start /heal once out of combat - e.g. a caster that just
             -- stepped out of a party fight (disengaging isn't instant).
             -- With HP draining (Poison, Bio, Dia...), stand and wait it out.
@@ -2514,13 +2680,26 @@ local function combatActions(bot, charId, state, now)
             end
 
             if ws ~= 0 then
+                state.wsWaitUntil = nil
                 if xi.botcam and xi.botcam.shot then
                     xi.botcam.shot(bot, 'close') -- (on camera: in close for it)
                 end
                 return -- shown in the website's battle log ("<bot> uses <weapon skill>")
             end
+
+            -- Not taken (just after a spell, mid-swing): hold the spell
+            -- rotation a moment so the weapon skill goes off - a caster that
+            -- cast again straight away never got one in (the engine waits
+            -- 2.5s after a spell). Heals and urgent spells come before this.
+            if state.wsWaitUntil == nil or now > state.wsWaitUntil + 10 then
+                state.wsWaitUntil = now + WS_WAIT_SEC -- (a fresh hold; one refused for longer: the rotation goes on)
+            end
+            if now < state.wsWaitUntil then
+                return
+            end
         end
     end
+    state.wsWaitUntil = nil
 
     -- The job's spell rotation: cures, songs, enfeebles, nukes, drains, buffs.
     if not hesitate and xi.worldbots.magic.combat(bot, charId, state, now) then
@@ -2585,11 +2764,21 @@ local function deathStep(charId, state, now)
         return
     end
 
-    -- Raised: accept after a moment, like clicking Accept on the menu.
+    -- Raised: accept after a moment, like clicking Accept on the menu - but
+    -- in a boss fight not with the boss on top of the body (2026-11-26: at
+    -- Kirin the tanks were raised and killed again within seconds, five and
+    -- six times over): it waits for the boss to move off, up to
+    -- RAISE_BOSS_WAIT_SEC.
     local bot = GetPlayerByID(charId)
     if bot and bot:hasRaiseTractorMenu() then
         state.raiseSeenAt = state.raiseSeenAt or now
-        if now >= state.raiseSeenAt + RAISE_ACCEPT_SEC and AcceptBotRaise(charId) then
+        local f = xi.worldbots.strategy and xi.worldbots.strategy.fightOf and xi.worldbots.strategy.fightOf(charId, now)
+        local bossNear = false
+        if f and f.mob and now < state.raiseSeenAt + RAISE_BOSS_WAIT_SEC then
+            local dx, dz = f.mob:getXPos() - bot:getXPos(), f.mob:getZPos() - bot:getZPos()
+            bossNear = math.sqrt(dx * dx + dz * dz) < RAISE_BOSS_CLEAR
+        end
+        if not bossNear and now >= state.raiseSeenAt + RAISE_ACCEPT_SEC and AcceptBotRaise(charId) then
             diag(charId, 'accepted a raise')
             state.deadSince, state.raiseSeenAt, state.raiserSeenAt, state.raiserCheckAt = nil, nil, nil, nil
             xi.worldbots.log.event(bot, xi.worldbots.log.NOTABLE, 'death', 'raised',
@@ -2790,6 +2979,16 @@ end
 local function plan(bot, charId, state, now, zoneId)
     local goal = state.goal
 
+    -- A party goal with no party left: the party broke up while it was away
+    -- (Viridescent left to change jobs, came back to Sea Serpent Grotto and
+    -- stood at the Norg line for hours, "with its party" of nobody). It picks
+    -- something new.
+    if goal and goal.kind == 'party' and bot:getPartySize() <= 1 and not xi.worldbots.hire.isHired(state) then
+        diag(charId, 'party goal but no party - dropping it')
+        state.goal = nil
+        goal       = nil
+    end
+
     -- Need a (new) goal?
     if goal == nil or (goal.settled and now >= goal.untilTime) then
         if state.nextGoalCheckAt and now < state.nextGoalCheckAt then
@@ -2860,6 +3059,17 @@ local function plan(bot, charId, state, now, zoneId)
             -- No walking route from where it stands (behind gates, on a ledge):
             -- a warp may still get it there - try one before giving up.
             local w = xi.worldbots.warp.find(bot, state, now, zoneId, goal.zoneId, crystalsOf(zoneId), hopsBetween, true)
+            -- A zone only a warp leads into (Tu'Lia): no warp lands where it can
+            -- walk on to the Shrine or the Palace from (a survival guide's
+            -- landing is on its own island), so first the warp into the zone
+            -- that leads on to it (Ru'Aun Gardens) - then the lines from there.
+            if w == nil then
+                for _, entry in ipairs(WARP_ENTRY_ZONES) do
+                    if w == nil and entry ~= zoneId and entry ~= goal.zoneId and GetBotRouteNextLine(entry, goal.zoneId) ~= nil then
+                        w = xi.worldbots.warp.find(bot, state, now, zoneId, entry, crystalsOf(zoneId), hopsBetween, true)
+                    end
+                end
+            end
             if w then
                 local zone = bot:getZone()
                 diag(charId, 'no walking route to zone %d - taking a %s warp', goal.zoneId, w.kind)
@@ -2871,6 +3081,57 @@ local function plan(bot, charId, state, now, zoneId)
             end
 
             diag(charId, 'no route from zone %d to %d - dropping goal', zoneId, goal.zoneId)
+            -- A party it can't reach: it leaves (else the party hands the same
+            -- goal straight back, several times a second - Kotetsuu, Cinderr).
+            if goal.kind == 'party' then
+                xi.worldbots.party.leaveUnreachable(bot, charId, now, 'no way to reach them')
+            end
+            state.goal            = nil
+            state.nextGoalCheckAt = now + GOAL_RETRY_SEC
+
+            -- The same dead end again and again: shut in where only a dead-end
+            -- line is in reach (Fallen, on a ledge of Den of Rancor whose one
+            -- line leads into the Cloister of Flames, re-picked "change jobs in
+            -- Windurst" every minute for 18 hours - the stranded check saw a
+            -- line in reach, and pickGoal always found a goal). Third time in
+            -- this zone: its home point.
+            local nr = state.noRouteDrops
+            if nr == nil or nr.zoneId ~= zoneId then
+                nr = { zoneId = zoneId, n = 0 }
+                state.noRouteDrops = nr
+            end
+            nr.n = nr.n + 1
+            local home = nr.n >= NO_ROUTE_DROPS_WARP and GetBotHomePoint(charId)
+            if home then
+                diag(charId, 'no route out of zone %d (%d tries) - warping to home point', zoneId, nr.n)
+                xi.worldbots.log.unstuck(bot, GetBotZoneName(zoneId), 'no_route')
+                state.noRouteDrops = nil
+                state.goal, state.travel, state.walk = nil, nil, nil
+                xi.worldbots.teleportBot(charId, home.x, home.y, home.z, 0, home.zoneId)
+            end
+            return
+        end
+        state.noRouteDrops = nil -- (a way on: not shut in)
+
+        -- The way on leads through a zone that keeps killing it: not that way
+        -- (worldbots_memory.lua). A party it can't reach, it leaves; anything
+        -- else it drops, and picks again. (Not when a player has hired it.)
+        if
+            line.zoneId and
+            not xi.worldbots.hire.isHired(state) and
+            xi.worldbots.memory.noWayThrough(bot, line.zoneId, goal.zoneId, now)
+        then
+            local through = GetBotZoneName(line.zoneId)
+            diag(charId, 'route to zone %d goes through %d, where it keeps dying - not going', goal.zoneId, line.zoneId)
+            if now >= (state.noWayLoggedAt or 0) then
+                state.noWayLoggedAt = now + 3600
+                xi.worldbots.log.event(bot, xi.worldbots.log.NOTABLE, 'travel', 'avoided_zone',
+                    string.format('%s turned back rather than go through %s again', bot:getName(), through),
+                    { zone = through, zone_id = line.zoneId, goal_zone_id = goal.zoneId })
+            end
+            if goal.kind == 'party' then
+                xi.worldbots.party.leaveUnreachable(bot, charId, now, string.format("couldn't get past %s", through))
+            end
             state.goal            = nil
             state.nextGoalCheckAt = now + GOAL_RETRY_SEC
             return
@@ -3038,6 +3299,20 @@ local function plan(bot, charId, state, now, zoneId)
         return
     end
 
+    -- A quest or mission trip: up to the questgiver (worldbots_quests.lua
+    -- decides on arrival). Not its zone (or the trip's over): pick again.
+    if goal.kind == 'quest' then
+        local spot = xi.worldbots.quests and xi.worldbots.quests.spotFor(state, zoneId)
+        if spot == nil then
+            state.goal = nil
+            return
+        end
+        local zone         = bot:getZone()
+        state.walk         = newPlan(zone and zone:getRandomNavmeshPoint(spot, 2) or spot)
+        state.walk.purpose = 'quest'
+        return
+    end
+
     -- Puppetmaster refit: walk up to Shamarhaan (the work happens on arrival).
     if goal.kind == 'workshop' then
         local spot = xi.worldbots.pets.workshopSpot()
@@ -3150,7 +3425,12 @@ local function plan(bot, charId, state, now, zoneId)
         else
             setAnchor(charId, state, { x = bot:getXPos(), y = bot:getYPos(), z = bot:getZPos() })
             goal.settled   = true
-            goal.untilTime = now + dwellTime()
+            -- The usual stay - unless its goal set its own end (an NM camp's
+            -- hour, a linkshell event's deadline): Jecht, leading GrandCompass's
+            -- King Arthro camp, was already in Jugner Forest when it began, so
+            -- the camp settled at once with a few minutes' stay and he went off
+            -- to train four minutes in.
+            goal.untilTime = goal.untilTime or now + dwellTime()
         end
     end
 end
@@ -3224,7 +3504,14 @@ xi.worldbots.setGoal = function(charId, kind, destZoneId)
     end
 
     if target ~= zoneId and GetBotRouteNextLine(zoneId, target, charId) == nil then
-        return nil, string.format('no zone-line route from zone %d to %d', zoneId, target)
+        -- (Tu'Lia: no zone line leads in - a warp does, then lines on from there.)
+        local byWarp = false
+        for _, entry in ipairs(WARP_ENTRY_ZONES) do
+            byWarp = byWarp or entry == target or GetBotRouteNextLine(entry, target) ~= nil
+        end
+        if not byWarp then
+            return nil, string.format('no zone-line route from zone %d to %d', zoneId, target)
+        end
     end
 
     setGoal(charId, state, kind, target)
@@ -3332,10 +3619,40 @@ xi.worldbots.onZoneTick = function(zone, bots)
                 kept[key] = state[key]
             end
 
+            local fromZone = state.zoneId
             xi.worldbots.forget(charId)
             state = getState(charId, now)
             for key, value in pairs(kept) do
                 state[key] = value
+            end
+
+            -- Back and forth between the same two zones, again and again: a loop.
+            local hops, recent = state.zoneHops or {}, {}
+            table.insert(hops, { a = math.min(fromZone, zoneId), b = math.max(fromZone, zoneId), at = now })
+            local same = 0
+            for _, h in ipairs(hops) do
+                if now - h.at <= ZONE_LOOP_SEC then
+                    table.insert(recent, h)
+                    if h.a == math.min(fromZone, zoneId) and h.b == math.max(fromZone, zoneId) then
+                        same = same + 1
+                    end
+                end
+            end
+            state.zoneHops = recent
+            if same >= ZONE_LOOP_HOPS then
+                local home = GetBotHomePoint(charId)
+                local goal = state.goal
+                print(string.format('[worldbots] %s zone loop %s <-> %s (%d crossings in %ds), goal %s in zone %s - warping home',
+                    bot:getName(), GetBotZoneName(fromZone), GetBotZoneName(zoneId), same, ZONE_LOOP_SEC,
+                    goal and goal.kind or 'none', goal and tostring(goal.zoneId) or '-'))
+                xi.worldbots.log.unstuck(bot, GetBotZoneName(zoneId), 'zone_loop')
+                state.zoneHops = nil
+                state.goal, state.travel, state.walk = nil, nil, nil
+                state.nextGoalCheckAt = now + 60
+                if home then
+                    xi.worldbots.teleportBot(charId, home.x, home.y, home.z, 0, home.zoneId)
+                    goto continue
+                end
             end
 
             -- Passing through somewhere that will do just as well? Train here.
@@ -3368,6 +3685,11 @@ xi.worldbots.onZoneTick = function(zone, bots)
         -- Activity log: level-ups and periodic hunt summaries (worldbots_log.lua).
         xi.worldbots.log.tick(bot, state, now)
 
+        -- Quest weapon skills at 75 (worldbots_quests.lua; a look every 10 min).
+        if xi.worldbots.quests and xi.worldbots.quests.learnWeaponSkills then
+            pcall(xi.worldbots.quests.learnWeaponSkills, bot, state, now)
+        end
+
         -- Player invites, hired-bot level sync and leaving, the /sea entry (worldbots_hire.lua).
         xi.worldbots.hire.tick(bot, charId, state, now)
 
@@ -3388,6 +3710,11 @@ xi.worldbots.onZoneTick = function(zone, bots)
         if tester then
             pcall(xi.worldbots.testers.onSeen, bot, charId, state)
             pcall(xi.worldbots.testers.keepLevel, bot, charId)
+            -- Nobody testing for a while: off the server till the next test.
+            local okIdle, off = pcall(xi.worldbots.testers.idleOff, bot, charId, state, now)
+            if okIdle and off then
+                goto continue -- logged off: the entity is gone
+            end
         end
 
         -- Play sessions: time to stop for the day? (worldbots_session.lua)
@@ -3417,6 +3744,10 @@ xi.worldbots.onZoneTick = function(zone, bots)
         -- Personality, allies and rivals, party bonus (worldbots_relations.lua).
         if xi.worldbots.relations and not tester then
             xi.worldbots.relations.tick(bot, charId, state, now)
+        end
+        -- Storylines upkeep (worldbots_story.lua).
+        if xi.worldbots.story and not tester then
+            xi.worldbots.story.tick(bot, charId, state, now)
         end
 
         -- No New Adventurer icon on bots: once per session, cleared (and
@@ -3506,8 +3837,11 @@ xi.worldbots.onZoneTick = function(zone, bots)
         end
 
         -- Hasn't left one small area in a while: somewhere it can't walk out of?
-        -- (Not in a battlefield: an arena is walled in by design.)
-        if not bot:isEngaged() and not onBattlefieldRun and strandedCheck(bot, charId, state, now, currentPos) then
+        -- (Not in a battlefield: an arena is walled in by design. Nor on a
+        -- linkshell event: it's where its NM is - Testsch, a Geomancer resting
+        -- MP behind King Arthro on its shore, was "rescued" 200 yalms away.)
+        local onEvent = xi.worldbots.endgame and xi.worldbots.endgame.inEvent and xi.worldbots.endgame.inEvent(charId)
+        if not bot:isEngaged() and not onBattlefieldRun and not onEvent and strandedCheck(bot, charId, state, now, currentPos) then
             goto continue -- warped home: the entity is gone
         end
 
@@ -3571,7 +3905,29 @@ xi.worldbots.onZoneTick = function(zone, bots)
             end
         end
 
-        if xi.worldbots.strategy and xi.worldbots.strategy.positionStep(bot, charId, state, now) then
+        -- A Geomancer not engaged, whatever its goal (a linkshell event's wait),
+        -- resting or not - ahead of a boss fight's positioning, which holds a
+        -- resting caster still: its luopan looked after while its party fights
+        -- (Life Cycle, a new one when it falls - Testsch sat resting behind King
+        -- Arthro while its luopan drained away), recalled once the fight's over.
+        -- Its camped NM up and ours, whatever this tick does (worldbots_nm.lua).
+        xi.worldbots.nm.watch(bot, charId, state, now)
+        -- Its story so far, once (worldbots_quests.lua: a 75 from before quests
+        -- existed gets rank 6 and Zilart to the Sky; every bot keeps its areas).
+        if xi.worldbots.quests and not state.storyChecked2 then
+            state.storyChecked2 = true
+            pcall(xi.worldbots.quests.backfill, bot)
+        end
+
+        local geoTurn = false
+        if not moving and not bot:isEngaged() and bot:getMainJob() == xi.job.GEO and now >= (state.nextGeoAt or 0) then
+            state.nextGeoAt = now + ACTION_CHECK_SEC
+            geoTurn = not IsBotCasting(charId) and xi.worldbots.magic.geomancer(bot, charId, state, now)
+        end
+
+        if geoTurn then
+            -- a Geomancer's colure, luopan or one of its abilities (worldbots_geo.lua)
+        elseif xi.worldbots.strategy and xi.worldbots.strategy.positionStep(bot, charId, state, now) then
             -- an endgame boss fight: tanks in front, the rest behind (worldbots_strategy.lua)
         elseif
             not (xi.worldbots.endgame and xi.worldbots.endgame.dynaPressing and xi.worldbots.endgame.dynaPressing(charId, now)) and

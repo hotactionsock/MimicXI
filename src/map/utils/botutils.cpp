@@ -22,6 +22,7 @@
 #include <cctype>
 #include <filesystem>
 #include <fstream>
+#include <sstream>
 #include <queue>
 #include <deque>
 #include <map>
@@ -55,6 +56,7 @@
 #include "packet_system.h"
 #include "packets/basic.h"
 #include "packets/c2s/0x00a_login.h"
+#include "party.h"
 #include "zone.h"
 #include "zone_entities.h"
 #include "navmesh/navmesh.h"
@@ -437,6 +439,10 @@ auto SpawnBotCharacter(uint32 charId) -> CCharEntity*
     // redo them now it's a bot.
     charutils::CalculateStats(PBotChar);
     charutils::BuildingCharSkillsTable(PBotChar);
+    // ...and the weapon skills it knows, which LoadChar worked out from its
+    // saved (uncapped) skill: a level-75 Puppetmaster with 45 saved Hand-to-Hand
+    // came out of every zone line knowing only Combo and Shoulder Tackle.
+    charutils::BuildingCharWeaponSkills(PBotChar);
     PBotChar->UpdateHealth();
 
     // ...and LoadChar had already clamped its saved HP / MP to the unboosted
@@ -914,6 +920,10 @@ void UpdateBotLogins()
 // door, or opens it and steps through. True = it dealt with this order.
 auto walkViaDoor(CCharEntity* PChar, CWorldBotController* controller, const position_t& dest) -> bool;
 
+// Also below: a door or passage chain leads from where it stands to dest's
+// piece of the zone (another island).
+auto doorWayTo(CCharEntity* PChar, const position_t& dest) -> bool;
+
 void WalkBotTo(uint32 charId, float x, float y, float z)
 {
     if (g_PMapEngine == nullptr)
@@ -995,6 +1005,12 @@ auto IsBotStranded(uint32 charId) -> bool
 
         if (const auto route = PZone->navMesh()->findRoute(PChar->loc.p, line.approach);
             route && !route->empty() && distance(route->back(), line.approach, true) <= kLineReachYalms)
+        {
+            return false;
+        }
+
+        // Behind a door or a cutscene passage (Charybdis's chamber): not stuck.
+        if (doorWayTo(PChar, line.approach))
         {
             return false;
         }
@@ -1452,6 +1468,66 @@ struct KeyDoor
     float      outsideX, outsideY, outsideZ;
 };
 
+// Passages a short cutscene takes a player through, their two ends well apart
+// - too far for a doorway's sides to be found (buildDoorLinks). Mapped from the
+// zone's navmesh islands (2026-11-20). Each end is snapped to the walkable
+// ground nearest it; joined both ways, and a bot at one end is put at the other
+// (walkViaDoor), as the cutscene does. npc: the door to open on the way ("" for
+// none).
+struct Passage
+{
+    uint16      zoneId;
+    std::string npc;
+    float       ax, ay, az; // one end
+    float       bx, by, bz; // the other
+    bool        oneWay = false; // only from a to b (a teleport pad - its landing has no way back)
+};
+
+// Built in; data/bot_passages.txt, when there, is used instead (read at each
+// zone's door scan), so a passage can be corrected without a rebuild. One per
+// line: zoneId npc ax ay az bx by bz [oneway] - npc "-" for none; "oneway": a to b only
+// (a teleport pad); # starts a comment.
+const std::vector<Passage> kPassages = {
+    // Sea Serpent Grotto: to Charybdis - in from the entrance halls, off the
+    // ledge and through the cracked wall, then the door into its chamber.
+    { 176, "_4w1", -200.0f, 8.55f, 112.0f, -200.0f, 8.55f, 98.0f },
+    { 176, "", -110.4f, 8.7f, -298.5f, -137.2f, 19.1f, -297.0f },
+    { 176, "_4w8", -176.2f, 26.2f, -310.6f, -186.4f, 31.5f, -323.2f },
+};
+
+std::vector<Passage> loadPassages()
+{
+    std::ifstream in("data/bot_passages.txt");
+    if (!in)
+    {
+        return kPassages;
+    }
+
+    std::vector<Passage> list;
+    std::string          line;
+    while (std::getline(in, line))
+    {
+        const auto hash = line.find('#');
+        if (hash != std::string::npos)
+        {
+            line.resize(hash);
+        }
+        std::istringstream row(line);
+        Passage            p{};
+        if (row >> p.zoneId >> p.npc >> p.ax >> p.ay >> p.az >> p.bx >> p.by >> p.bz)
+        {
+            if (p.npc == "-")
+            {
+                p.npc.clear();
+            }
+            std::string flag;
+            p.oneWay = (row >> flag) && flag == "oneway";
+            list.push_back(p);
+        }
+    }
+    return list;
+}
+
 const std::vector<KeyDoor>& keyDoors()
 {
     static const std::vector<KeyDoor> doors = {
@@ -1672,6 +1748,55 @@ void buildDoorLinks(CZone* PZone)
         }
     });
     // clang-format on
+
+    // The cutscene passages (loadPassages): their two ends joined, both ways.
+    for (const auto& passage : loadPassages())
+    {
+        if (passage.zoneId != zoneId)
+        {
+            continue;
+        }
+
+        position_t a{};
+        a.x = passage.ax;
+        a.y = passage.ay;
+        a.z = passage.az;
+        position_t b{};
+        b.x = passage.bx;
+        b.y = passage.by;
+        b.z = passage.bz;
+        const auto pa = nav->findClosestValidPoint(a);
+        const auto pb = nav->findClosestValidPoint(b);
+        const uint32 ia = pa ? nav->islandOf(*pa) : 0;
+        const uint32 ib = pb ? nav->islandOf(*pb) : 0;
+        if (ia == 0 || ib == 0 || ia == ib)
+        {
+            ShowWarningFmt("botutils: {} - passage {} not joined (islands {} and {})", zoneName, passage.npc, ia, ib);
+            continue;
+        }
+
+        uint16 targId = 0;
+        if (!passage.npc.empty())
+        {
+            // clang-format off
+            PZone->GetZoneEntities()->ForEachNpc([&](CNpcEntity* PNpc)
+            {
+                if (targId == 0 && PNpc != nullptr && PNpc->getName() == passage.npc)
+                {
+                    targId = PNpc->targid;
+                }
+            });
+            // clang-format on
+        }
+
+        g_doorLinks[zoneId].push_back(DoorLink{ targId, ia, *pa, ib, *pb });
+        if (!passage.oneWay)
+        {
+            g_doorLinks[zoneId].push_back(DoorLink{ targId, ib, *pb, ia, *pa });
+        }
+        ShowInfoFmt("botutils: {} - passage{}{} joins island {} at ({:.0f}, {:.0f}, {:.0f}) and island {} at ({:.0f}, {:.0f}, {:.0f})", zoneName,
+                    passage.npc.empty() ? "" : " ", passage.npc, ia, pa->x, pa->y, pa->z, ib, pb->x, pb->y, pb->z);
+    }
 }
 
 // Every island reachable from `island` through doors (itself included).
@@ -2081,8 +2206,16 @@ struct Reach
     float  walk;        // yalms walked on that route (zone line crossings included)
 };
 
+// What walking through a zone (not stopping there) costs the bot whose route
+// is being worked out, in yalms: 0 for most; a lot for a zone crawling with
+// aggressive mobs that outclass it (defined with the hunt data, below).
+auto transitPenalty(uint16 zoneId) -> float;
+
 // Cheapest-walk search over the zone-line graph from `from`, up to maxHops
-// lines, keeping to navmesh islands (see GraphEdge). A state is a zone and the
+// lines, keeping to navmesh islands (see GraphEdge). Zones it would pass
+// through cost extra for a bot they'd kill (transitPenalty): Emeraldx (level
+// 10) went through Oldton Movalpolos on every trip west from Bastok - 36
+// deaths in 8 hours - because it was the shortest walk. A state is a zone and the
 // line it arrived by - where in the zone it stands decides each next leg.
 // start: where in `from` the bot stands (nullptr = anywhere in it: its first
 // leg costs nothing).
@@ -2149,7 +2282,7 @@ auto reachableZones(uint16 from, uint8 maxHops, const position_t* start = nullpt
             float leg = 0.0f;
             if (node.arrivedBy >= 0)
             {
-                leg = legCost(static_cast<uint32>(node.arrivedBy), edge.index);
+                leg = legCost(static_cast<uint32>(node.arrivedBy), edge.index) + transitPenalty(node.zoneId);
             }
             else if (start)
             {
@@ -2175,7 +2308,17 @@ struct HuntMob
     position_t spawnPoint;
     bool       aggressive; // attacks on sight/sound - a danger to bots it outclasses
     uint32     island;     // navmesh island of its spawn point (0 = unknown)
+    bool       links;      // links with its family / spawn group
 };
+
+// Notorious monsters' spawn points: camps keep away from them (an NM - a
+// roaming one most of all - walking into a camp wipes it).
+struct HuntNm
+{
+    uint8      minLevel;
+    position_t spawnPoint;
+};
+std::unordered_map<uint16, std::vector<HuntNm>> g_huntNm;
 
 // Can a bot on `island` walk to this mob - through doors too? (Either
 // unknown: assume so.)
@@ -2186,6 +2329,9 @@ auto onIsland(uint16 zoneId, const HuntMob& mob, uint32 island) -> bool
 
 // A camp is judged by what lives within this many yalms of it.
 constexpr float kCampRadius = 30.0f;
+constexpr float kCampNmYalms    = 60.0f; // an NM spawn this close: the camp is on its path
+constexpr float kCampCrowdYalms = 12.0f; // aggressive / linking prey this close to the camp joins its fights
+constexpr float kCampPreyYalms  = 45.0f; // prey this close to a camp can be pulled to it
 constexpr float kCampNearScale = 120.0f; // a camp this far away counts for half as much as one right here
 
 bool                                             g_huntBuilt = false;
@@ -2291,8 +2437,15 @@ void ensureHuntData()
         uint32      cutOff  = 0;
 
         auto& mobs = g_hunt[zoneId];
+        auto& nms  = g_huntNm[zoneId];
         PZone->GetZoneEntities()->ForEachMob([&](CMobEntity* PMob)
         {
+            if ((PMob->m_Type & xi::MobType::Notorious) != xi::MobType::Normal && PMob->PMaster == nullptr &&
+                !(PMob->m_SpawnPoint.x == 0.0f && PMob->m_SpawnPoint.y == 0.0f && PMob->m_SpawnPoint.z == 0.0f))
+            {
+                nms.push_back({ PMob->m_minLevel, PMob->m_SpawnPoint });
+            }
+
             if (PMob->m_Type != xi::MobType::Normal || PMob->m_SpawnType != xi::SpawnType::Normal ||
                 PMob->m_RespawnTime <= timer::duration::zero() || PMob->PMaster != nullptr || PMob->m_minLevel == 0)
             {
@@ -2316,7 +2469,8 @@ void ensureHuntData()
                 return;
             }
 
-            mobs.push_back({ PMob->m_minLevel, std::max(PMob->m_minLevel, PMob->m_maxLevel), PMob->m_SpawnPoint, PMob->m_Aggro, island });
+            mobs.push_back({ PMob->m_minLevel, std::max(PMob->m_minLevel, PMob->m_maxLevel), PMob->m_SpawnPoint, PMob->m_Aggro, island,
+                             PMob->m_Link != 0 || (PMob->PParty != nullptr && PMob->PParty->members.size() > 1) });
         });
 
         if (cutOff > 0)
@@ -2401,6 +2555,48 @@ auto threatens(const HuntMob& mob, uint8 level, uint8 partySize) -> bool
     return mob.aggressive && charutils::CheckMobLevel(level, mob.minLevel) > preyBand(partySize, level).second;
 }
 
+// ---- route danger ----
+constexpr float kTransitYalmsPerThreat = 60.0f;   // each aggressive mob that outclasses it: this much more walking...
+constexpr float kTransitPenaltyMax     = 8000.0f; // ...up to this (a zone it can't get through: any other way, if there is one)
+
+std::unordered_map<uint32, float> g_transitCache; // zone << 16 | level << 8 | party size -> yalms
+
+auto transitPenalty(uint16 zoneId) -> float
+{
+    const BotKeysScope* scope = g_keysScope;
+    if (scope == nullptr || scope->level() == 0)
+    {
+        return 0.0f;
+    }
+
+    const uint8  level = scope->level();
+    const uint8  party = scope->partySize();
+    const uint32 key   = (static_cast<uint32>(zoneId) << 16) | (static_cast<uint32>(level) << 8) | party;
+    if (const auto it = g_transitCache.find(key); it != g_transitCache.end())
+    {
+        return it->second;
+    }
+
+    ensureHuntData();
+    float penalty = 0.0f;
+    if (const auto it = g_hunt.find(zoneId); it != g_hunt.end())
+    {
+        uint32 threats = 0;
+        for (const auto& mob : it->second)
+        {
+            if (threatens(mob, level, party))
+            {
+                ++threats;
+            }
+        }
+
+        penalty = std::min(kTransitPenaltyMax, static_cast<float>(threats) * kTransitYalmsPerThreat);
+    }
+
+    g_transitCache[key] = penalty;
+    return penalty;
+}
+
 // ---- home cities ----
 
 const std::vector<std::vector<xi::ZoneId>> kHomeCities = {
@@ -2462,6 +2658,30 @@ void OpenBotDoorsNear(CCharEntity* PChar)
             openDoorFor(PZone, door.targId);
         }
     }
+}
+
+auto doorWayTo(CCharEntity* PChar, const position_t& dest) -> bool
+{
+    const BotKeysScope keys(PChar);
+
+    auto* PZone = PChar->loc.zone;
+    if (PZone == nullptr || PZone->navMesh() == nullptr)
+    {
+        return false;
+    }
+
+    ensureGraph();
+
+    const auto zoneId = static_cast<uint16>(PZone->GetID());
+    const auto links  = g_doorLinks.find(zoneId);
+    if (links == g_doorLinks.end() || links->second.empty())
+    {
+        return false;
+    }
+
+    const uint32 here  = PZone->navMesh()->islandOf(PChar->loc.p);
+    const uint32 there = PZone->navMesh()->islandOf(dest);
+    return here != 0 && there != 0 && here != there && firstDoor(zoneId, here, there) != nullptr;
 }
 
 auto walkViaDoor(CCharEntity* PChar, CWorldBotController* controller, const position_t& dest) -> bool
@@ -2579,6 +2799,12 @@ auto BotKeysScope::has(uint16 key) const -> bool
 
 void BotKeysScope::load(CCharEntity* PChar)
 {
+    if (PChar != nullptr)
+    {
+        m_level = PChar->GetMLevel();
+        m_party = PChar->PParty ? static_cast<uint8>(std::clamp<size_t>(PChar->PParty->members.size(), 1, 6)) : 1;
+    }
+
     auto* PInventory = PChar ? PChar->getStorage(LOC_INVENTORY) : nullptr;
     if (PInventory == nullptr)
     {
@@ -2736,7 +2962,7 @@ auto GetBotRouteNextLineToSpot(xi::ZoneId fromZone, xi::ZoneId toZone, const pos
             float leg = 0.0f;
             if (node.arrivedBy >= 0)
             {
-                leg = legCost(static_cast<uint32>(node.arrivedBy), edge.index);
+                leg = legCost(static_cast<uint32>(node.arrivedBy), edge.index) + transitPenalty(node.zoneId);
             }
             else if (start)
             {
@@ -2939,14 +3165,24 @@ auto GetBotHuntSpot(xi::ZoneId zoneId, uint8 level, uint8 partySize, const std::
         return std::nullopt;
     }
 
-    // A good camp is a safe one first - the fewest outclassing aggressive mobs
-    // within kCampRadius - and then a busy one: more prey around it.
+    // A good camp is a safe one first, then a busy one: more prey around it.
+    // Danger (Camp::threats): each aggressive mob that outclasses the party
+    // within kCampRadius (x4), each NM spawn within kCampNmYalms that isn't
+    // weak to it (x3 - a wandering NM walks through), and each aggressive or
+    // linking prey right on the camp (x1 - they join every fight there).
     struct Camp
     {
         const HuntMob* mob;
         uint32         threats;
         uint32         prey;
     };
+
+    const auto* zoneNms = [&]() -> const std::vector<HuntNm>*
+    {
+        const auto nmIt = g_huntNm.find(static_cast<uint16>(zoneId));
+        return nmIt != g_huntNm.end() ? &nmIt->second : nullptr;
+    }();
+    const auto lowestPrey = preyBand(partySize, level).first;
 
     std::vector<Camp> camps;
     camps.reserve(suitable.size());
@@ -2961,12 +3197,28 @@ auto GetBotHuntSpot(xi::ZoneId zoneId, uint8 level, uint8 partySize, const std::
         Camp camp{ mob, 0, 0 };
         for (const auto* threat : threats)
         {
-            camp.threats += distance(mob->spawnPoint, threat->spawnPoint, true) <= kCampRadius ? 1 : 0;
+            camp.threats += distance(mob->spawnPoint, threat->spawnPoint, true) <= kCampRadius ? 4 : 0;
+        }
+
+        if (zoneNms != nullptr)
+        {
+            for (const auto& nm : *zoneNms)
+            {
+                if (charutils::CheckMobLevel(level, nm.minLevel) >= lowestPrey && distance(mob->spawnPoint, nm.spawnPoint, true) <= kCampNmYalms)
+                {
+                    camp.threats += 3;
+                }
+            }
         }
 
         for (const auto* other : suitable)
         {
-            camp.prey += distance(mob->spawnPoint, other->spawnPoint, true) <= kCampRadius ? 1 : 0;
+            const float d = distance(mob->spawnPoint, other->spawnPoint, true);
+            camp.prey += d <= kCampPreyYalms ? 1 : 0;
+            if (other != mob && d <= kCampCrowdYalms && (other->aggressive || (other->links && mob->links)))
+            {
+                camp.threats += 1;
+            }
         }
 
         fewestThreats = std::min(fewestThreats, camp.threats);

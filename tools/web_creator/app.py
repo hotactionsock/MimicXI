@@ -27,6 +27,13 @@ from chronicle import chronicle as chronicle_blueprint
 from camera import camera as camera_blueprint
 from clips import clips as clips_blueprint
 from ticker import ticker as ticker_blueprint
+from funfacts import funfacts as funfacts_blueprint
+from bot_create import bot_create as bot_create_blueprint
+from collections_tab import collections as collections_blueprint
+from away import away as away_blueprint
+from gear_tab import gear_tab as gear_tab_blueprint
+from bags import bags as bags_blueprint
+from planner import planner as planner_blueprint
 
 app = Flask(__name__)
 app.register_blueprint(bots_blueprint)  # /bots, /api/bots - world bots and their activity log
@@ -42,6 +49,13 @@ app.register_blueprint(chronicle_blueprint)  # /api/chronicle - news feed, daily
 app.register_blueprint(camera_blueprint)  # /api/spotlight/camera - the live camera's bot, its director and sponsors' picks (camera.py)
 app.register_blueprint(clips_blueprint)  # /api/clips, /clips/ - clips of the camera's big moments (clips.py)
 app.register_blueprint(ticker_blueprint)  # /api/ticker - the site-wide news ticker: only the exceptional (ticker.py)
+app.register_blueprint(funfacts_blueprint)  # /api/fun-facts - light-hearted records: most liked, unluckiest hunters... (funfacts.py)
+app.register_blueprint(bot_create_blueprint)  # /api/me/bots - bots an account creates and sponsors (bot_create.py)
+app.register_blueprint(collections_blueprint)  # /api/bots/<id>/collections - spells needed, battlefields cleared (collections_tab.py)
+app.register_blueprint(away_blueprint)  # /api/me/away - the account's bots since its last visit (away.py, my-bots.html)
+app.register_blueprint(gear_tab_blueprint)  # /api/bots/<id>/gear - slot by slot, and where its upgrades come from (gear_tab.py)
+app.register_blueprint(bags_blueprint)  # /api/bots/<id>/bags - space, and what its next clear-out removes (bags.py)
+app.register_blueprint(planner_blueprint)  # /api/bots/<id>/planner - best set per situation from what it owns (planner.py, gear_calc.py)
 
 # Persist session secret key across restarts
 _SECRET_FILE = os.path.join(os.path.dirname(__file__), '.flask_secret')
@@ -1709,14 +1723,28 @@ def _slot_name_from_mask(mask: int) -> str:
     return ' / '.join(dict.fromkeys(names))
 
 
+# exdata AugmentKind (src/map/enums/exdata.h): byte 0 is HasAugments (0x02)
+# only on an augmented item. The same bytes hold other things otherwise - a
+# crafter's signature on a high-quality piece (Wrapped Bow +1, Mace +1...)
+# read as augment 80, "Magic Accuracy+29 Magic Dmg. Bonus+29", on every one.
+_AUGMENT_KIND_HAS_AUGMENTS = 0x02
+
+
+def _has_augments(blob: bytes) -> bool:
+    return len(blob) >= 12 and blob[0] == _AUGMENT_KIND_HAS_AUGMENTS
+
+
 def _parse_augments(extra) -> list:
     """[(augment_id, value), ...] from a char_inventory.extra blob.
 
-    Layout (packed): byte 0 AugmentKind flags, byte 1 AugmentSubKind flags,
-    bytes 2-11 Augments[5], each uint16 = Id (11 bits) | Value (5 bits)."""
+    Layout (packed): byte 0 AugmentKind (0x02: has augments), byte 1
+    AugmentSubKind flags, bytes 2-11 Augments[5], each uint16 = Id (11 bits) |
+    Value (5 bits). Not augmented: none."""
     if extra is None:
         return []
     blob = bytes(extra)
+    if not _has_augments(blob):
+        return []
     pairs = []
     for i in range(5):
         offset = 2 + i * 2
@@ -1831,6 +1859,28 @@ def api_item_cards(charid):
     return jsonify({'cards': cards})
 
 
+@app.route('/api/item-card/<int:item_id>')
+def api_item_card(item_id):
+    """The hover card of a piece of gear in general (no augments) - for gear
+    nobody here holds yet (the gear planner's "could get")."""
+    conn = get_connection()
+    cur  = conn.cursor()
+    try:
+        cur.execute(
+            "SELECT COALESCE(ie.name, ib.name), COALESCE(ie.level, 0), COALESCE(ie.ilevel, 0), COALESCE(ie.su_level, 0),"
+            "  COALESCE(ie.slot, 0) FROM item_equipment ie LEFT JOIN item_basic ib ON ib.itemId = ie.itemId WHERE ie.itemId = ?",
+            (item_id,),
+        )
+        row = cur.fetchone()
+    finally:
+        cur.close()
+        conn.close()
+    if not row:
+        return jsonify(error='Not gear'), 404
+    name, req, ilvl, su, mask = row
+    return jsonify(_gear_card(item_id, name or f'Item #{item_id}', int(req), int(ilvl), int(su), _slot_name_from_mask(int(mask)), None))
+
+
 @app.route('/api/character/<int:charid>/equipment')
 def api_equipment(charid):
     conn = get_connection()
@@ -1870,8 +1920,8 @@ def api_equipment(charid):
                 continue
             slot_finder[r[0]] = bazaar_module.decode_signature(extra_raw)
             extra_b = bytes(extra_raw) if not isinstance(extra_raw, (bytes, bytearray)) else bytes(extra_raw)
-            if len(extra_b) < 4:
-                continue
+            if not _has_augments(extra_b):
+                continue  # (not augmented: a signature or other data, not augments)
             pairs = []
             for i in range(5):
                 offset = 2 + i * 2
@@ -2110,4 +2160,8 @@ if __name__ == '__main__':
     camera_module.start_director()  # the live camera's director (camera.py)
     import clips as clips_module
     clips_module.start_clipper()  # clips of the camera's big moments, from MediaMTX's recording (clips.py)
+    import storylines
+    storylines.start_daily(get_connection)  # "Today's events": one Claude-written recap per bot per day (storylines.py)
+    import upgrade_planner
+    upgrade_planner.start()  # bots plan their own gear upgrades - AH buys and farm targets (upgrade_planner.py)
     app.run(debug=False, host='0.0.0.0', port=port)

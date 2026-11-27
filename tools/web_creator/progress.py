@@ -60,6 +60,36 @@ def _title(key):
     return ' '.join(words)
 
 
+# Fame (char_profile; levels as scripts/data/fame.lua, Jeuno as the engine's getFame).
+FAME_LEVELS = [0, 50, 125, 225, 325, 425, 488, 550, 613]
+_title_names = None
+
+
+def _fame_level(points):
+    level = 1
+    for i, need in enumerate(FAME_LEVELS):
+        if points >= need:
+            level = i + 1
+    return level
+
+
+def _titles():
+    """{title id: name} from scripts/enum/title.lua."""
+    global _title_names
+    if _title_names is None:
+        names = {}
+        try:
+            with open(os.path.join(_SCRIPTS, '..', 'enum', 'title.lua'), encoding='utf-8', errors='replace') as handle:
+                for line in handle:
+                    m = re.match(r'^\s+([A-Z0-9_]+)\s*=\s*(\d+)', line)
+                    if m:
+                        names[int(m.group(2))] = _title(m.group(1))
+        except OSError:
+            pass
+        _title_names = names
+    return _title_names
+
+
 def _read_tables(path, block_re):
     """{area key: {id: name}} from a Lua id table file. block_re matches the
     line opening an area's table (group 1 = its key); ['plain'] keys count too."""
@@ -119,7 +149,25 @@ def _quests(blob):
     return result
 
 
-def _missions(blob, nation):
+# Storylines a world bot works through itself (worldbots_quests.lua): its own
+# count of missions done ('[WB]ML_<key>' - the engine never marks Promathia's
+# complete), and how many there are (the numbered scripts in each folder).
+BOT_LINES = {'zilart': 'rotz', 'cop': 'cop', 'toau': 'toau'}
+_line_totals = {}
+
+
+def line_total(key):
+    if key not in _line_totals:
+        folder = os.path.normpath(os.path.join(_SCRIPTS, '..', 'missions', BOT_LINES[key]))
+        try:
+            _line_totals[key] = sum(1 for f in os.listdir(folder) if re.match(r'^\d+_', f) and f.endswith('.lua'))
+        except OSError:
+            _line_totals[key] = 0
+    return _line_totals[key]
+
+
+def _missions(blob, nation, bot_lines=None):
+    bot_lines = bot_lines or {}
     result = []
     blob = bytes(blob or b'')
     table = names()['missions']
@@ -132,7 +180,7 @@ def _missions(blob, nation):
         if len(chunk) < 70:
             break
         current = struct.unpack_from('<H', chunk, 0)[0]
-        done    = sum(1 for b in chunk[6:70] if b)
+        done    = max(sum(1 for b in chunk[6:70] if b), bot_lines.get(area, 0))
         none    = 65535 if index <= 2 else 0
         if current == none and not done:
             continue
@@ -142,6 +190,8 @@ def _missions(blob, nation):
                 area_names.setdefault(mid, name)
         result.append({
             'storyline': label,
+            'key':       area,
+            'total':     line_total(area) if area in BOT_LINES else None,
             'completed': done,
             'current': None if current == none else area_names.get(current, 'Mission #{}'.format(current)),
         })
@@ -149,8 +199,10 @@ def _missions(blob, nation):
 
 
 def character_progress(cur, charid):
-    cur.execute('SELECT c.nation, c.quests, c.missions, p.rank_sandoria, p.rank_bastok, p.rank_windurst, p.rank_points '
-                'FROM chars c LEFT JOIN char_profile p ON p.charid = c.charid WHERE c.charid = ?', (charid,))
+    cur.execute('SELECT c.nation, c.quests, c.missions, p.rank_sandoria, p.rank_bastok, p.rank_windurst, p.rank_points, '
+                'p.fame_sandoria, p.fame_bastok, p.fame_windurst, p.fame_norg, c.titles, s.title '
+                'FROM chars c LEFT JOIN char_profile p ON p.charid = c.charid LEFT JOIN char_stats s ON s.charid = c.charid '
+                'WHERE c.charid = ?', (charid,))
     row = cur.fetchone()
     if not row:
         return None
@@ -171,11 +223,45 @@ def character_progress(cur, charid):
         crafts.append({'craft': label, 'level': value // 10, 'rank': CRAFT_RANKS[rank] if rank < len(CRAFT_RANKS) else str(rank),
                        'main': skill_id == main})
 
+    cur.execute("SELECT varname, value FROM char_vars WHERE charid = ? AND varname IN "
+                "('[WB]ML_zilart', '[WB]ML_cop', '[WB]ML_toau', '[WB]Quests', '[WB]Missions')", (charid,))
+    bot_vars = {r[0]: int(r[1] or 0) for r in cur.fetchall()}
+    bot_lines = {k: bot_vars.get('[WB]ML_' + k, 0) for k in BOT_LINES}
+
+    # Its latest steps (worldbots_quests.lua, and the engine's own quest / mission lines).
+    # (Several missions "completed" in one second are its history filled in at
+    # once - worldbots_quests.lua backfill - not steps it took: left out.)
+    recent = []
+    cur.execute("SELECT ts, event, message FROM world_bot_log WHERE charid = ? AND event IN "
+                "('quest_completed', 'mission_completed', 'mission_done', 'mission_bf', 'story_backfill') ORDER BY id DESC LIMIT 60",
+                (charid,))
+    rows = cur.fetchall()
+    bulk = {}
+    for ts, event, _ in rows:
+        if event == 'mission_completed':
+            bulk[ts] = bulk.get(ts, 0) + 1
+    for ts, event, message in rows:
+        if event == 'mission_completed' and bulk.get(ts, 0) >= 3:
+            continue
+        recent.append({'ts': int(ts), 'event': event, 'text': message})
+        if len(recent) >= 8:
+            break
+
+    sandy, bastok, windy, norg = (int(x or 0) for x in row[7:11])
+    fame = [{'area': area, 'level': _fame_level(pts)} for area, pts in
+            (("San d'Oria", sandy), ('Bastok', bastok), ('Windurst', windy), ('Jeuno', (sandy + bastok + windy) // 2), ('Norg', norg))]
+    blob = bytes(row[11] or b'')
+    earned = sum(bin(byte).count('1') for byte in blob)
+    current = _titles().get(int(row[12] or 0)) if row[12] else None
+
     quests = _quests(row[1])
     return {
+        'fame':            fame,
+        'titles':          {'count': earned, 'current': current},
+        'recent':          recent,
         'nation_rank':     int(ranks[nation] or 1) if nation < 3 else None,
         'rank_points':     int(row[6] or 0),
-        'missions':        _missions(row[2], nation),
+        'missions':        _missions(row[2], nation, bot_lines),
         'quests':          quests,
         'quests_completed': sum(q['completed'] for q in quests),
         'crafts':          crafts,

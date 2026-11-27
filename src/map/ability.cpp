@@ -47,7 +47,10 @@ CAbility::CAbility(uint16 id)
 
 bool CAbility::isPetAbility() const
 {
-    return ((getID() >= ABILITY_CONCENTRIC_PULSE && getID() <= ABILITY_RADIAL_ARCANA) || getID() >= ABILITY_HEALING_RUBY);
+    // MimicXI: Mending Halation and Radial Arcana run as the Geomancer's own
+    // abilities (scripts/actions/abilities/), not luopan skills - the luopan has
+    // no pet skill list to run them from.
+    return (getID() == ABILITY_CONCENTRIC_PULSE || getID() >= ABILITY_HEALING_RUBY);
 }
 
 bool CAbility::isAoE() const

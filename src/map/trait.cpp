@@ -59,7 +59,13 @@ void LoadTraitsList()
                                  MAX_TRAIT_ID);
     FOR_DB_MULTIPLE_RESULTS(rset)
     {
-        if (!luautils::IsContentEnabled(rset->getOrDefault<std::string>("content_tag", "")))
+        // MimicXI: Rune Fencer and Geomancer are playable without the rest of
+        // Seekers of Adoulin - their traits (nearly all tagged SOA) load
+        // whatever ENABLE_SOA says, as their job abilities do (ability.cpp).
+        const auto contentTag = rset->getOrDefault<std::string>("content_tag", "");
+        const auto traitJob   = rset->get<uint8>("job");
+        const bool soaJob     = contentTag == "SOA" && (traitJob == static_cast<uint8>(xi::Job::RUN) || traitJob == static_cast<uint8>(xi::Job::GEO));
+        if (!soaJob && !luautils::IsContentEnabled(contentTag))
         {
             continue;
         }

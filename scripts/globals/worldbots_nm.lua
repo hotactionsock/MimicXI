@@ -111,6 +111,16 @@ local function placeholdersOf(nmId)
     return result
 end
 
+nm.placeholdersOf = placeholdersOf
+
+-- Popped from placeholders: the engine's spawn type says so, or its script has
+-- a phList naming it (Charybdis: a normal spawn type in the database, so with
+-- no timer it looked like "no telling when" and was never camped).
+local function isLottery(target)
+    return target.lottery or #placeholdersOf(target.mobId) > 0
+end
+nm.isLottery = isLottery
+
 -- A ??? in the NM's zone that pops it, and an item the bot carries for it.
 local function forcedPopFor(bot, target)
     local ids = zones[target.zoneId]
@@ -201,7 +211,7 @@ local function campPlan(bot, target)
         return { mode = 'up', spot = { x = target.x, y = target.y, z = target.z } }
     end
 
-    if target.lottery then
+    if isLottery(target) then
         local phs = placeholdersOf(target.mobId)
         if #phs > 0 then
             return { mode = 'lottery', phs = phs, spot = { x = target.x, y = target.y, z = target.z } }
@@ -222,6 +232,11 @@ local function campPlan(bot, target)
         local pop = forcedPopFor(bot, target)
         if pop then
             return { mode = 'pop', pop = pop, spot = { x = pop.x, y = pop.y, z = pop.z } }
+        end
+        -- Its pop item picked up first (the Sky: a Curtana for Brigandish Blade).
+        local fetch = xi.worldbots.endgame and xi.worldbots.endgame.fetchFor and xi.worldbots.endgame.fetchFor(target.mobId)
+        if fetch then
+            return { mode = 'fetch', fetch = fetch, spot = { x = fetch.x, y = fetch.y, z = fetch.z } }
         end
     end
 
@@ -323,12 +338,12 @@ function nm.campChosen(bot, charId, state, now, mobId, waitAnyway, opts)
     local mem    = xi.worldbots.memory
     -- (A linkshell's endgame call overrides what killed it before: it goes
     -- with the team, and a strategy, this time.)
-    if target == nil or (not (opts and opts.endgame) and mem.avoid(bot, mem.NM, target.mobId, now)) then
+    if target == nil or (not (opts and (opts.endgame or opts.helped)) and mem.avoid(bot, mem.NM, target.mobId, now)) then
         return false
     end
 
     local size = xi.worldbots.party.huntSize(bot)
-    if target.con > maxCon(size) and not (opts and opts.endgame) then
+    if target.con > maxCon(size) and not (opts and (opts.endgame or opts.helped)) then
         if not inParty then
             xi.worldbots.party.maybeSeek(bot, charId, now)
         end
@@ -343,7 +358,7 @@ function nm.campChosen(bot, charId, state, now, mobId, waitAnyway, opts)
         plan = campPlan(bot, target)
     end
 
-    if plan == nil and target.lottery then
+    if plan == nil and isLottery(target) then
         -- Its own spawn point has no placeholders: try its other spawn points'.
         local phs = {}
         for _, id in ipairs(target.ids or {}) do
@@ -504,12 +519,219 @@ local OPPORTUNITY_CHECK_SEC  = 10
 local OPPORTUNITY_RADIUS     = 5000    -- yalms: anywhere in the zone - an NM that's up is worth the walk
 local OPPORTUNITY_MAX_SEC    = 10 * 60 -- give up on one it can't get to in this long
 local OPPORTUNITY_MIN_LEVEL  = 5
+-- Solo (2026-11-26, Khorus: a lone 72-75 DRK went for Frost Flambeau, Likho,
+-- Boreal Hound... across whole zones and died to each - 386 deaths): an NM
+-- is far tougher than a normal mob of the same con, so on its own a bot only
+-- goes for one that's Easy Prey or weaker, close by - and after dying to
+-- chases it leaves NMs it comes across alone for a good while.
+local CON_EASY                   = 2
+local SOLO_OPPORTUNITY_RADIUS    = 120
+local CHASE_DEATHS_VAR           = '[WB]NMChaseDeaths' -- deaths on opportunity chases (recent)
+local CHASE_DEATH_AT_VAR         = '[WB]NMChaseDeathAt'
+local CHASE_DEATH_WINDOW_SEC     = 6 * 60 * 60
+local CHASE_DEATHS_LOCKOUT       = 2   -- this many in the window...
+local CHASE_LOCKOUT_SEC          = 12 * 60 * 60 -- ...and no chases for this long
+
+-----------------------------------
+-- Help with an NM (2026-11-26: "bots can still hunt NMs it dies on, but only
+-- if it brings a party willing to help them"): an NM that killed it on a
+-- chase is remembered ('[WB]NMHelp'); free and out levelling again, it asks
+-- friends, then its linkshells' members - near its level, free, allowed into
+-- the zone - and with enough of them for the NM (maxCon) they camp it
+-- together. Not enough: asked again later. Dropped once beaten, after
+-- HELP_GIVE_UP_SEC, or after HELP_MAX_TRIES runs that didn't get it.
+-- Higher-level NMs (2026-11-26: "bots willing to help can join an alliance
+-- beyond 6"): an alliance of two or three parties (endgame.formAlliance -
+-- balanced by role), each party's leader camping it.
+-----------------------------------
+local HELP_VAR           = '[WB]NMHelp'      -- the NM's mob id
+local HELP_AT_VAR        = '[WB]NMHelpAt'    -- when it was remembered
+local HELP_TRIES_VAR     = '[WB]NMHelpTries' -- runs with a party so far
+local HELP_ASK_SEC       = 20 * 60           -- asks this often at most
+local HELP_GIVE_UP_SEC   = 3 * 24 * 60 * 60
+local HELP_MAX_TRIES     = 2
+local HELP_LEVEL_SPREAD  = 6                 -- helpers within this many levels of it
+local HELP_FRIEND_MIN    = 300               -- GetBotFriendIds affinity (x10 scale)
+local HELP_ALLIANCE_2    = 8                 -- Incredibly Tough, up to this many levels above it: two parties (12)
+local HELP_ALLIANCE_3    = 14                -- ...up to this many: three (18); beyond, no one goes
+
+-- How many it needs (it included) for an NM of this con to it, and that far
+-- above its level: a party, or an alliance. nil: beyond any it could gather.
+local function helpersNeeded(con, levelsOver)
+    if con <= CON_TOUGH then
+        return 3
+    elseif con <= CON_VERY then
+        return 6
+    elseif levelsOver <= HELP_ALLIANCE_2 then
+        return 12
+    elseif levelsOver <= HELP_ALLIANCE_3 then
+        return 18
+    end
+    return nil
+end
+
+local function clearHelp(bot)
+    bot:setCharVar(HELP_VAR, 0)
+    bot:setCharVar(HELP_AT_VAR, 0)
+    bot:setCharVar(HELP_TRIES_VAR, 0)
+end
+
+-- The NM it wants help with (0 = none), dropped when stale.
+function nm.helpWanted(bot, now)
+    local mobId = bot:getCharVar(HELP_VAR)
+    if mobId ~= 0 and (now - bot:getCharVar(HELP_AT_VAR) > HELP_GIVE_UP_SEC or bot:getCharVar(HELP_TRIES_VAR) >= HELP_MAX_TRIES) then
+        clearHelp(bot)
+        return 0
+    end
+    return mobId
+end
+
+local function freeToHelp(id, charId, now, zoneId, level)
+    local m  = id ~= charId and IsBotCharacter(id) and GetPlayerByID(id)
+    local st = m and xi.worldbots.internal.peekState and xi.worldbots.internal.peekState(id) or (m and xi.worldbots.internal.getState(id, now))
+    return st and not m:isDead() and m:getPartySize() <= 1 and math.abs(m:getMainLvl() - level) <= HELP_LEVEL_SPREAD and
+        (xi.worldbots.campaign == nil or xi.worldbots.campaign.get(m) == nil) and
+        not (xi.worldbots.quests and not xi.worldbots.quests.mayEnter(m, zoneId)) and
+        not (xi.worldbots.endgame and xi.worldbots.endgame.busy and xi.worldbots.endgame.busy(id)) and
+        not (xi.worldbots.bcnm and xi.worldbots.bcnm.busy(id)) and
+        not xi.worldbots.hire.isHired(st) and not (st.goal and st.goal.kind == 'craft') and
+        not st.questTrip and now >= (st.noPartyUntil or 0) and m or nil
+end
+
+-- Out levelling on its own with an NM it wants help with: asks round, and
+-- with enough helpers forms the party and camps it. True = it did.
+local function askForHelp(bot, charId, state, now)
+    if now < (state.nmHelpAskAt or 0) or bot:getPartySize() > 1 then
+        return false
+    end
+    state.nmHelpAskAt = now + HELP_ASK_SEC
+
+    local mobId = nm.helpWanted(bot, now)
+    if mobId == 0 then
+        return false
+    end
+    local target = GetBotNMTarget(charId, mobId)
+    if target == nil then
+        return false
+    end
+    local level = bot:getMainLvl()
+    local need  = helpersNeeded(target.con, (target.maxLevel or target.minLevel or level) - level)
+    if need == nil then
+        clearHelp(bot) -- (beyond any party or alliance it could gather)
+        return false
+    end
+    -- (a party fills up to six; an alliance to what it needs)
+    local most = need <= 6 and 6 or need
+
+    local picked, names, seen = {}, {}, { [charId] = true }
+    local function consider(id)
+        if #picked + 1 >= most or seen[id] then
+            return
+        end
+        seen[id] = true
+        local m = freeToHelp(id, charId, now, target.zoneId, level)
+        if m then
+            table.insert(picked, id)
+            table.insert(names, m:getName())
+        end
+    end
+    for _, id in ipairs(GetBotFriendIds and GetBotFriendIds(charId, HELP_FRIEND_MIN, 20) or {}) do
+        consider(id)
+    end
+    local L = xi.worldbots.linkshell
+    if L then
+        local social, endgame = L.shellsOf(charId)
+        for _, lsId in ipairs({ social, endgame }) do
+            if lsId > 0 then
+                for _, id in ipairs(L.onlineMembers(lsId)) do
+                    consider(id)
+                end
+            end
+        end
+    end
+    if #picked + 1 < need then
+        return false -- (not enough willing and free yet)
+    end
+
+    xi.worldbots.party.stopSeeking(charId)
+    local ids = { charId }
+    for _, id in ipairs(picked) do
+        table.insert(ids, id)
+        xi.worldbots.party.stopSeeking(id)
+        local st = xi.worldbots.internal.getState(id, now)
+        if st then
+            st.goal, st.nextGoalCheckAt = nil, nil -- (re-plan: with the party now)
+        end
+    end
+
+    -- A party - or, beyond six, an alliance under it: its parties balanced
+    -- by role, each led by its tank, every party leader camping the NM.
+    local leaders = { charId }
+    if #ids <= 6 or not (xi.worldbots.endgame and xi.worldbots.endgame.formAlliance and FormBotAlliance) then
+        FormBotParty(charId, picked)
+    else
+        leaders = {}
+        for _, p in ipairs(xi.worldbots.endgame.formAlliance(ids)) do
+            if p[1] then
+                table.insert(leaders, p[1])
+            end
+        end
+    end
+    if xi.worldbots.party.refreshFromEngine then
+        xi.worldbots.party.refreshFromEngine(ids, now)
+    end
+    bot:setCharVar(HELP_TRIES_VAR, bot:getCharVar(HELP_TRIES_VAR) + 1)
+    local alliance = #ids > 6
+    xi.worldbots.log.event(bot, xi.worldbots.log.NOTABLE, 'nm', 'nm_help',
+        alliance and string.format('%s gathered an alliance of %d to take down %s', bot:getName(), #ids, target.name) or
+            string.format('%s asked %s to help it take down %s', bot:getName(), table.concat(names, ', '), target.name),
+        { mob_id = mobId, members = #picked, alliance = alliance and #leaders or 0 })
+
+    local camped = false
+    for _, id in ipairs(leaders) do
+        local lb = GetPlayerByID(id)
+        local ls = lb and xi.worldbots.internal.getState(id, now)
+        if ls and nm.campChosen(lb, id, ls, now, mobId, true, { helped = true }) then
+            camped = camped or id == charId
+        end
+    end
+    return camped -- (not camped yet: the party levels together; camped next time it's up)
+end
+nm.askForHelp = askForHelp
+
+-- A death on an opportunity chase (worldbots_memory.lua recordDeath): that
+-- NM is one to come back for with help.
+function nm.rememberForHelp(bot, mobId, now)
+    if mobId and bot:getCharVar(HELP_VAR) ~= mobId then
+        bot:setCharVar(HELP_VAR, mobId)
+        bot:setCharVar(HELP_AT_VAR, now)
+        bot:setCharVar(HELP_TRIES_VAR, 0)
+    end
+end
+
+-- A death on an opportunity chase (worldbots_memory.lua recordDeath).
+function nm.noteChaseDeath(bot, now)
+    local n = bot:getCharVar(CHASE_DEATHS_VAR)
+    if now - bot:getCharVar(CHASE_DEATH_AT_VAR) > CHASE_DEATH_WINDOW_SEC then
+        n = 0
+    end
+    bot:setCharVar(CHASE_DEATHS_VAR, n + 1)
+    bot:setCharVar(CHASE_DEATH_AT_VAR, now)
+end
+
+local function chasesLockedOut(bot, now)
+    return bot:getCharVar(CHASE_DEATHS_VAR) >= CHASE_DEATHS_LOCKOUT and
+        now - bot:getCharVar(CHASE_DEATH_AT_VAR) < CHASE_LOCKOUT_SEC
+end
 local NM_KILL_VAR            = '[WB]NMKill_' -- .. mob id: 1 = it has defeated this NM
 
 -- Remembers an NM the bot (or its party) has defeated.
 function nm.noteDefeated(bot, mobId)
     if mobId then
         bot:setCharVar(NM_KILL_VAR .. mobId, 1)
+        if bot:getCharVar('[WB]NMHelp') == mobId then
+            bot:setCharVar('[WB]NMHelp', 0)
+        end
         if xi.worldbots.campaign then
             xi.worldbots.campaign.onNMDefeated(bot, mobId)
         end
@@ -620,10 +842,17 @@ function nm.opportunity(bot, charId, state, now, zoneId)
         return false
     end
 
-    local limit    = maxCon(size)
+    local solo     = size <= 1
+    if solo and askForHelp(bot, charId, state, now) then
+        return true
+    end
+    if chasesLockedOut(bot, now) then
+        return false
+    end
+    local limit    = solo and CON_EASY or maxCon(size)
     local cooldown = state.nmCooldown or {}
     local mem      = xi.worldbots.memory
-    for _, target in ipairs(GetBotNearbyNMs(charId, OPPORTUNITY_RADIUS)) do
+    for _, target in ipairs(GetBotNearbyNMs(charId, solo and SOLO_OPPORTUNITY_RADIUS or OPPORTUNITY_RADIUS)) do
         -- A testimony (the job-unlock Rare item) is no reason to go: as no
         -- prize at all - and one it has beaten before has nothing else to offer.
         local prizeName = target.prizeId > 0 and target.prizeName or nil
@@ -666,6 +895,27 @@ function nm.campTargetUp(charId, state, zoneId)
     local status = GetBotMobStatus(charId, plan.mobId)
     local bot = GetPlayerByID(charId)
     return status.found and status.alive and (not status.claimed or (bot ~= nil and claimedByUs(bot, status, plan.mobId)))
+end
+
+-- Every tick, fighting or not: the camped NM up and claimed by its party is
+-- "we had it" (plan.engaged), so its death ends the camp as 'defeated'.
+-- nm.step only runs when nothing else has the tick - in the fight, the
+-- assist / boss-fight steps have it - and Rain's party killed Charybdis,
+-- the camp never knew it had been up, and they camped its placeholders on
+-- in its spawn room with the linkshell event still "running".
+local WATCH_SEC = 2
+function nm.watch(bot, charId, state, now)
+    local goal = state.goal
+    local plan = goal and goal.kind == 'nm' and goal.nm
+    if not plan or plan.engaged or now < (plan.watchAt or 0) then
+        return
+    end
+
+    plan.watchAt = now + WATCH_SEC
+    local status = GetBotMobStatus(charId, plan.mobId)
+    if status.found and status.alive and status.claimed and claimedByUs(bot, status, plan.mobId) then
+        plan.engaged = true
+    end
 end
 
 -- Per tick while the bot's goal is an NM camp in this zone. True = handled.
@@ -759,6 +1009,22 @@ function nm.step(bot, charId, state, now, zoneId)
                 return true
             end
         end
+    elseif plan.mode == 'fetch' then
+        local dx, dz = plan.fetch.x - bot:getXPos(), plan.fetch.z - bot:getZPos()
+        if math.sqrt(dx * dx + dz * dz) > 4 then
+            WalkBotTo(charId, plan.fetch.x, plan.fetch.y, plan.fetch.z)
+            return true
+        end
+        -- Picked up: on to its ??? to pop it.
+        local pop = xi.worldbots.endgame.fetchAt(bot, plan.mobId) and forcedPopFor(bot, { zoneId = plan.zoneId, mobId = plan.mobId })
+        if pop == nil then
+            endCamp(bot, charId, state, now, 'its pop item was gone')
+            return false
+        end
+        plan.mode, plan.pop, plan.fetch = 'pop', pop, nil
+        plan.spot = { x = pop.x, y = pop.y, z = pop.z }
+        state.goal.reachSpot = plan.spot
+        return true
     elseif plan.mode == 'pop' and not plan.traded then
         local dx, dz = plan.pop.x - bot:getXPos(), plan.pop.z - bot:getZPos()
         if math.sqrt(dx * dx + dz * dz) > 4 then

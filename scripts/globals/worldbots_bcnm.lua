@@ -110,6 +110,33 @@ function bcnm.catalogue()
     return catalogue
 end
 
+-- A mission's battlefield as a run entry (worldbots_quests.lua): no orb -
+-- its mission is the way in.
+local missionEntries = {}
+function bcnm.missionEntry(id)
+    if missionEntries[id] == nil then
+        local content = xi.battlefield.contents and xi.battlefield.contents[id]
+        if content == nil or not content.isMission then
+            return nil
+        end
+        missionEntries[id] =
+        {
+            id       = id,
+            content  = content,
+            name     = content.name or string.lower(GetBattlefieldName and GetBattlefieldName(id) or tostring(id)),
+            orb      = nil,
+            seals    = 0,
+            ks       = false,
+            mission  = true,
+            zoneId   = content.zoneId,
+            levelCap = content.levelCap or 0,
+            size     = content.maxPlayers or 6,
+            drops    = {},
+        }
+    end
+    return missionEntries[id]
+end
+
 -- A battlefield by id or by (part of) its script file name.
 function bcnm.find(key)
     local cat = bcnm.catalogue()
@@ -521,6 +548,9 @@ local function endRun(run, outcome, reason)
     end
 
     note(run, 'bcnm_' .. outcome, text, { outcome = outcome, reason = reason, minutes = minutes, area = run.area })
+    if run.missionKey and xi.worldbots.quests then
+        pcall(xi.worldbots.quests.onBattlefieldEnd, run, outcome)
+    end
     if run.area then
         tellGMs(text)
     end
@@ -591,16 +621,20 @@ function bcnm.start(entry, memberIds, now, giveOrb, opts)
     end
 
     local leader = GetPlayerByID(memberIds[1])
-    if giveOrb and leader:getItemCount(entry.orb) == 0 then
+    if entry.orb and giveOrb and leader:getItemCount(entry.orb) == 0 then
         leader:addItem(entry.orb)
     end
 
-    if leader:getItemCount(entry.orb) == 0 and not opts.needOrb then
+    if entry.orb and leader:getItemCount(entry.orb) == 0 and not opts.needOrb and not opts.noOrb then
         return nil, 'the leader has no orb'
     end
 
-    -- One party, the leader leading it.
+    -- One party, the leader leading it. (Not "set off to train": the party
+    -- is formed for the fight - log.muteGoals.)
     local party = xi.worldbots.party
+    for _, id in ipairs(memberIds) do
+        xi.worldbots.log.muteGoals(id)
+    end
     for _, id in ipairs(memberIds) do
         local bot    = GetPlayerByID(id)
         party.stopSeeking(id) -- no party picks it up on the way
@@ -677,6 +711,7 @@ function bcnm.start(entry, memberIds, now, giveOrb, opts)
         focus      = opts.focus,   -- { itemId, name, why }: what the initiator is after
         jobChanges = opts.jobChanges or {}, -- { [charId] = { main, sub } }: members changing job on the way
         auto       = opts.auto,    -- organised by the bots themselves
+        missionKey = opts.mission, -- a mission's battlefield (worldbots_quests.lua: done when won)
     }
 
     runs[run.leaderId] = run
@@ -1037,14 +1072,29 @@ function bcnm.step(bot, charId, state, now, zoneId)
             return false -- combat as usual
         end
 
+        -- Far from its monsters and no way to walk there: not in the arena -
+        -- put it in. (A long arena is walked: Qu'Bia's start 96 yalms from
+        -- the Doll Factory, and the bots were put back by the exit circle
+        -- every tick - through the walls - and never got there.)
         local target = targetFor(bot, run)
-        if target and bot:checkDistance(target) > ARENA_FAR_YALMS then
+        if
+            target and bot:checkDistance(target) > ARENA_FAR_YALMS and
+            not directlyReachable(entry.zoneId, npcPos(bot), npcPos(target))
+        then
             run.arenaSpot = run.arenaSpot or arenaPos(entry.zoneId, bot:getBattlefield(), entry.content)
-            local spot = run.arenaSpot and bot:getZone():getRandomNavmeshPoint(run.arenaSpot, 2) or run.arenaSpot
+            local spot = run.arenaSpot and bcnm.nearSpot(entry.zoneId, run.arenaSpot, 2) or run.arenaSpot
             if spot then
                 bot:setPos(spot.x, spot.y, spot.z, bot:getRotPos())
                 return true
             end
+        end
+
+        -- A pure caster out of MP rests rather than walking in to melee
+        -- (engaging it here only for partyRest to disengage it again looped:
+        -- Palom, WHM, in and out all fight). It gets up to cure (combatStep).
+        if target and xi.worldbots.magic.staysOutOfMelee(bot, state) then
+            state.healing = true
+            return false
         end
 
         if target then
@@ -1439,7 +1489,23 @@ local function sellPoints(charId, itemId, now)
 end
 
 -- An item's worth to this bot (points) and why: 'learn', 'wear' or 'sell'.
+-- Its sponsor's battlefield goal (the gear planner's "Run ... for it"):
+-- char vars WB_S_BFWISH (item) / WB_S_BFWISH_AT, for BFWISH_SEC - the fight
+-- that drops it is worth BFWISH_FACTOR times more to it.
+local BFWISH_SEC    = 3 * 24 * 60 * 60
+local BFWISH_FACTOR = 5
+local BFWISH_POINTS = 100
+
+local function bfWish(charId, itemId, now)
+    local bot = GetPlayerByID(charId)
+    return bot and bot:getCharVar('WB_S_BFWISH') == itemId and now - bot:getCharVar('WB_S_BFWISH_AT') < BFWISH_SEC
+end
+
 local function itemWorth(charId, itemId, now)
+    if bfWish(charId, itemId, now) then
+        local gain = EvaluateBotGearItem(charId, itemId) or 0
+        return math.max(BFWISH_POINTS, gain * GEAR_POINTS_PER * BFWISH_FACTOR), 'wish'
+    end
     if IsUsefulBotScroll(charId, itemId) then
         local inShops = xi.worldbots.shop.soldInShops and xi.worldbots.shop.soldInShops(itemId)
         return inShops and LEARN_SHOP_POINTS or LEARN_POINTS, 'learn'
@@ -1721,6 +1787,31 @@ function bcnm.orbErrand(bot, charId, state, now, zoneId, run)
 end
 
 -- GM / debug line.
+-- !worldbot bcnm probe <leader>: what the run's members can see in their
+-- arena - its monsters (the engine's list, then the fallback), alive or not.
+function bcnm.probe(leaderId)
+    local run = runs[leaderId]
+    if run == nil then
+        return { 'no run led by ' .. leaderId }
+    end
+
+    local lines = { string.format('%s phase=%s area=%s', run.entry.key or '?', tostring(run.phase), tostring(run.area)) }
+    local leader = GetPlayerByID(leaderId)
+    local field  = leader and leader:getBattlefield()
+    if field == nil then
+        table.insert(lines, 'leader has no battlefield')
+        return lines
+    end
+
+    local listed = field:getMobs(true, true) or {}
+    table.insert(lines, string.format('engine list: %d mob(s); fallback: %d', #listed, #arenaMobs(run.entry.zoneId, field, run.entry.content)))
+    for _, mob in pairs(arenaMobs(run.entry.zoneId, field, run.entry.content)) do
+        table.insert(lines, string.format('  %s %d alive=%s spawned=%s at (%.1f, %.1f, %.1f) dist %.1f', mob:getName(), mob:getID(),
+            tostring(mob:isAlive()), tostring(mob:isSpawned()), mob:getXPos(), mob:getYPos(), mob:getZPos(), leader:checkDistance(mob)))
+    end
+    return lines
+end
+
 function bcnm.describe()
     local lines = {}
     for _, run in pairs(runs) do

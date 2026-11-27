@@ -404,7 +404,8 @@ local function feudLog(winner, loser, kind, message, data)
     relations.adjust(loser, winner:getID(), FEUD_SOUR)
     local ls = xi.worldbots.linkshell
     if ls and not ls.rivals(winner:getID(), loser:getID()) then -- (once rivals, snubs don't keep it going)
-        ls.addRivalry(ls.of(winner:getID()), ls.of(loser:getID()), ls.RIVAL_FEUD)
+        local mine, theirs = ls.rivalPair(winner:getID(), loser:getID()) -- (their endgame shells if both have one, else social)
+        ls.addRivalry(mine, theirs, ls.RIVAL_FEUD)
     end
 end
 
@@ -447,7 +448,7 @@ function relations.onNMRace(winner, winnerId, nmName, otherIds, now)
                 { nm = nmName, won = 1 })
         elseif other and ls then
             -- Linkshells racing for the same NM: bad blood between the shells.
-            local mine, theirs = ls.of(winnerId), ls.of(otherId)
+            local mine, theirs = ls.rivalPair(winnerId, otherId) -- (endgame shells if both have one, else social)
             if mine ~= 0 and theirs ~= 0 and mine ~= theirs and not soured[theirs] then
                 soured[theirs] = true
                 local wereRivals = ls.rivals(winnerId, otherId)

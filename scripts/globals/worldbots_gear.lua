@@ -280,8 +280,29 @@ end
 
 -- Builds the PlanBotGear argument for a main job: { [set] = { mods, weaponDps } }.
 -- A Dancer (main or sub) also gets a waltz set.
-local function buildSets(jobId, subJobId, dualWields)
+-- The generated weights for a job at a level (worldbots_gear_weights.lua, from
+-- the gear planner's sums - tools/gen_gear_weights.py): the band at or below
+-- its level, else the lowest. nil when there are none (shooters, say).
+local function generatedFor(job, level)
+    local byBand = xi.worldbots.genWeights and xi.worldbots.genWeights[job]
+    if byBand == nil then
+        return nil
+    end
+    local best, lowest = nil, nil
+    for band, sets in pairs(byBand) do
+        if band <= (level or 1) and (best == nil or band > best) then
+            best = band
+        end
+        if lowest == nil or band < lowest then
+            lowest = band
+        end
+    end
+    return byBand[best or lowest]
+end
+
+local function buildSets(jobId, subJobId, dualWields, level)
     local job       = jobName(jobId)
+    local generated = generatedFor(job, level)
     local archetype = ARCHETYPES[JOB_ARCHETYPE[job] or 'melee']
     local sets      = {}
 
@@ -306,6 +327,15 @@ local function buildSets(jobId, subJobId, dualWields)
         if setName == 'ws' and WS_STATS[job] then
             merged.STR, merged.DEX = nil, nil
             for k, v in pairs(WS_STATS[job]) do
+                merged[k] = v
+            end
+        end
+
+        -- The planner's own worth of each stat it models, over the table's
+        -- guess (asked for 2026-11-25: bots choose as the gear planner does).
+        local gen = generated and generated[setName]
+        if gen then
+            for k, v in pairs(gen) do
                 merged[k] = v
             end
         end
@@ -394,6 +424,7 @@ local UNLOCK_GIFTS =
     -- (DRK's Chaosbringer is left out: a gimmick weapon, not one to fight with.)
     [xi.job.RUN] = 'SOWILO_CLAYMORE',  -- Octavien
     [xi.job.PLD] = 'KITE_SHIELD',      -- A Knight's Test
+    [xi.job.GEO] = 'MATRE_BELL',       -- Dances with Luopans (a handbell: worldbots_geo.lua keeps it on)
 }
 local UNLOCK_GIFT_VAR = '[WB]UnlockGift'  -- bit per job: gift already given
 
@@ -506,6 +537,15 @@ local function registerProtected()
     for _, belt in ipairs(MNK_BELTS) do
         if xi.item[belt.name] then
             table.insert(ids, xi.item[belt.name])
+        end
+    end
+
+    -- The Sky's pop items (worldbots_endgame.lua): kept for the linkshell's fights.
+    for _, key in ipairs({ 'GEM_OF_THE_EAST', 'GEM_OF_THE_SOUTH', 'GEM_OF_THE_WEST', 'GEM_OF_THE_NORTH', 'SPRINGSTONE', 'SUMMERSTONE',
+                           'AUTUMNSTONE', 'WINTERSTONE', 'SEAL_OF_GENBU', 'SEAL_OF_SEIRYU', 'SEAL_OF_BYAKKO', 'SEAL_OF_SUZAKU',
+                           'CHUNK_OF_DIORITE', 'FLASK_OF_ROMAEVE_SPRING_WATER', 'CURTANA' }) do
+        if xi.item[key] then
+            table.insert(ids, xi.item[key])
         end
     end
 
@@ -708,6 +748,16 @@ function gear.plan(bot, charId, state)
     if xi.worldbots.corsair and xi.worldbots.corsair.learnRolls then
         xi.worldbots.corsair.learnRolls(bot) -- (no dice for bots)
     end
+    if xi.worldbots.blue and xi.worldbots.blue.learnSpells then
+        xi.worldbots.blue.learnSpells(bot) -- (as it levels: monsters rarely use their moves before bots kill them)
+    end
+    if xi.worldbots.geo and xi.worldbots.geo.learnSpells then
+        if bot:getMainJob() == xi.job.GEO then
+            giveUnlockGift(bot) -- (its Matre Bell: not a weapon - gear.arm only gifts a bot without one)
+        end
+        xi.worldbots.geo.learnSpells(bot) -- (no Adoulin vendors yet: on reaching the level)
+        xi.worldbots.geo.equipBell(bot)
+    end
 
     if SetBotDualWieldFocus then
         SetBotDualWieldFocus(charId, gear.dualWieldFocus(bot))
@@ -717,7 +767,7 @@ function gear.plan(bot, charId, state)
     end
 
     local g                = gearState(state)
-    local sets, weaponSet  = buildSets(bot:getMainJob(), bot:getSubJob(), bot:hasTrait(xi.trait.DUAL_WIELD))
+    local sets, weaponSet  = buildSets(bot:getMainJob(), bot:getSubJob(), bot:hasTrait(xi.trait.DUAL_WIELD), bot:getMainLvl())
 
     PlanBotGear(charId, sets, weaponSet)
     g.planned = true

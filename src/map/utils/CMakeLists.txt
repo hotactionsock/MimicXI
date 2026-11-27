@@ -23,6 +23,8 @@ set(UTIL_SOURCES
     ${CMAKE_CURRENT_SOURCE_DIR}/botcrafting.h
     ${CMAKE_CURRENT_SOURCE_DIR}/botmemory.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/botmemory.h
+    ${CMAKE_CURRENT_SOURCE_DIR}/botstory.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/botstory.h
     ${CMAKE_CURRENT_SOURCE_DIR}/botnm.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/botnm.h
     ${CMAKE_CURRENT_SOURCE_DIR}/botparty.cpp

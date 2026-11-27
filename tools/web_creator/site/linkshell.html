@@ -57,6 +57,7 @@
         if (n.state === "up") return `<span class="nm-state is-up">up now</span>`;
         if (n.state === "hq_up") return `<span class="nm-state is-up">${B.esc(n.hq || "its HQ")} is up</span>`;
         if (n.state === "pops_now") return `<span class="nm-state is-up">can be popped now</span>`;
+        if (n.state === "pop_items") return `<span class="nm-state">popped with its items</span>`;
         if (n.state === "event") return `<span class="console-meta">any night</span>`;
         if (n.state === "weather") return `<span class="nm-state">window open - waiting on a dust storm</span>`;
         if (n.state === "due" && n.due) {
@@ -79,6 +80,21 @@
                 <td>${n.feasible == null ? "" : n.feasible ? `<span class="party-tag is-called">Ready</span>` : `<span class="console-meta">${B.esc(n.why || "")}</span>`}</td>
               </tr>`).join("")}</tbody>
           </table>`;
+      }
+
+      // The linkshell's bank (worldbots_lsbank.lua): gil, items, the ledger.
+      function bankHtml(bank) {
+        bank = bank || { gil: 0, items: [], ledger: [] };
+        return `
+          <p class="ls-prospect-intro">Gil and items its members give and use. Officers and the leader can take items and spend or sell for the linkshell; members take up to 3 items a day; recruits put in only.</p>
+          <div class="ls-eg-row">Gil: <span class="ls-eg-num">${(bank.gil || 0).toLocaleString()}</span></div>
+          ${(bank.items || []).length
+            ? `<ul class="ls-members">${bank.items.map(i => `<li class="ls-member"><span class="board-name">${B.esc(i.name)}</span> <span class="console-meta">x${i.qty}${i.at ? ` · in <time data-ts="${i.at}">${B.ago(i.at)}</time>` : ""}</span></li>`).join("")}</ul>`
+            : `<p class="feed-empty">No items yet.</p>`}
+          <h3 class="story-label">Ledger</h3>
+          ${(bank.ledger || []).length
+            ? `<ol class="ls-events">${bank.ledger.map(l => `<li><time data-ts="${l.ts}">${B.ago(l.ts)}</time> ${B.esc(l.message)}</li>`).join("")}</ol>`
+            : `<p class="feed-empty">Nothing in or out yet.</p>`}`;
       }
 
       function endgameHtml(eg) {
@@ -108,7 +124,7 @@
           <li class="ls-member">
             ${B.avatar(m, "board-avatar")}
             <span class="board-who">
-              <span class="ls-name-row"><a class="board-name" href="bot.html?id=${m.charid}">${B.esc(m.name)}</a>${m.leader ? `<span class="party-tag is-leader">Leader</span>` : m.officer ? `<span class="party-tag is-officer">Officer</span>` : ""}${m.hnm ? `<span class="party-tag is-hnm" title="Marked HNM by the leader: a main at 75 - endgame comes first">HNM</span>` : ""}${m.called ? `<span class="party-tag is-called" title="Called to the linkshell's next event">Called</span>` : ""}</span>
+              <span class="ls-name-row"><a class="board-name" href="bot.html?id=${m.charid}">${B.esc(m.name)}</a>${m.leader ? `<span class="party-tag is-leader">Leader</span>` : m.officer ? `<span class="party-tag is-officer">Officer</span>` : m.recruit ? `<span class="party-tag" title="On probation: put in to the bank, can't take out yet">Recruit</span>` : ""}${m.hnm ? `<span class="party-tag is-hnm" title="Marked HNM by the leader: a main at 75 - endgame comes first">HNM</span>` : ""}${m.called ? `<span class="party-tag is-called" title="Called to the linkshell's next event">Called</span>` : ""}</span>
               <span class="board-sub"><span class="job-chip" data-job="${B.esc(m.main_abbr || "")}">${B.esc(m.main_abbr || "?")}</span> ${m.main_level} · ${(m.achievement_score || 0).toLocaleString()} achievement points · joined ${B.ago(m.joined)}</span>
               ${(m.mains || []).length ? `<span class="board-sub ls-mains" title="Main jobs - the ones it plays for the linkshell">Mains: ${m.mains.map(j => `<span class="job-chip" data-job="${B.esc(j)}">${B.esc(j)}</span>`).join(" ")}${m.standing ? ` · standing ${m.standing}` : ""}</span>` : ""}
             </span>
@@ -174,7 +190,7 @@
         title.textContent = ls.name;
         if (ls.color) title.style.color = ls.color; // its colour in game
         document.getElementById("ls-lede").textContent =
-          `${ls.leader ? `Led by ${ls.leader.name}. ` : ""}Founded ${B.ago(ls.founded)}.`;
+          `${ls.kind === "endgame" ? "An endgame linkshell (a main job at 70+). " : "A social linkshell. "}${ls.leader ? `Led by ${ls.leader.name}. ` : ""}Founded ${B.ago(ls.founded)}.`;
 
         const pros  = ls.prospects || { list: [], full: false, cap: 0 };
         const list  = pros.list || [];
@@ -193,13 +209,22 @@
               <div class="ls-tabs" role="tablist">
                 <button type="button" class="filter-chip" role="tab" data-ls-tab="members">Members <span class="ls-tab-count">${ls.members}</span></button>
                 <button type="button" class="filter-chip" role="tab" data-ls-tab="prospects">Potential members <span class="ls-tab-count">${ready}${close ? ` + ${close}` : ""}</span></button>
-                <a class="filter-chip ls-events-link" href="linkshell-events.html?id=${id}">Events &amp; loot &rarr;</a>
+                <button type="button" class="filter-chip" role="tab" data-ls-tab="bank">Bank <span class="ls-tab-count">${((ls.bank || {}).items || []).length}</span></button>
+                ${ls.kind === "endgame" ? `<a class="filter-chip ls-events-link" href="linkshell-events.html?id=${id}">Events &amp; loot &rarr;</a>` : ""}
               </div>
               <ul class="ls-members" data-ls-pane="members">${(ls.member_list || []).map(member).join("")}</ul>
+              <div data-ls-pane="bank" hidden>${bankHtml(ls.bank)}</div>
               <div data-ls-pane="prospects" hidden>
-                <p class="ls-prospect-intro">${pros.full
-                  ? `Full for now (${ls.members} of ${pros.cap} - room grows as its members level). Bots who qualify join once there's space.`
-                  : `Bots outside any linkshell who meet the criteria - the leader or an officer likes them, or they have a close friend inside - and those getting close. ${ls.members} of ${pros.cap} places taken.`}</p>
+                ${(ls.applicants || []).length ? `
+                <h3 class="story-label">Applicants</h3>
+                <ul class="ls-members">${ls.applicants.map(a => `
+                  <li class="ls-member"><span class="bot-presence ${a.online ? "is-online" : ""}"></span>
+                    <a class="board-name" href="bot.html?id=${a.charid}">${B.esc(a.name)}</a>
+                    <span class="party-tag">Applicant</span>
+                    <span class="console-meta">${B.esc(a.main_abbr || "?")} ${a.main_level} · applied <time data-ts="${a.applied}">${B.ago(a.applied)}</time></span></li>`).join("")}</ul>` : ""}
+                <p class="ls-prospect-intro">${ls.kind === "endgame"
+                  ? `Adventurers with a main job at 70+ and no endgame linkshell: they can apply, and the leader and officers recruit the roles they're short of.`
+                  : `Bots outside any linkshell who meet the criteria - the leader or an officer likes them, or they have a close friend inside - and those getting close.`}</p>
                 ${list.length
                   ? `<ul class="ls-members">${list.map(p => prospect(p, pros.full)).join("")}</ul>`
                   : `<p class="feed-empty">Nobody's close yet.</p>`}

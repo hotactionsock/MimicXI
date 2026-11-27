@@ -309,6 +309,23 @@ auto equipBest(CCharEntity* PChar, const Slots& slots, Scorer&& rawScore) -> uin
             {
                 continue;
             }
+            // Hand-to-hand takes both hands too: a shield put on beside it
+            // takes the weapon off (charutils::EquipItem) - Viridescent, a
+            // Puppetmaster, fought with a Killer Targe and bare fists. And a
+            // Monk or Puppetmaster with nothing in hand: its fists, no shield.
+            if (auto* PMain = dynamic_cast<CItemWeapon*>(PChar->getEquip(SLOT_MAIN)); PMain && PMain->getSkillType() == xi::SkillType::HandToHand)
+            {
+                continue;
+            }
+            if (PChar->getEquip(SLOT_MAIN) == nullptr && (PChar->GetMJob() == xi::Job::MNK || PChar->GetMJob() == xi::Job::PUP))
+            {
+                if (auto* PSub = PChar->getEquip(SLOT_SUB); PSub && PSub->IsShield())
+                {
+                    charutils::UnequipItem(PChar, SLOT_SUB);
+                    ++changed;
+                }
+                continue;
+            }
             if (auto* PSub = PChar->getEquip(SLOT_SUB); PSub && !PSub->IsShield() && dynamic_cast<CItemWeapon*>(PSub) != nullptr &&
                 charutils::hasTrait(PChar, TRAIT_DUAL_WIELD))
             {
@@ -552,6 +569,18 @@ auto sponsorKeeps(uint32 charId, uint16 itemId) -> bool
     return sponsorTag(charId, itemId) == kTagKeep || sponsorPrefs(charId).inSets.contains(itemId);
 }
 
+// Its sponsor's bag rules (the live view's bags; sponsors.py "bagrule"),
+// char vars - 0 is the default everywhere:
+//   WB_R_CRYS     crystals: 0 a crafter keeps a stack of each, others none;
+//                 1 sell them all; 2 keep a stack of each; 3 keep two
+//   WB_R_SPARE    1: keep every copy of a piece (no thinning)
+//   WB_R_AMMO     1: keep ammunition no job of its uses
+//   WB_R_OUTGROWN 1: keep gear it has outgrown
+auto bagRule(CCharEntity* PChar, const char* name) -> int32
+{
+    return charutils::GetCharVar(PChar, name);
+}
+
 // ---- the jobs a bot will level ----
 //
 // What its scrolls are kept for: its main job, its career and second career
@@ -718,9 +747,10 @@ auto isStockedKeeper(uint16 itemId) -> bool
 }
 
 // Every bag a bot owns, the Safe and Storage included.
-constexpr std::array<CONTAINER_ID, 15> kAllBags = {
+// (Wardrobe 8 too - gear is stowed there, and it was never cleared out.)
+constexpr std::array<CONTAINER_ID, 16> kAllBags = {
     LOC_INVENTORY, LOC_MOGSAFE, LOC_MOGSAFE2, LOC_STORAGE, LOC_MOGLOCKER, LOC_MOGSATCHEL, LOC_MOGSACK, LOC_MOGCASE,
-    LOC_WARDROBE, LOC_WARDROBE2, LOC_WARDROBE3, LOC_WARDROBE4, LOC_WARDROBE5, LOC_WARDROBE6, LOC_WARDROBE7,
+    LOC_WARDROBE, LOC_WARDROBE2, LOC_WARDROBE3, LOC_WARDROBE4, LOC_WARDROBE5, LOC_WARDROBE6, LOC_WARDROBE7, LOC_WARDROBE8,
 };
 
 auto isGear(CItem* PItem) -> bool
@@ -801,6 +831,14 @@ auto disposables(CCharEntity* PChar) -> const std::unordered_set<uint16>&
             continue;
         }
 
+        // Its sponsor called it junk: out, from every bag - the wardrobes
+        // too, which nothing else ever emptied (Fallen: 217 slots of junk).
+        if (sponsorTag(PChar->id, id) == kTagJunk)
+        {
+            cached.ids.insert(id);
+            continue;
+        }
+
         const bool rareEx = PItem->hasFlag(ItemFlag::Rare) || PItem->hasFlag(ItemFlag::Exclusive);
         auto*      PEquip = dynamic_cast<CItemEquipment*>(PItem);
         if (PEquip == nullptr)
@@ -815,9 +853,20 @@ auto disposables(CCharEntity* PChar) -> const std::unordered_set<uint16>&
             continue;
         }
 
-        // Ammunition runs out: leave it to the ranged logic.
+        // Ammunition runs out: leave it to the ranged logic - when a job it
+        // plays can use it. Otherwise it goes (Shell Bugs, Rotten Meat and
+        // Crossbow Bolts by the hundred, in wardrobes nothing cleared).
         if (PEquip->getEquipSlotId() == (1 << SLOT_AMMO))
         {
+            bool usable = false;
+            for (const auto& [job, reach] : jobs)
+            {
+                usable = usable || wears(static_cast<uint8>(job), PEquip);
+            }
+            if (!usable && !rareEx && bagRule(PChar, "WB_R_AMMO") != 1)
+            {
+                cached.ids.insert(id);
+            }
             continue;
         }
 
@@ -839,7 +888,7 @@ auto disposables(CCharEntity* PChar) -> const std::unordered_set<uint16>&
             }
         }
 
-        if (useful && !isFishingGear(PItem))
+        if ((useful || bagRule(PChar, "WB_R_OUTGROWN") == 1) && !isFishingGear(PItem))
         {
             continue;
         }
@@ -991,7 +1040,14 @@ auto isKeptLoot(CCharEntity* PChar, CItem* PItem) -> bool
                               !PItem->hasFlag(ItemFlag::Exclusive) && (PEquip == nullptr || PEquip->getAugment(0) == 0) &&
                               (PItem->getStackSize() <= 1 || PItem->getQuantity() == PItem->getStackSize()); // the AH takes whole stacks
         const auto it       = g_releasedLoot.find(PChar->id);
-        const bool released = it != g_releasedLoot.end() && it->second.contains(PItem->getID());
+        bool       released = it != g_releasedLoot.end() && it->second.contains(PItem->getID());
+
+        // Not listed within kJunkAuctionWait (its listings full, the AH far
+        // off): a vendor takes it instead - junk it was told to get rid of.
+        static std::unordered_map<uint32, std::unordered_map<uint16, std::chrono::steady_clock::time_point>> s_junkSince;
+        constexpr auto kJunkAuctionWait = std::chrono::hours(3);
+        const auto     since            = s_junkSince[PChar->id].try_emplace(PItem->getID(), std::chrono::steady_clock::now()).first->second;
+        released = released || std::chrono::steady_clock::now() - since >= kJunkAuctionWait;
         return listable && !released && settings::get<bool>("map.WORLDBOTS_AH");
     }
 
@@ -1013,6 +1069,57 @@ auto isKeptLoot(CCharEntity* PChar, CItem* PItem) -> bool
 
     const auto it = g_releasedLoot.find(PChar->id);
     return it == g_releasedLoot.end() || !it->second.contains(PItem->getID());
+}
+
+// Bag audit (2026-11-25, the user: "inventories filling up ... multiple
+// copies of low level equipment, crystals, junk not sold"): across 916 bots,
+// 20,988 spare copies of gear (Shell Shields by the thousand), 8,200 slots of
+// ammunition nobody used, ~16 inventory slots each of crystals, and junk
+// that never left. The rules below: one copy of a piece (two of what pairs),
+// ammunition only for a job it plays, crystals only for crafters, junk gone.
+
+// A crafter: any craft past level 5 (RealSkills holds level x 10; the crafts
+// are skills 49 Woodworking .. 56 Cooking).
+auto isCrafter(CCharEntity* PChar) -> bool
+{
+    for (uint16 skill = 49; skill <= 56; ++skill)
+    {
+        if (PChar->RealSkills.skill[skill] >= 50)
+        {
+            return true;
+        }
+    }
+    return false;
+}
+
+// How many copies of a piece are worth keeping: two of what pairs (rings,
+// earrings, a weapon it can hold in either hand), one of anything else.
+auto copiesToKeep(CItemEquipment* PEquip) -> uint8
+{
+    const auto slots = PEquip->getEquipSlotId();
+    const auto has   = [slots](uint8 slot)
+    {
+        return (slots & (1 << slot)) != 0;
+    };
+    const bool pairs = (has(SLOT_EAR1) && has(SLOT_EAR2)) || (has(SLOT_RING1) && has(SLOT_RING2)) || (has(SLOT_MAIN) && has(SLOT_SUB));
+    // Ammunition and bait: two stacks (every job can hold a Shell Bug - 1,073
+    // spare stacks of them, 922 of Crossbow Bolts, 906 of Rotten Meat sat in
+    // the wardrobes after the first clear-out).
+    return pairs || slots == (1 << SLOT_AMMO) ? 2 : 1;
+}
+
+// A copy past copiesToKeep that can go: plain gear (not augmented - each of
+// those is its own - nor ammunition, which is used up), not kept by its
+// sponsor (a "keep" tag or a gear set keeps every copy), not a stocked item.
+auto mayShedCopies(CCharEntity* PChar, CItem* PItem) -> CItemEquipment*
+{
+    auto* PEquip = dynamic_cast<CItemEquipment*>(PItem);
+    if (PEquip == nullptr || PEquip->getAugment(0) != 0 || PItem->isType(ITEM_LINKSHELL) || sponsorKeeps(PChar->id, PItem->getID()) || isStockedKeeper(PItem->getID()) ||
+        bagRule(PChar, "WB_R_SPARE") == 1)
+    {
+        return nullptr;
+    }
+    return PEquip;
 }
 
 auto isSellable(CItem* PItem) -> bool
@@ -1252,12 +1359,18 @@ auto TossBotJunk(uint32 charId, uint32 maxValue, uint8 wantFree) -> uint8
 }
 
 // Elemental crystals: far more drop than the market takes (every bot carries
-// them). A bot keeps kCrystalReserveStacks of each - the fullest - to craft
-// with or list (worldbots_ah.lua); a vendor takes the rest. The inventory
-// slots held back.
-static auto crystalReserve(CItemContainer* PInventory) -> std::unordered_set<uint8>
+// them). A crafter keeps a stack of each - the fullest - to craft with or
+// list (worldbots_ah.lua); a vendor takes the rest, and everything from a bot
+// that doesn't craft (two stacks of all eight held 16 of 80 inventory slots
+// on every bot - 188,000 crystals). The inventory slots held back.
+static auto crystalReserve(CCharEntity* PChar, CItemContainer* PInventory) -> std::unordered_set<uint8>
 {
-    constexpr uint32 kCrystalReserveStacks = 2;
+    const auto   rule                  = bagRule(PChar, "WB_R_CRYS");
+    const uint32 kCrystalReserveStacks = rule == 1 ? 0 : rule == 2 ? 1 : rule == 3 ? 2 : (isCrafter(PChar) ? 1 : 0);
+    if (kCrystalReserveStacks == 0)
+    {
+        return {};
+    }
 
     std::vector<std::pair<uint32, uint8>> crystals; // quantity, slot
     for (uint8 i = 1; i <= PInventory->GetSize(); ++i)
@@ -1295,7 +1408,7 @@ auto GetBotSellableValue(uint32 charId) -> uint32
 
     auto*      PInventory = PChar->getStorage(LOC_INVENTORY);
     const auto equipped   = equippedItems(PChar);
-    const auto reserved   = crystalReserve(PInventory);
+    const auto reserved   = crystalReserve(PChar, PInventory);
 
     uint32 total = 0;
     for (uint8 i = 1; i <= PInventory->GetSize(); ++i)
@@ -1308,6 +1421,50 @@ auto GetBotSellableValue(uint32 charId) -> uint32
     }
 
     return total;
+}
+
+auto GetBotSurplusGear(uint32 charId) -> std::vector<std::pair<uint16, uint8>>
+{
+    std::vector<std::pair<uint16, uint8>> out;
+    auto* PChar = liveBot(charId);
+    if (PChar == nullptr)
+    {
+        return out;
+    }
+
+    // The jobs it has levelled (10+): gear any of them wears stays (its other
+    // mains' and subjobs' sets).
+    uint32 levelled = 0;
+    for (uint8 job = 1; job < MAX_JOBTYPE; ++job)
+    {
+        if (PChar->jobs.job[job] >= 10)
+        {
+            levelled |= 1u << (job - 1);
+        }
+    }
+
+    auto*      PInventory = PChar->getStorage(LOC_INVENTORY);
+    const auto equipped   = equippedItems(PChar);
+    for (uint8 i = 1; i <= PInventory->GetSize(); ++i)
+    {
+        auto* PItem  = PInventory->GetItem(i);
+        auto* PEquip = dynamic_cast<CItemEquipment*>(PItem);
+        if (PEquip == nullptr || PItem->isBusy() || isFishingGear(PItem) || PItem->isType(ITEM_LINKSHELL))
+        {
+            continue;
+        }
+        if (PItem->hasFlag(ItemFlag::Rare) || PItem->hasFlag(ItemFlag::Exclusive) || PEquip->getAugment(0) != 0)
+        {
+            continue;
+        }
+        if ((PEquip->getJobs() & levelled) != 0 || isKeeper(PChar, PItem, equipped))
+        {
+            continue;
+        }
+        out.emplace_back(PItem->getID(), i);
+    }
+
+    return out;
 }
 
 auto SellBotItems(uint32 charId) -> BotSaleResult
@@ -1324,14 +1481,41 @@ auto SellBotItems(uint32 charId) -> BotSaleResult
 
     auto*      PInventory = PChar->getStorage(LOC_INVENTORY);
     const auto equipped   = equippedItems(PChar);
-    const auto reserved   = crystalReserve(PInventory);
+    const auto reserved   = crystalReserve(PChar, PInventory);
+
+    // Copies held of each piece, everywhere (a spare in the inventory sells
+    // even though it's gear for its job - ClearOutBotStorage brings valuable
+    // spares here).
+    std::unordered_map<uint16, uint8> held;
+    for (const auto loc : kAllBags)
+    {
+        auto* PBag = PChar->getStorage(loc);
+        for (uint8 slot = 1; PBag != nullptr && slot <= PBag->GetSize(); ++slot)
+        {
+            if (auto* PHeld = PBag->GetItem(slot))
+            {
+                ++held[PHeld->getID()];
+            }
+        }
+    }
 
     for (uint8 i = 1; i <= PInventory->GetSize(); ++i)
     {
         auto* PItem = PInventory->GetItem(i);
-        if (PItem == nullptr || reserved.contains(i) || isKeeper(PChar, PItem, equipped) || isKeptLoot(PChar, PItem) || !isSellable(PItem))
+        if (PItem == nullptr || reserved.contains(i) || PItem->isBusy() || equipped.contains(PItem) || !isSellable(PItem))
         {
             continue;
+        }
+
+        auto*      PSpare = mayShedCopies(PChar, PItem);
+        const bool spare  = PSpare != nullptr && held[PItem->getID()] > copiesToKeep(PSpare) && !PItem->hasFlag(ItemFlag::Rare);
+        if (!spare && (isKeeper(PChar, PItem, equipped) || isKeptLoot(PChar, PItem)))
+        {
+            continue;
+        }
+        if (spare)
+        {
+            --held[PItem->getID()];
         }
 
         // Same transaction shape as GP_CLI_COMMAND_SHOP_SELL_SET, at base price.
@@ -2614,6 +2798,36 @@ auto PlanBotGear(uint32 charId, const std::vector<std::pair<std::string, BotGear
     }
 
     return changed;
+}
+
+// What a planned set puts in each slot (slot -> item id; empty slots left
+// out): the website's gear planner compares against the bot's own sets
+// (gear_calc.py, via !worldbot gearsnap).
+auto GetBotGearSetItems(uint32 charId, const std::string& name) -> std::vector<std::pair<uint8, uint16>>
+{
+    std::vector<std::pair<uint8, uint16>> out;
+    const auto botIt = g_gearPlans.find(charId);
+    if (botIt == g_gearPlans.end())
+    {
+        return out;
+    }
+
+    const auto setIt = botIt->second.find(name);
+    if (setIt == botIt->second.end())
+    {
+        return out;
+    }
+
+    for (const auto slot : kSetSlots)
+    {
+        const auto& planned = setIt->second[slot];
+        if (planned.slot != 0 && planned.itemId != 0)
+        {
+            out.emplace_back(static_cast<uint8>(slot), planned.itemId);
+        }
+    }
+
+    return out;
 }
 
 auto EquipBotGearSet(uint32 charId, const std::string& name) -> uint8
@@ -3963,7 +4177,7 @@ auto ClearOutBotStorage(uint32 charId, bool insideMogHouse) -> BotClearOutResult
 {
     constexpr uint32 kClearOutSellFrom = 300;
     constexpr uint8  kClearOutRoom     = 6;
-    constexpr uint8  kClearOutMax      = 40;
+    constexpr uint8  kClearOutMax      = 80;
 
     BotClearOutResult result{};
     auto*             PChar = liveBot(charId);
@@ -3974,12 +4188,35 @@ auto ClearOutBotStorage(uint32 charId, bool insideMogHouse) -> BotClearOutResult
 
     g_disposables.erase(charId); // fresh
     const auto& ids = disposables(PChar);
-    if (ids.empty())
-    {
-        return result;
-    }
 
     const auto equipped   = equippedItems(PChar);
+
+    // Copies of each piece seen so far: what it wears first, then its
+    // wardrobes (it dresses out of those), then the rest - so the copy that
+    // stays is the one it uses.
+    std::unordered_map<uint16, uint8> copies;
+    for (auto* PWorn : equipped)
+    {
+        if (PWorn != nullptr)
+        {
+            ++copies[PWorn->getID()];
+        }
+    }
+    std::vector<CONTAINER_ID> order;
+    for (const auto loc : kAllBags)
+    {
+        if (loc >= LOC_WARDROBE)
+        {
+            order.push_back(loc);
+        }
+    }
+    for (const auto loc : kAllBags)
+    {
+        if (loc < LOC_WARDROBE)
+        {
+            order.push_back(loc);
+        }
+    }
     auto*      PInventory = PChar->getStorage(LOC_INVENTORY);
 
     const auto previousMogHouse = PChar->m_moghouseID;
@@ -3997,7 +4234,7 @@ auto ClearOutBotStorage(uint32 charId, bool insideMogHouse) -> BotClearOutResult
         }
     };
 
-    for (const auto loc : kAllBags)
+    for (const auto loc : order)
     {
         if (result.tossed + result.toSell >= kClearOutMax)
         {
@@ -4014,9 +4251,19 @@ auto ClearOutBotStorage(uint32 charId, bool insideMogHouse) -> BotClearOutResult
         for (uint8 slot = 1; PBag != nullptr && slot <= PBag->GetSize() && result.tossed + result.toSell < kClearOutMax; ++slot)
         {
             auto* PItem = PBag->GetItem(slot);
-            if (PItem == nullptr || PItem->isBusy() || equipped.contains(PItem) || !ids.contains(PItem->getID()))
+            if (PItem == nullptr || PItem->isBusy() || equipped.contains(PItem))
             {
                 continue;
+            }
+
+            // Not disposable itself, but a spare copy of a piece it keeps.
+            if (!ids.contains(PItem->getID()))
+            {
+                auto* PSpare = mayShedCopies(PChar, PItem);
+                if (PSpare == nullptr || PItem->hasFlag(ItemFlag::Rare) || ++copies[PItem->getID()] <= copiesToKeep(PSpare))
+                {
+                    continue;
+                }
             }
 
             const auto name = HumanName(PItem->getName());

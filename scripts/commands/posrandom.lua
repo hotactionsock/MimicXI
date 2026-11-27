@@ -55,4 +55,4 @@ commandObj.onTrigger = function(player, arg)
     end
 end
 
-xi.module.registerCommand('posrandom', commandObj)
+return commandObj -- (a scripts/commands file: returned, not registered - xi.module isn't there when these load)

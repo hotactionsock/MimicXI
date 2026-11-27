@@ -40,6 +40,14 @@ public:
     virtual ~NavMesh() = default;
 
     virtual auto findPath(const position_t& start, const position_t& end) -> Maybe<PathResult>                                     = 0;
+
+    // findPath's turning corners kept this far (yalms) from walls where there's
+    // room - 0 (the default) is the plain shortest path, which hugs every wall
+    // and corner. Set around one request (CPathFind: world bots walk the middle
+    // of a corridor, as players do); mobs keep the plain path.
+    virtual auto setWallClearance([[maybe_unused]] float yalms) -> void
+    {
+    }
     virtual auto findRandomPosition(const position_t& start, float maxRadius) const -> Maybe<position_t>                           = 0;
     virtual auto findAnyRandomPosition() const -> Maybe<position_t>                                                                = 0;
     virtual auto validPosition(const position_t& position) const -> bool                                                           = 0;

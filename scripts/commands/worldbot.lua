@@ -91,8 +91,9 @@ local function usage(player)
     player:printToPlayer('!worldbot jobs <charid> - career job, current jobs and levels')
     player:printToPlayer('!worldbot career <charid> <job> - set its career job (e.g. PLD or 7)')
     player:printToPlayer('!worldbot party <charid> - its party, roles and camp')
-    player:printToPlayer('!worldbot linkshell form <id> <id> [id...] - found a linkshell of these bots (the most sociable leads)')
+    player:printToPlayer('!worldbot linkshell form [endgame] <id> <id> [id...] - found a linkshell of these bots (social: the most sociable leads; endgame: the first id)')
     player:printToPlayer('!worldbot linkshell list - every bot linkshell, its leader and members')
+    player:printToPlayer('!worldbot linkshell bank <id> - a linkshell bank: its gil and items')
     player:printToPlayer('!worldbot party form <leaderid> <id> [id...] - put bots in a party (first = leader)')
     player:printToPlayer('!worldbot party disband <charid> - break up that bot\'s party')
     player:printToPlayer('!worldbot party disband all [zoneid] - break up every bot party (or those led from that zone)')
@@ -302,6 +303,115 @@ local function sponsorCommand(player, rest)
         end
 
         player:printToPlayer(string.format('%s will look over their gear now.', name))
+    elseif action == 'order' then
+        -- order <itemId>: its sponsor's crafter order (worldbots_orders.lua).
+        if needsOnline() then
+            return
+        end
+        local itemId = tonumber(tokens[3] or '')
+        local ok, msg = false, 'usage: order <itemId>'
+        if itemId and xi.worldbots.orders then
+            ok, msg = xi.worldbots.orders.place(bot, charId, itemId, GetSystemTime())
+        end
+        player:printToPlayer(string.format('%s: %s', name, msg))
+        if not ok then
+            player:printToPlayer('SPONSOR_FAILED ' .. msg)
+        end
+    elseif action == 'bfwish' then
+        -- bfwish <itemId> | bfwish clear: its sponsor's battlefield goal (worldbots_bcnm.lua).
+        if needsOnline() then
+            return
+        end
+        local itemId = tokens[3] == 'clear' and 0 or tonumber(tokens[3] or '')
+        if itemId == nil then
+            player:printToPlayer('Usage: !worldbot sponsor <charid> bfwish <itemId> | bfwish clear')
+            return
+        end
+        bot:setCharVar('WB_S_BFWISH', itemId)
+        bot:setCharVar('WB_S_BFWISH_AT', itemId > 0 and GetSystemTime() or 0)
+        player:printToPlayer(string.format('%s: battlefield goal %s.', name, itemId > 0 and ('set to item ' .. itemId) or 'cleared'))
+    elseif action == 'buy' then
+        -- buy <itemId> <max gil> | buy clear <n>: its sponsor's Auction House
+        -- buy orders (worldbots_ah.lua fillBuyOrders) - three at most.
+        if needsOnline() then
+            return
+        end
+        if tokens[3] == 'cancel' then
+            local itemId = tonumber(tokens[4] or '')
+            for n = 1, 3 do
+                if bot:getCharVar('WB_S_BUY' .. n .. '_ITEM') == itemId then
+                    bot:setCharVar('WB_S_BUY' .. n .. '_ITEM', 0)
+                    bot:setCharVar('WB_S_BUY' .. n .. '_MAX', 0)
+                end
+            end
+            player:printToPlayer(string.format('%s: buy order for item %s cancelled.', name, tostring(itemId)))
+            return
+        end
+        local itemId, max = tonumber(tokens[3] or ''), tonumber(tokens[4] or '')
+        if not itemId or not max then
+            player:printToPlayer('Usage: !worldbot sponsor <charid> buy <itemId> <max gil> | buy cancel <itemId>')
+            return
+        end
+        local slot = nil
+        for n = 1, 3 do
+            local held = bot:getCharVar('WB_S_BUY' .. n .. '_ITEM')
+            if held == itemId or (held == 0 and slot == nil) then
+                slot = n
+                if held == itemId then
+                    break
+                end
+            end
+        end
+        if slot == nil then
+            player:printToPlayer(string.format('%s already has 3 buy orders - clear one first.', name))
+            return
+        end
+        bot:setCharVar('WB_S_BUY' .. slot .. '_ITEM', itemId)
+        bot:setCharVar('WB_S_BUY' .. slot .. '_MAX', max)
+        local state = xi.worldbots.internal.getState(charId, GetSystemTime())
+        if state then
+            state.buyOrderTripAt = 0
+        end
+        player:printToPlayer(string.format('%s will buy item %d on the auction house for up to %d gil.', name, itemId, max))
+    elseif action == 'bagrule' then
+        -- bagrule <crys|spare|ammo|outgrown> <n>: its sponsor's bag rules
+        -- (botinventory.cpp bagRule - the char vars WB_R_*).
+        local vars  = { crys = 'WB_R_CRYS', spare = 'WB_R_SPARE', ammo = 'WB_R_AMMO', outgrown = 'WB_R_OUTGROWN' }
+        local var   = vars[tokens[3] or '']
+        local value = tonumber(tokens[4] or '')
+        if var == nil or value == nil or value < 0 or value > 3 then
+            player:printToPlayer('Usage: !worldbot sponsor <charid> bagrule crys|spare|ammo|outgrown <0-3>')
+            return
+        end
+        if needsOnline() then
+            return
+        end
+        bot:setCharVar(var, value)
+        player:printToPlayer(string.format('%s: bag rule %s set to %d.', name, tokens[3], value))
+    elseif action == 'cleanup' then
+        -- Its sponsor's "clean up now" (the live view's bags): clear out what
+        -- it has no use for - junk, spare copies, ammunition no job of its
+        -- uses, outgrown gear (botinventory.cpp ClearOutBotStorage) - stack
+        -- what's left and stow it. Valuable things wait for its next vendor.
+        if needsOnline() then
+            return
+        end
+
+        local tossed, toSell = 0, 0
+        for _ = 1, 3 do
+            local r = ClearOutBotStorage(charId, false)
+            tossed, toSell = tossed + r.tossed, toSell + r.toSell
+            if r.tossed + r.toSell == 0 then
+                break
+            end
+        end
+        StackBotItems(charId)
+        StowBotKeepers(charId, 2, false)
+        local state = xi.worldbots.internal.getState(charId, GetSystemTime())
+        if state then
+            state.nextClearOutAt = GetSystemTime() + 20 * 60
+        end
+        player:printToPlayer(string.format('%s cleaned up: %d thrown away, %d put aside to sell at the next vendor.', name, tossed, toSell))
     elseif action == 'hold' then
         local on = tokens[3] == 'on'
         if tokens[3] ~= 'on' and tokens[3] ~= 'off' then
@@ -709,6 +819,303 @@ commandObj.onTrigger = function(player, args)
         end
 
         player:printToPlayer(string.format('Created bot character "%s" (charid %d, race %d, face %d) %s. Use !worldbot spawn %d.', name, charId, race, face, where, charId))
+    elseif sub == 'gearsnap' then
+        -- gearsnap <charid>: the bot's totals as they stand (its gear on), one
+        -- JSON line "SNAP {...}" - the website's gear planner works from these
+        -- and the change a candidate set makes (tools/web_creator/gear_calc.py).
+        local bot = GetPlayerByID(tonumber(rest) or 0)
+        if bot == nil or not IsBotCharacter(bot:getID()) then
+            player:printToPlayer('SNAP_FAILED not online')
+            return
+        end
+
+        local out = {}
+        local function put(key, value)
+            table.insert(out, string.format('"%s":%s', key, tostring(math.floor((value or 0) * 1000 + 0.5) / 1000)))
+        end
+
+        put('level', bot:getMainLvl())
+        -- (Level Sync: its stats as synced; its own level for what it can wear later)
+        put('trueLevel', GetBotTrueLevel and GetBotTrueLevel(bot:getID()) or bot:getMainLvl())
+        put('mjob', bot:getMainJob())
+        put('slevel', bot:getSubLvl())
+        put('sjob', bot:getSubJob())
+        for _, stat in ipairs({ 'STR', 'DEX', 'VIT', 'AGI', 'INT', 'MND', 'CHR' }) do
+            put(stat, bot:getStat(xi.mod[stat]))
+        end
+        put('ATT', bot:getStat(xi.mod.ATT, xi.slot.MAIN))
+        put('ACC', bot:getACC())
+        put('EVA', bot:getEVA())
+        put('DEF', bot:getStat(xi.mod.DEF))
+        put('HP', bot:getMaxHP())
+        put('MP', bot:getMaxMP())
+        put('dmgRank', bot:getWeaponDmgRank())
+        put('skillType', bot:getWeaponSkillType(xi.slot.MAIN))
+        put('weaponDmg', bot:getWeaponDmg())
+        put('skill', bot:getSkillLevel(bot:getWeaponSkillType(xi.slot.MAIN)))
+        for _, mod in ipairs({ 'ATTP', 'ACC', 'ATT', 'HASTE_GEAR', 'HASTE_MAGIC', 'HASTE_ABILITY', 'DOUBLE_ATTACK', 'TRIPLE_ATTACK',
+            'QUAD_ATTACK', 'CRITHITRATE', 'CRIT_DMG_INCREASE', 'STORETP', 'DUAL_WIELD', 'MARTIAL_ARTS', 'ALL_WSDMG_ALL_HITS',
+            'ALL_WSDMG_FIRST_HIT', 'WS_STR_BONUS', 'WS_DEX_BONUS', 'WS_VIT_BONUS', 'WS_AGI_BONUS', 'WS_INT_BONUS', 'WS_MND_BONUS',
+            'WS_CHR_BONUS', 'MATT', 'MACC', 'CURE_POTENCY', 'REFRESH', 'REGEN', 'DMG', 'DMGPHYS', 'DMGMAGIC', 'ENMITY', 'TP_BONUS' }) do
+            if xi.mod[mod] then
+                put('mod_' .. mod, bot:getMod(xi.mod[mod]))
+            end
+        end
+        for slot = 0, 15 do
+            put('eq' .. slot, bot:getEquipID(slot))
+        end
+        -- Its own planned sets (worldbots_gear.lua), what each slot gets.
+        if GetBotGearSetItems then
+            for _, set in ipairs({ 'idle', 'engaged', 'ws', 'nuke', 'cure', 'enfeeble', 'waltz', 'precast' }) do
+                local parts = {}
+                for slot, itemId in pairs(GetBotGearSetItems(bot:getID(), set)) do
+                    table.insert(parts, string.format('"%d":%d', slot, itemId))
+                end
+                if #parts > 0 then
+                    table.insert(out, string.format('"set_%s":{%s}', set, table.concat(parts, ',')))
+                end
+            end
+        end
+        player:printToPlayer('SNAP {' .. table.concat(out, ',') .. '}')
+    elseif sub == 'story' then
+        -- story <charid> [go]: (read-only) its story so far, its trip, and the
+        -- quests / missions it would pick now, best first. go: start one now.
+        local idArg, go = rest:match('^(%d+)%s*(%a*)$')
+        -- story <charid> unlock <JOB|sub>: off on that job's unlock trip now (a test).
+        local uId, uJob = rest:match('^(%d+)%s+unlock%s+(%a+)$')
+        if uId then
+            local ub = GetPlayerByID(tonumber(uId))
+            local job = uJob:lower() == 'sub' and 0 or xi.job[uJob:upper()]
+            local pick = ub and job and xi.worldbots.quests.unlockPick(ub, job)
+            if pick == nil then
+                player:printToPlayer('story unlock: no such bot online, job, or open unlock trip')
+                return
+            end
+            local st = xi.worldbots.internal.getState(ub:getID(), GetSystemTime())
+            st.questTrip = nil
+            local ok = xi.worldbots.quests.startTrip(ub, ub:getID(), st, pick, GetSystemTime())
+            player:printToPlayer(string.format('story unlock: %s %s - %s', ub:getName(), ok and 'set off' or 'could not set off',
+                tostring(xi.worldbots.quests.describe(st))))
+            return
+        end
+        local bot = idArg and GetPlayerByID(tonumber(idArg))
+        local Q = xi.worldbots.quests
+        if rest == 'rebuild' then
+            local cat = Q.rebuild()
+            player:printToPlayer(string.format('story: catalogue rebuilt - %d quests, %d/%d/%d nation, %d ZM %d CoP %d ToAU', #cat.quests,
+                #cat.missions[0], #cat.missions[1], #cat.missions[2], #cat.lines.zilart, #cat.lines.cop, #cat.lines.toau))
+            local nbf, ncont, nmis = 0, 0, 0
+            for _ in pairs(cat.battlefield or {}) do nbf = nbf + 1 end
+            for _, ct in pairs(xi.battlefield and xi.battlefield.contents or {}) do
+                ncont = ncont + 1
+                if ct.isMission then nmis = nmis + 1 end
+            end
+            player:printToPlayer(string.format('story: mission battlefields %d (contents %d, isMission %d)', nbf, ncont, nmis))
+            local ok, files = pcall(GetContainerFilenamesList)
+            player:printToPlayer(string.format('story: list ok=%s n=%s first=%s', tostring(ok), type(files) == 'table' and #files or '-',
+                type(files) == 'table' and tostring(files[1]) or tostring(files)))
+            local q = type(files) == 'table' and files[300]
+            if q then
+                local f2 = (q:gsub('\\', '/'))
+                local okR, obj = pcall(require, q)
+                player:printToPlayer(string.format('story: sample %s match=%s require=%s qid=%s area=%s', f2, tostring(f2:match('scripts/(%a+)/([%a]+)/')),
+                    tostring(okR), type(obj) == 'table' and tostring(obj.questId or obj.missionId) or tostring(obj), type(obj) == 'table' and tostring(obj.areaId) or '-'))
+            end
+            return
+        end
+        -- story unlocks [on|off]: the job unlock quests and their givers; on /
+        -- off flips WORLDBOTS_REAL_UNLOCKS until the next restart (the
+        -- setting itself is in settings/main.lua).
+        local flip = rest:match('^unlocks%s*(%a*)$')
+        if flip then
+            if flip == 'on' or flip == 'off' then
+                xi.settings.map.WORLDBOTS_REAL_UNLOCKS = flip == 'on'
+            end
+            player:printToPlayer(string.format('story unlocks: real unlocks %s (until restart if flipped here)',
+                xi.worldbots.jobs.realUnlocks() and 'ON' or 'off'))
+            for _, e in ipairs(Q.catalogue().wsQuests or {}) do
+                player:printToPlayer(string.format('  ws %s: %s (skill %d %d) giver %s zone %s', e.wsName, e.name, e.skill, e.need,
+                    e.giver.name, tostring(e.giver.zone)))
+            end
+            for job, list in pairs(Q.catalogue().unlocks or {}) do
+                for _, e in ipairs(list) do
+                    local g = Q.unlockGiver(e)
+                    player:printToPlayer(string.format('  %s: %s (%s) giver %s zone %s', job == 0 and 'subjob' or xi.worldbots.log.jobName(job),
+                        e.name, e.kind or '?', g and g.name or 'NOT FOUND', g and tostring(g.zone) or '-'))
+                end
+            end
+            return
+        end
+        if rest == 'census' then
+            local c = Q.census(GetSystemTime())
+            player:printToPlayer(string.format('story census: %d online bots', c.bots))
+            for k, v in pairs(c.why) do
+                player:printToPlayer(string.format('  %-28s %d', k, v))
+            end
+            for k, v in pairs(c.goals) do
+                player:printToPlayer(string.format('  due, holding goal %-12s %d', k, v))
+            end
+            for i, o in ipairs(c.overdue) do
+                if i > 5 then
+                    break
+                end
+                player:printToPlayer(string.format('  late %s (%d) %dm, goal %s', o.name, o.id, math.floor(o.late / 60), o.goal))
+            end
+            for k, v in pairs(c.bfWant) do
+                player:printToPlayer(string.format('  next mission ends in a battlefield: %s x%d -%s', k, v, c.bfWho and c.bfWho[k] or ''))
+            end
+            return
+        end
+        if bot == nil or Q == nil then
+            player:printToPlayer('story: not online')
+            return
+        end
+        local state = xi.worldbots.internal.getState(bot:getID(), GetSystemTime())
+        local s = Q.summary(bot)
+        player:printToPlayer(string.format('story %s: nation %d rank %d, quests %d, missions %d, ZM %d/%d, CoP %d/%d, ToAU %d/%d, init %d, next-in %d, trip: %s',
+            bot:getName(), s.nation, s.rank, s.quests, s.missions, s.lines.zilart.done, s.lines.zilart.total, s.lines.cop.done, s.lines.cop.total,
+            s.lines.toau.done, s.lines.toau.total, bot:getCharVar('[WB]StoryInit'), bot:getCharVar('[WB]QuestNext') - GetSystemTime(),
+            tostring(Q.describe(state))))
+        local ready = {}
+        for _, e in ipairs(Q.wsReady(bot)) do
+            table.insert(ready, e.wsName)
+        end
+        player:printToPlayer('  quest weapon skills ready to learn: ' .. (#ready > 0 and table.concat(ready, ', ') or 'none'))
+        local accMissing, acc = Q.access(bot, state)
+        player:printToPlayer(string.format('  access still to get: unlock %s, rank %s, Sky %s, Sea %s - next: %s', tostring(accMissing.unlock),
+            tostring(s.access.rank), tostring(s.access.sky), tostring(s.access.sea),
+            acc and (acc.kind .. ' ' .. acc.entry.name .. ' (' .. tostring(acc.why) .. ')') or 'none open at its level'))
+        for i, o in ipairs(Q.options(bot, GetSystemTime())) do
+            if i > 6 then
+                break
+            end
+            local bf = o.kind ~= 'quest' and Q.catalogue().battlefield[o.entry.obj.areaId .. ':' .. o.entry.obj.missionId]
+            player:printToPlayer(string.format('  %.1f %s %s (%s) giver %s zone %s%s', o.score, o.kind, o.entry.name, tostring(o.why),
+                o.entry.giver and o.entry.giver.name or '?', o.entry.giver and tostring(o.entry.giver.zone) or '?', bf and (' BATTLEFIELD ' .. table.concat(bf, '+')) or ''))
+        end
+        if go == 'go' then
+            bot:setCharVar('[WB]QuestNext', 0)
+            state.goal, state.nextGoalCheckAt = nil, nil
+            player:printToPlayer('story: it will pick on its next goal')
+        end
+    elseif sub == 'orders' then
+        -- orders: (read-only) the crafters' order board (worldbots_orders.lua).
+        local list = xi.worldbots.orders and xi.worldbots.orders.list() or {}
+        player:printToPlayer(string.format('orders: %d open', #list))
+        for _, o in ipairs(list) do
+            local crafter = o.claimedBy and GetPlayerByID(o.claimedBy)
+            player:printToPlayer(string.format('  %s wants %s for %d gil, %dm ago - %s', o.customerName, o.name, o.price,
+                math.floor((GetSystemTime() - o.at) / 60), o.claimedBy and ('taken by ' .. (crafter and crafter:getName() or tostring(o.claimedBy))) or 'not taken'))
+        end
+    elseif sub == 'selfcheck' then
+        -- selfcheck <charid>: (read-only) why its own upgrade plan isn't under way.
+        local bot = GetPlayerByID(tonumber(rest) or 0)
+        if bot == nil then
+            player:printToPlayer('selfcheck: not online')
+            return
+        end
+        local c = xi.worldbots.campaign.get(bot)
+        player:printToPlayer(string.format('selfcheck %s: lvl %d party %d next-in %d campaign %s busy %s queue %d wishes %d',
+            bot:getName(), bot:getMainLvl(), bot:getPartySize(), bot:getCharVar('WB_A_NEXT') - GetSystemTime(),
+            c and (c.kind .. ':' .. c.a) or 'none', tostring(xi.worldbots.endgame.busy(bot:getID())),
+            #xi.worldbots.campaign.queue(bot), #xi.worldbots.campaign.wishlist(bot)))
+        for i = 1, 3 do
+            local item, mobId = bot:getCharVar('WB_A' .. i .. '_ITEM'), bot:getCharVar('WB_A' .. i .. '_MOB')
+            if item > 0 then
+                local mob = GetMobByID(mobId)
+                player:printToPlayer(string.format('  target %d: item %d (have %d) mob %d %s lvl %s', i, item, bot:getItemCount(item), mobId,
+                    mob and mob:getName() or 'MISSING', mob and tostring(mob:getMainLvl()) or '-'))
+            end
+        end
+    elseif sub == 'upgrades' then
+        -- upgrades <charid> [b:<item>:<max>] [f:<mob>:<item>] ...: its own upgrade
+        -- plan from the website (tools/web_creator/upgrade_planner.py) - up to 3
+        -- Auction House buys (WB_A_BUY<n>) and 3 farm / NM targets (WB_A<n>),
+        -- replacing the last plan. Website console only.
+        local idArg, list = rest:match('^(%d+)%s*(.*)$')
+        local bot = idArg and GetPlayerByID(tonumber(idArg))
+        if bot == nil or not IsBotCharacter(bot:getID()) then
+            player:printToPlayer('UPGRADES_FAILED not online')
+            return
+        end
+        for n = 1, 3 do
+            bot:setCharVar('WB_A_BUY' .. n .. '_ITEM', 0)
+            bot:setCharVar('WB_A_BUY' .. n .. '_MAX', 0)
+            bot:setCharVar('WB_A' .. n .. '_ITEM', 0)
+            bot:setCharVar('WB_A' .. n .. '_MOB', 0)
+        end
+        local nb, nf = 0, 0
+        for kind, a, b in (list or ''):gmatch('(%a):(%d+):(%d+)') do
+            if kind == 'b' and nb < 3 then
+                nb = nb + 1
+                bot:setCharVar('WB_A_BUY' .. nb .. '_ITEM', tonumber(a))
+                bot:setCharVar('WB_A_BUY' .. nb .. '_MAX', tonumber(b))
+            elseif kind == 'f' and nf < 3 then
+                nf = nf + 1
+                bot:setCharVar('WB_A' .. nf .. '_MOB', tonumber(a))
+                bot:setCharVar('WB_A' .. nf .. '_ITEM', tonumber(b))
+            end
+        end
+        bot:setCharVar('WB_A_AT', GetSystemTime())
+        player:printToPlayer(string.format('UPGRADES %d buy(s), %d farm(s) for %s', nb, nf, bot:getName()))
+    elseif sub == 'createfor' then
+        -- createfor <name> <race> <face> <size 0-2> <job 1-6> <nation 0-2> [soc cmp loy rck grd]:
+        -- a bot an account made on the website (tools/web_creator/bot_create.py),
+        -- everything chosen, started in one of its nation's cities and logged
+        -- straight in, with the personality its owner picked (the five traits,
+        -- 0-100, worldbots_relations.lua TRAITS order; omitted = rolled as
+        -- usual). Website console only. The last line is read back:
+        -- "CREATED <charid>" or "CREATE_FAILED <reason>".
+        if not fromConsole(player) then
+            player:printToPlayer('createfor is for the website only - use !worldbot create.')
+            return
+        end
+
+        local nameArg, raceArg, faceArg, sizeArg, jobArg, nationArg, traitArgs = rest:match('^(%a+)%s+(%d+)%s+(%d+)%s+(%d+)%s+(%d+)%s+(%d+)%s*([%d%s]*)$')
+        local traits = {}
+        for v in (traitArgs or ''):gmatch('%d+') do
+            table.insert(traits, math.min(100, tonumber(v)))
+        end
+        local traitDefs = xi.worldbots.relations and xi.worldbots.relations.TRAITS or {}
+        if #traits > 0 and #traits ~= #traitDefs then
+            player:printToPlayer(string.format('CREATE_FAILED expected %d personality values', #traitDefs))
+            return
+        end
+        local race   = raceArg and resolveRace(raceArg)
+        local face   = faceArg and resolveFace(faceArg)
+        local size   = tonumber(sizeArg or '')
+        local job    = tonumber(jobArg or '')
+        local nation = tonumber(nationArg or '')
+        if not nameArg or not race or not face or not size or size > 2 or not job or job < 1 or job > 6 or not nation or nation > 2 then
+            player:printToPlayer('CREATE_FAILED bad arguments (createfor <name> <race> <face> <size> <job> <nation>)')
+            return
+        end
+
+        local cities = STARTING_CITIES[nation + 1]
+        local zoneId = xi.zone[cities[math.random(1, #cities)]]
+        local charId = CreateBotCharacter(zoneId, 0, 0, 0, math.random(0, 255), race, face, nameArg, job, size)
+        if charId == 0 then
+            player:printToPlayer('CREATE_FAILED that name is taken')
+            return
+        end
+
+        local bot = SpawnBotCharacter(charId)
+        if bot == nil then
+            -- (The website writes the personality straight to the database
+            -- then: nothing's cached while it's offline.)
+            player:printToPlayer(string.format('Created %s (charid %d); it logs in with the next bots.', nameArg, charId))
+            player:printToPlayer(string.format('CREATED %d OFFLINE', charId))
+            return
+        end
+
+        if #traits > 0 then
+            for i, t in ipairs(traitDefs) do
+                bot:setCharVar(t.var, traits[i])
+            end
+            bot:setCharVar('WB_P_SET', 1)
+        end
+        player:printToPlayer(string.format('Created %s (charid %d) and logged it in.', nameArg, charId))
+        player:printToPlayer(string.format('CREATED %d', charId))
     elseif sub == 'edit' then
         local charIdArg, raceArg, faceArg, nameArg = rest:match('^(%S*)%s*(%S*)%s*(%S*)%s*(%S*)$')
 
@@ -936,6 +1343,17 @@ commandObj.onTrigger = function(player, args)
                 local remaining = goal.untilTime and math.max(0, goal.untilTime - GetSystemTime()) or nil
                 player:printToPlayer(string.format('Bot %d: %s in zone %d - %s', charId, goal.kind, goal.zoneId,
                     goal.settled and string.format('settled, %d min left', math.floor((remaining or 0) / 60)) or 'on the way'))
+                if goal.reachSpot then
+                    player:printToPlayer(string.format('  reach spot (%.0f, %.0f, %.0f)', goal.reachSpot.x, goal.reachSpot.y, goal.reachSpot.z))
+                end
+                if goal.spot then
+                    player:printToPlayer(string.format('  spot (%.0f, %.0f, %.0f)', goal.spot.x, goal.spot.y, goal.spot.z))
+                end
+                local st = xi.worldbots.internal.getState(charId)
+                if st and st.walk then
+                    player:printToPlayer(string.format('  walk %s to (%.0f, %.0f, %.0f) attempts %s', tostring(st.walk.purpose),
+                        st.walk.target.x, st.walk.target.y, st.walk.target.z, tostring(st.walk.attempts)))
+                end
                 local taken = {}
                 for z in pairs(goal.warpsTaken or {}) do
                     table.insert(taken, tostring(z))
@@ -1021,6 +1439,12 @@ commandObj.onTrigger = function(player, args)
         end
 
         player:printToPlayer(string.format('%s: %d weapon skill(s) at %d TP', bot:getName(), #skills, bot:getTP()))
+        -- Its weapon's skill: what it has now, and the cap for its job and level.
+        local weapon = bot:getEquippedItem(xi.slot.MAIN)
+        local skillType = weapon and weapon:getSkillType() or xi.skill.HAND_TO_HAND
+        player:printToPlayer(string.format('  job %d/%d lv %d/%d, weapon %s (skill type %d): skill %d, cap %d',
+            bot:getMainJob(), bot:getSubJob(), bot:getMainLvl(), bot:getSubLvl(), weapon and weapon:getName() or 'none',
+            skillType, bot:getSkillLevel(skillType), bot:getMaxSkillLevel(bot:getMainLvl(), bot:getMainJob(), skillType)))
         for _, ws in ipairs(skills) do
             local ok, damage = pcall(xi.worldbots.skillchain.wsDamage, bot, ws)
             player:printToPlayer(string.format('  %s%s: %s', ws.name, ws.id == best and ' (picked)' or '',
@@ -1212,6 +1636,9 @@ commandObj.onTrigger = function(player, args)
         -- (worldbots_testers.lua): the level 75 test group.
         local T = xi.worldbots.testers
         local action, args2 = (rest or ''):match('^(%S*)%s*(.*)$')
+        if action ~= 'off' then
+            T.touch() -- (in use: they stay on - T.idleOff)
+        end
         local function botOf(token)
             local id = tonumber(token)
             local b  = id and GetPlayerByID(id) or (token and token ~= '' and GetPlayerByName(token))
@@ -1257,13 +1684,13 @@ commandObj.onTrigger = function(player, args)
             if T.shell() == 0 or ls.info(T.shell()) == nil then
                 local free = {}
                 for _, id in ipairs(ids) do
-                    if ls.of(id) == 0 then
+                    if ls.endgameOf(id) == 0 then
                         table.insert(free, id)
                     end
                 end
                 if #free >= 2 then
                     SetServerVariable('WB_TESTERS_LS', GetServerVariable('WB_LS_NEXT') > 0 and GetServerVariable('WB_LS_NEXT') or 1)
-                    local lsId = ls.found(free, GetSystemTime())
+                    local lsId = ls.found(free, GetSystemTime(), ls.ENDGAME) -- (an endgame linkshell: they test the endgame)
                     SetServerVariable('WB_TESTERS_LS', lsId or 0)
                     player:printToPlayer(string.format('Founded the testers\' linkshell (%d).', lsId or 0))
                 end
@@ -1721,30 +2148,41 @@ commandObj.onTrigger = function(player, args)
         local action, args2 = (rest or ''):match('^(%S+)%s*(.*)$')
         local ls = xi.worldbots.linkshell
         if action == 'form' then
+            -- !worldbot linkshell form [endgame] <id> <id> ...
+            local kind = (args2 or ''):match('^endgame%s') and ls.ENDGAME or ls.SOCIAL
             local ids = {}
             for token in (args2 or ''):gmatch('%S+') do
                 local id = tonumber(token)
-                if id and IsBotCharacter(id) and GetPlayerByID(id) and ls.of(id) == 0 then
+                local free = id and (kind == ls.ENDGAME and ls.endgameOf(id) == 0 or kind ~= ls.ENDGAME and ls.of(id) == 0)
+                if id and IsBotCharacter(id) and GetPlayerByID(id) and free then
                     table.insert(ids, id)
                 end
             end
 
             if #ids < 2 then
-                player:printToPlayer('Need 2+ online bots that are not in a linkshell yet.')
+                player:printToPlayer(string.format('Need 2+ online bots that are not in a%s linkshell yet.', kind == ls.ENDGAME and 'n endgame' or ' social'))
                 return
             end
 
-            local id = ls.found(ids, GetSystemTime())
+            local id = ls.found(ids, GetSystemTime(), kind)
             local info = ls.info(id)
             player:printToPlayer(string.format('Founded %s (bot linkshell %d), led by %d, %d members.', info and info.name or ('#' .. id), id,
                 info and info.leader or 0, info and #info.members or #ids))
+        elseif action == 'bank' then
+            -- !worldbot linkshell bank <id>: its bank's gil and items.
+            local id = tonumber(args2 or '')
+            if id and xi.worldbots.lsbank and ls.info(id) then
+                player:printToPlayer(xi.worldbots.lsbank.describe(id))
+            else
+                player:printToPlayer('Usage: !worldbot linkshell bank <linkshell id>')
+            end
         elseif action == 'list' then
             local any = false
             for id = 1, math.max(0, GetServerVariable('WB_LS_NEXT') - 1) do
                 local info = ls.info(id)
                 if info then
                     any = true
-                    player:printToPlayer(string.format('%d %s: leader %d, real id %d, members %s', id, info.name, info.leader,
+                    player:printToPlayer(string.format('%d %s (%s): leader %d, real id %d, members %s', id, info.name, info.kind, info.leader,
                         GetServerVariable('WB_LS_' .. id .. '_ENG'), table.concat(info.members, ' ')))
                 end
             end
@@ -1813,6 +2251,10 @@ commandObj.onTrigger = function(player, args)
             for _, entry in ipairs(list) do
                 player:printToPlayer(string.format('%d %s - %s, cap %d, %d players, %d seals',
                     entry.id, bcnm.idName(entry.id), GetBotZoneName(entry.zoneId), entry.levelCap, entry.size, entry.seals))
+            end
+        elseif action == 'probe' then
+            for _, line in ipairs(bcnm.probe(tonumber(args2) or 0)) do
+                player:printToPlayer(line)
             end
         elseif action == '' or action == 'status' then
             local lines = bcnm.describe()
@@ -2126,6 +2568,49 @@ commandObj.onTrigger = function(player, args)
             player:printToPlayer(string.format('next: line %d -> zone %d at (%.0f,%.0f,%.0f), %d hops, walk %.0f',
                 r.id, r.zoneId, r.x, r.y, r.z, r.hops or 0, r.walk or 0))
         end
+    elseif sub == 'walkto' then
+        -- !worldbot walkto <charid> <zone> x y z [fx fy fz]: the bot walks to that
+        -- spot (the endgame's stay goal); with fx fy fz it is dropped there first.
+        local n = {}
+        for v in (rest or ''):gmatch('%S+') do
+            n[#n + 1] = tonumber(v)
+        end
+        local bot = n[1] and GetPlayerByID(n[1])
+        if bot and not n[2] then
+            player:printToPlayer(string.format('%s: zone %d (%.1f, %.1f, %.1f)%s', bot:getName(), bot:getZoneID(),
+                bot:getXPos(), bot:getYPos(), bot:getZPos(), bot:isDead() and ' DEAD' or ''))
+            local pet = bot:getPet()
+            if pet then
+                player:printToPlayer(string.format('  pet %s (%.1f, %.1f, %.1f) %d%% HP', pet:getName(), pet:getXPos(), pet:getYPos(), pet:getZPos(), pet:getHPP()))
+            end
+            local t = bot:getTarget()
+            if t then
+                player:printToPlayer(string.format('  target %s (%.1f, %.1f, %.1f) %d%% HP', t:getName(), t:getXPos(), t:getYPos(), t:getZPos(), t:getHPP()))
+            end
+            local fx = {}
+            for _, e in ipairs(bot:getStatusEffects() or {}) do
+                table.insert(fx, tostring(e:getEffectType()))
+            end
+            player:printToPlayer('  effects: ' .. table.concat(fx, ' '))
+            return
+        end
+        if not bot or not n[5] then
+            player:printToPlayer('!worldbot walkto <charid> <zone> x y z [fx fy fz]')
+            return
+        end
+        if n[8] then
+            TeleportBotCharacter(n[1], n[2], n[6], n[7], n[8], 0)
+        end
+        local state = xi.worldbots.internal.getState and xi.worldbots.internal.getState(n[1])
+        if not state then
+            player:printToPlayer('no bot state for that charid')
+            return
+        end
+        xi.worldbots.internal.setGoal(n[1], state, 'stay', n[2])
+        state.goal.untilTime = os.time() + 3600
+        state.goal.reachSpot = { x = n[3], y = n[4], z = n[5] }
+        state.goal.spot      = { x = n[3], y = n[4], z = n[5] }
+        player:printToPlayer(string.format('%s walking to (%.0f, %.0f, %.0f) in zone %d', bot:getName(), n[3], n[4], n[5], n[2]))
     elseif sub == 'levelzones' then
         -- !worldbot levelzones <level> <from zone> [party size] [hops]: where
         -- the zone picker sees prey for that level (GetBotLevelingZones).
@@ -2275,6 +2760,52 @@ commandObj.onTrigger = function(player, args)
             tostring(result), names[result] or '?',
             bot and string.format(' - MP %d, engaged %s, zone %d', bot:getMP(), tostring(bot:isEngaged()), bot:getZoneID()) or ''))
     elseif sub == 'endgame' then
+        -- !worldbot endgame sky [lsId]: (read-only) each Sky NM - its mob, its
+        -- ???, who holds each pop item (that linkshell), the ??? to fetch from.
+        local skyLs = rest:match('^sky%s*(%d*)$')
+        if skyLs then
+            local eg, lsId = xi.worldbots.endgame, tonumber(skyLs) or 0
+            for _, def in ipairs(eg.NMS) do
+                if def.sky then
+                    local ok, line = pcall(function()
+                        local zid = xi.zone[def.zone]
+                        local mobId = def.mobId or (zones[zid] and zones[zid].mob[def.mob])
+                        local mob = mobId and GetMobByID(mobId)
+                        local parts = { string.format('%s: mob %s %s', def.key, tostring(mobId), mob and (mob:isSpawned() and 'up' or 'down') or 'MISSING') }
+                        for _, key in ipairs(def.pops or {}) do
+                            local h = lsId > 0 and eg.holders(lsId, key) or {}
+                            table.insert(parts, string.format('%s%s x%d', key, xi.item[key] and '' or '(NO ITEM)', #h))
+                        end
+                        if def.pops then
+                            local qm = nil
+                            if def.qm then
+                                qm = zones[zid].npc[def.qm]
+                            else
+                                for _, pop in ipairs(GetBotForcedPops(zid)) do
+                                    for _, k in ipairs(pop.mobKeys) do
+                                        if zones[zid].mob[k] == mobId then
+                                            qm = pop.npcId
+                                        end
+                                    end
+                                end
+                            end
+                            table.insert(parts, '??? ' .. tostring(qm))
+                        end
+                        if def.fetch then
+                            local npc = GetNPCByID(zones[zid].npc[def.fetch.npc])
+                            table.insert(parts, string.format('fetch ??? %s status %s', npc and npc:getID() or 'nil', npc and npc:getStatus() or '-'))
+                        end
+                        if def.gives and lsId > 0 then
+                            table.insert(parts, string.format('gives %s (held x%d)', def.gives, #eg.holders(lsId, def.gives)))
+                        end
+                        return table.concat(parts, ', ')
+                    end)
+                    player:printToPlayer(ok and line or (def.key .. ': ERROR ' .. tostring(line)))
+                end
+            end
+            return
+        end
+
         -- !worldbot endgame dyna <charid> <key>: one bot into Dynamis (a test).
         local fxId = rest:match('^fx%s+(%d+)$')
         if fxId then
@@ -2293,18 +2824,41 @@ commandObj.onTrigger = function(player, args)
         -- members - and these bots, added - teleported to its leader.
         local tLs, tKey, tRest = rest:match('^test%s+(%d+)%s+(%S+)%s*(.*)$')
         if tLs then
-            -- ids, each optionally /SUB (e.g. 21/DNC) to force its sub
-            local ids, subs = {}, {}
+            -- ids, each optionally :MAIN and/or /SUB (e.g. 21:PUP/DNC, 20/DNC)
+            local ids, subs, mains = {}, {}, {}
+            local walk = false
+            local T = xi.worldbots.testers
             for v in (tRest or ''):gmatch('%S+') do
-                local id, sb = v:match('^(%d+)/?(%a*)$')
+                if v == 'walk' then
+                    walk = true -- they travel there themselves (no teleport)
+                end
+                local id, mj, sb = v:match('^(%d+):?(%a*)/?(%a*)$')
                 if id then
                     table.insert(ids, tonumber(id))
+                    if mj ~= '' and xi.job[string.upper(mj)] then
+                        mains[tonumber(id)] = xi.job[string.upper(mj)]
+                    end
                     if sb ~= '' and xi.job[string.upper(sb)] then
                         subs[tonumber(id)] = xi.job[string.upper(sb)]
                     end
                 end
             end
-            player:printToPlayer('endgame: ' .. xi.worldbots.endgame.test(tonumber(tLs), tKey, ids, GetSystemTime(), subs))
+            -- Testers named: in use, and brought online if they'd logged off idle.
+            for _, id in ipairs(ids) do
+                if T and T.is(id) then
+                    T.touch()
+                    if GetPlayerByID(id) == nil then
+                        SpawnBotCharacter(id)
+                    end
+                end
+            end
+            player:printToPlayer('endgame: ' .. xi.worldbots.endgame.test(tonumber(tLs), tKey, ids, GetSystemTime(), subs, mains, walk))
+            -- ('kite' among the words: the fight kited - worldbots_strategy.lua kiteStep)
+            local ev = xi.worldbots.endgame.active[tonumber(tLs)]
+            if ev and (' ' .. (tRest or '') .. ' '):find(' kite ', 1, true) then
+                ev.mode = 'kite'
+                player:printToPlayer('endgame: kited')
+            end
             return
         end
 
@@ -2329,6 +2883,29 @@ commandObj.onTrigger = function(player, args)
         -- !worldbot endgame cancel <lsId> [minutes] [nm|hnm|ksnm|dynamis|any]:
         -- call off the event in hand, reset its cooldowns, and post a one-off
         -- endgame night that far off (default 120 min, an NM hunt).
+        -- release: drop every bot's endgame call whose start has passed and
+        -- isn't an event still in hand (left-over calls that never cleared).
+        if rest == 'release' then
+            local eg      = xi.worldbots.endgame
+            local now     = GetSystemTime()
+            local held    = {}
+            for _, ev in pairs(eg.active or {}) do
+                for charId in pairs(ev.members or {}) do
+                    held[charId] = true
+                end
+            end
+            local n = 0
+            for row = 1, 2000 do -- (char ids: the bots are all below this)
+                local call = eg.callOf(row)
+                if call and not held[row] and call.at < now then
+                    eg.release(row)
+                    n = n + 1
+                end
+            end
+            player:printToPlayer(string.format('endgame: released %d stale call(s).', n))
+            return
+        end
+
         local cLs, cMin, cPlan = rest:match('^cancel%s+(%d+)%s*(%d*)%s*(%a*)$')
         if cLs then
             local plans = { nm = 1, hnm = 2, ksnm = 3, dynamis = 4, any = 0 }
@@ -2348,6 +2925,59 @@ commandObj.onTrigger = function(player, args)
             return
         end
 
+        -- !worldbot endgame reset <lsId> <key>: (testing) a clean slate - its
+        -- event called off, the boss and its adds despawned, dead testers home
+        -- pointed, everyone's HP and MP full and ailments gone.
+        local rLs, rKey = rest:match('^reset%s+(%d+)%s+(%S+)$')
+        if rLs then
+            local E = xi.worldbots.endgame
+            E.cancel(tonumber(rLs), GetSystemTime(), 60, E.PLANS.NM)
+            local despawned = 0
+            for _, d in ipairs(E.NMS or {}) do
+                if d.key == rKey then
+                    local ok, id = pcall(function() return zones[xi.zone[d.zone]].mob[d.mob] end)
+                    local offs = { 0 }
+                    for _, o in ipairs(d.adds or {}) do
+                        table.insert(offs, o)
+                    end
+                    for _, off in ipairs(ok and id and offs or {}) do
+                        local m = GetMobByID(id + off)
+                        if m and m:isSpawned() then
+                            DespawnMob(id + off)
+                            despawned = despawned + 1
+                        end
+                    end
+                end
+            end
+            local T = xi.worldbots.testers
+            local revived = T and T.revive() or 0
+            local topped = 0
+            for _, id in ipairs(T and T.ids() or {}) do
+                local b = GetPlayerByID(id)
+                if b and not b:isDead() then
+                    b:setHP(b:getMaxHP())
+                    b:setMP(b:getMaxMP())
+                    pcall(function() b:delStatusEffectsByFlag(xi.effectFlag.ERASABLE) end)
+                    pcall(function() b:delStatusEffect(xi.effect.WEAKNESS) end)
+                    topped = topped + 1
+                end
+            end
+            player:printToPlayer(string.format('endgame: reset - %d despawned, %d dead testers home pointed, %d topped up', despawned, revived, topped))
+            return
+        end
+
+        -- !worldbot endgame parse <lsId>: the damage parse - the fight on now,
+        -- else the last one.
+        local pLs = rest:match('^parse%s+(%d+)$')
+        if pLs then
+            local E  = xi.worldbots.endgame
+            local ev = E.active[tonumber(pLs)]
+            local p  = ev and ev.parse and { parse = ev.parse, label = (ev.label or '?') .. ' (under way)' } or E.lastParse[tonumber(pLs)]
+            for _, line in ipairs(E.parseLines(p and p.parse, p and p.label)) do
+                player:printToPlayer(line)
+            end
+            return
+        end
         local dId, dKey = rest:match('^dyna%s+(%d+)%s+(%a+)$')
         if dId then
             player:printToPlayer(string.format('endgame: %s into Dynamis (%s): %s', dId, dKey,

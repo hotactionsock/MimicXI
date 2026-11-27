@@ -89,7 +89,7 @@ end
 
 -- Days in its linkshell, plus ATTEND_WEIGHT per LS event attended.
 function endgame.standing(charId, now)
-    local joined = GetServerVariable('WB_LSJ_' .. charId)
+    local joined = GetServerVariable('WB_LSEJ_' .. charId) -- (its endgame linkshell: worldbots_linkshell.lua)
     if joined == 0 then
         return 0
     end
@@ -106,7 +106,7 @@ end
 -- Its linkshell's roster, for the leader: { charId, hnm, level, standing,
 -- online } per member, HNM first, then by standing.
 function endgame.roster(lsId, now)
-    local info = xi.worldbots.linkshell.info(lsId)
+    local info = xi.worldbots.linkshell.endgameInfo(lsId)
     if info == nil then
         return {}
     end
@@ -212,6 +212,13 @@ endgame.PLAN_NAMES = { [0] = "leader's pick", [1] = 'NM hunt', [2] = 'HNM', [3] 
 local SESSIONS_PER_WEEK  = 7 -- a night every day: posted whether or not they turn out able to run it
 local SESSION_WINDOW_SEC = 60 * 60  -- the call can still go out this long after the posted start
 local PLAN_ROTATION      = { 1, 3, 1, 4, 1, 2 } -- NM, KSNM, NM, Dynamis, NM, HNM (mostly NMs)
+-- NM hunts between the nights: every NM_HUNT_EVERY_SEC (its hours offset by
+-- the linkshell's id, so they don't all go at once), a look for an endgame NM
+-- that's up or due - nothing called if none is. Not within NM_HUNT_CLEAR_SEC
+-- of a night (that's the night's). (Asked for 2026-11-19: "much more common,
+-- look every 4 hours or so".)
+local NM_HUNT_EVERY_SEC = 4 * 3600
+local NM_HUNT_CLEAR_SEC = 2 * 3600
 
 local function slotsOf(lsId)
     local first = lsId % 7                 -- weekday 0 = Sunday
@@ -248,6 +255,32 @@ function endgame.sessions(lsId, now, n)
             end
         end
     end
+    -- The NM hunts in between.
+    local nights = {}
+    for _, x in ipairs(list) do
+        table.insert(nights, x.at)
+    end
+    if oneAt > 0 then
+        table.insert(nights, oneAt)
+    end
+    local offset = (lsId % 4) * 3600 + (lsId % 2) * 1800
+    local base   = os.time({ year = t.year, month = t.month, day = t.day, hour = 0, min = 0, sec = 0 }) + offset
+    for k = 0, math.floor(2 * 86400 / NM_HUNT_EVERY_SEC) do
+        local at = base + k * NM_HUNT_EVERY_SEC
+        if at > done and at + SESSION_WINDOW_SEC > now then
+            local clear = true
+            for _, nightAt in ipairs(nights) do
+                if math.abs(at - nightAt) < NM_HUNT_CLEAR_SEC then
+                    clear = false
+                    break
+                end
+            end
+            if clear then
+                table.insert(list, { at = at, plan = endgame.PLANS.NM, hunt = true })
+            end
+        end
+    end
+
     table.sort(list, function(a, b) return a.at < b.at end)
     while #list > n do
         table.remove(list)
@@ -294,9 +327,18 @@ function endgame.call(charId, at, main, sub)
     replanPaladin(charId)
 end
 
+local STALE_CALL_SEC = 6 * 3600
+
 function endgame.callOf(charId)
     local at = GetServerVariable('WB_LSC_' .. charId)
     if at == 0 then
+        return nil
+    end
+
+    -- Long past its start: an event lost to a map restart (endgame.active is
+    -- memory, the call is a server var) - not a call any more.
+    if GetSystemTime() > at + STALE_CALL_SEC then
+        endgame.release(charId)
         return nil
     end
 
@@ -326,7 +368,7 @@ function endgame.allies(a, b)
         return false
     end
 
-    local la, lb = xi.worldbots.linkshell.info(a), xi.worldbots.linkshell.info(b)
+    local la, lb = xi.worldbots.linkshell.endgameInfo(a), xi.worldbots.linkshell.endgameInfo(b)
     if la == nil or lb == nil then
         return false
     end
@@ -358,7 +400,7 @@ function endgame.alliesOf(lsId)
     local out = {}
     local last = GetServerVariable('WB_LS_NEXT') - 1
     for other = 1, last do
-        if other ~= lsId and xi.worldbots.linkshell.info(other) and endgame.allies(lsId, other) then
+        if other ~= lsId and xi.worldbots.linkshell.endgameInfo(other) and endgame.allies(lsId, other) then
             table.insert(out, other)
         end
     end
@@ -370,15 +412,41 @@ end
 -- Upkeep (from worldbots.lua's zone tick, every MANAGE_SEC)
 -----------------------------------
 
+-- Who runs the linkshell right now: its leader if online, else its most
+-- ambitious officer online (GrandCompass's 21:00 night sat idle with King
+-- Arthro ready and fourteen who could go, because Raubahn was offline). nil:
+-- neither is on.
+function endgame.actingLeader(lsId, info)
+    info = info or xi.worldbots.linkshell.endgameInfo(lsId)
+    if info == nil then
+        return nil
+    end
+    local leader = GetPlayerByID(info.leader)
+    if leader then
+        return leader
+    end
+    local best, bestAmbition = nil, -1
+    for _, charId in ipairs(info.members) do
+        local member = GetPlayerByID(charId)
+        if member and xi.worldbots.linkshell.rank(charId, xi.worldbots.linkshell.ENDGAME) == 'officer' then
+            local ambition = xi.worldbots.relations and xi.worldbots.relations.trait(member, 'competitive') or 0
+            if ambition > bestAmbition then
+                best, bestAmbition = member, ambition
+            end
+        end
+    end
+    return best
+end
+
 -- The leader (online) marks HNM members: any main at HNM_LEVEL. A member no
 -- longer qualifying (a main de-levelled - it happens) loses the mark.
 local function markHnms(lsId, now)
-    local info = xi.worldbots.linkshell.info(lsId)
+    local info = xi.worldbots.linkshell.endgameInfo(lsId)
     if info == nil then
         return
     end
 
-    local leader = GetPlayerByID(info.leader)
+    local leader = endgame.actingLeader(lsId, info) -- (an officer stands in)
     for _, charId in ipairs(info.members) do
         if GetPlayerByID(charId) then
             local hnm  = endgame.mainLevel(charId) >= HNM_LEVEL
@@ -416,6 +484,8 @@ end
 -- and ends when the camp or the run does (or after EVENT_MAX_SEC).
 -----------------------------------
 local TICK_SEC       = 20
+local RAISE_CHECK_SEC = 5 * 60    -- a member with a Sky NM's pop items: looked for this often
+local raiseAt        = {}
 local DYNAMIS_SEC    = 3600
 endgame.dynaMembers = endgame.dynaMembers or {} -- charId -> { key, zone, untilAt }: in a Dynamis run
 local DECIDE_SEC     = 15 * 60
@@ -453,13 +523,13 @@ endgame.NMS =
     { key = 'roc',         name = 'Roc',         zone = 'SAUROMUGUE_CHAMPAIGN', mob = 'ROC',         drops = { 'Dryad Staff', 'Crimson Blade' },                    wants = nil,   size = { 6, 6 }, hnm = true, minLevel = 70, gear = 55 },
     { key = 'serket',      name = 'Serket',      zone = 'GARLAIGE_CITADEL',     mob = 'SERKET',      drops = { 'Serket Ring', 'Triple Dagger', 'Serket Shield' },   wants = nil,   size = { 6, 6 }, hnm = true, minLevel = 70, gear = 55 },
     { key = 'guivre',      name = 'Guivre',      zone = 'KUFTAL_TUNNEL',        mob = 'GUIVRE',      drops = {}, --[[ (Zahak's Mail / Black Tathlum aren't in its loot here) ]] wants = MELEE, size = { 6, 6 }, hnm = true, minLevel = 75, gear = 62 },
-    { key = 'charybdis',   name = 'Charybdis',   zone = 'SEA_SERPENT_GROTTO',   mob = 'CHARYBDIS',   drops = { 'Joyeuse' },                                                     wants = nil,   size = { 3, 6 }, minLevel = 70 }, -- (3-6 at 70+ manage it - not an HNM)
+    { key = 'charybdis',   name = 'Charybdis',   zone = 'SEA_SERPENT_GROTTO',   mob = 'CHARYBDIS',   drops = { 'Joyeuse' },                                                     wants = nil,   size = { 3, 6 }, minLevel = 70, tank = true }, -- (3-6 at 70+ manage it - not an HNM; a tank all the same: its barrage of hits)
     { key = 'simurgh',     name = 'Simurgh',     zone = 'ROLANBERRY_FIELDS',    mob = 'SIMURGH',     drops = { 'Arcana Breaker', 'Trotter Boots' },                                                     wants = nil,   size = { 6, 6 }, hnm = true, minLevel = 70, gear = 55 },
     -- The big three: an alliance of 18 at 75 in good gear (listed with their
     -- timers; not run until events take alliances). hq: the HQ form that can
     -- pop in its place.
-    { key = 'adamantoise', name = 'Adamantoise', zone = 'VALLEY_OF_SORROWS',    mob = 'ADAMANTOISE', hq = 'ASPIDOCHELONE', drops = { 'Sipar', 'Heavy Cuirass' },                            wants = nil,   size = { 18, 18 }, hnm = true, alliance = true, minLevel = 75, gear = 62 },
-    { key = 'behemoth',    name = 'Behemoth',    zone = 'BEHEMOTHS_DOMINION',   mob = 'BEHEMOTH',    hq = 'KING_BEHEMOTH', drops = { 'Defending Ring', 'Pixie Earring' }, --[[ (King Behemoth's) ]]                            wants = nil,   size = { 18, 18 }, hnm = true, alliance = true, minLevel = 75, gear = 62,
+    { key = 'adamantoise', name = 'Adamantoise', zone = 'VALLEY_OF_SORROWS',    mob = 'ADAMANTOISE', hq = 'ASPIDOCHELONE', drops = { 'Sipar', 'Heavy Cuirass' },                            wants = nil,   size = { 12, 18 }, hnm = true, alliance = true, minLevel = 75, gear = 62 },
+    { key = 'behemoth',    name = 'Behemoth',    zone = 'BEHEMOTHS_DOMINION',   mob = 'BEHEMOTH',    hq = 'KING_BEHEMOTH', drops = { 'Defending Ring', 'Pixie Earring' }, --[[ (King Behemoth's) ]]                            wants = nil,   size = { 12, 18 }, hnm = true, alliance = true, minLevel = 75, gear = 62,
       -- (Kick Out: its tail, on anyone behind it - the tank in front, everyone
       -- else on its flanks; Wild Horn / Shock Wave: cones on its target, the tank)
       -- (King Behemoth's Meteor: an area round its target - who it's aimed at
@@ -473,7 +543,7 @@ endgame.NMS =
       -- (rearGroup); for Meteor, whoever it's aimed at - tank too - runs out
       -- the front, clear of everyone, and comes back (dodgeTank).
       frontTank = true, flanks = true, frontAngle = 0, dodgeCast = true, dodgeTank = true, rearGroup = true, tankBlast = 25, soak = true, cautious = true },
-    { key = 'fafnir',      name = 'Fafnir',      zone = 'DRAGONS_AERY',         mob = 'FAFNIR',      hq = 'NIDHOGG',       drops = { 'Ridill', 'Balmung', 'Hrotti', 'Aegishjalmr', 'Andvaranauts' },                            wants = nil,   size = { 18, 18 }, hnm = true, alliance = true, minLevel = 75, gear = 62,
+    { key = 'fafnir',      name = 'Fafnir',      zone = 'DRAGONS_AERY',         mob = 'FAFNIR',      hq = 'NIDHOGG',       drops = { 'Ridill', 'Balmung', 'Hrotti', 'Aegishjalmr', 'Andvaranauts' },                            wants = nil,   size = { 12, 18 }, hnm = true, alliance = true, minLevel = 75, gear = 62,
       frontTank = true, flanks = true, frontAngle = 55 },
       -- (no_turn: a target anywhere but its front half draws Spike Flail,
       -- which hits everyone behind it. Dragon Breath is a cone: full damage
@@ -483,6 +553,85 @@ endgame.NMS =
     -- waits on the weather (weather = the element it needs).
     { key = 'king_vinegarroon', name = 'King Vinegarroon', zone = 'WESTERN_ALTEPA_DESERT', mob = 'KING_VINEGARROON', drops = { "Ace's Helm" }, wants = nil, size = { 6, 6 }, hnm = true, minLevel = 75, gear = 62,
       weather = xi.element.EARTH },
+
+    -- The Sky (asked for 2026-11-25: "run it alongside sky pops and the NM
+    -- hierarchy"): a hierarchy. The gem and stone NMs (feeders) drop the pop
+    -- items for the four Gods; the Gods' seals pop Kirin.
+    --   pops   xi.item keys traded at its ??? - taken at the start from
+    --          whichever members of the team hold them (endgame.popAtLaunch);
+    --          the ??? is the zone's npc key qm, else the one whose script
+    --          pops it (npcUtil.popFromQM - GetBotForcedPops)
+    --   gives  the pop item it drops; feeds: the God (or Kirin) it's for -
+    --          members after that God's drops are keen on its feeders too,
+    --          until the linkshell holds what it gives (keenFor)
+    --   fetch  a pop item the team picks up first, from a ??? (Curtana: one
+    --          in Ve'Lugannon Palace that moves every 2-3 hours)
+    --   chain  more of it come up as each dies (the Ollas: Pequena, Media,
+    --          Grande - the stone is Grande's): the event goes on to the last
+    --   phIds  offsets of the mobs whose deaths can bring it up (Steam
+    --          Cleaner: a tenth of the Detectors in eight rooms); popVar its
+    --          cool-down (a server variable: the time it can next come)
+    { key = 'byakko', name = 'Byakko', zone = 'RUAUN_GARDENS', mob = 'BYAKKO', sky = true, hnm = true,
+      pops = { 'GEM_OF_THE_WEST', 'AUTUMNSTONE' }, gives = 'SEAL_OF_BYAKKO', feeds = 'kirin',
+      drops = { "Byakko's Haidate", "Byakko's Axe" }, wants = nil, size = { 6, 6 }, minLevel = 75, gear = 62 },
+    { key = 'genbu', name = 'Genbu', zone = 'RUAUN_GARDENS', mob = 'GENBU', sky = true, hnm = true,
+      pops = { 'GEM_OF_THE_NORTH', 'WINTERSTONE' }, gives = 'SEAL_OF_GENBU', feeds = 'kirin',
+      drops = { "Genbu's Shield", "Genbu's Kabuto" }, wants = nil, size = { 6, 6 }, minLevel = 75, gear = 62 },
+    { key = 'seiryu', name = 'Seiryu', zone = 'RUAUN_GARDENS', mob = 'SEIRYU', sky = true, hnm = true,
+      pops = { 'GEM_OF_THE_EAST', 'SPRINGSTONE' }, gives = 'SEAL_OF_SEIRYU', feeds = 'kirin',
+      drops = { "Seiryu's Sword", "Seiryu's Kote" }, wants = nil, size = { 6, 6 }, minLevel = 75, gear = 62 },
+    { key = 'suzaku', name = 'Suzaku', zone = 'RUAUN_GARDENS', mob = 'SUZAKU', sky = true, hnm = true,
+      pops = { 'GEM_OF_THE_SOUTH', 'SUMMERSTONE' }, gives = 'SEAL_OF_SUZAKU', feeds = 'kirin',
+      drops = { "Suzaku's Sune-Ate", "Suzaku's Scythe" }, wants = nil, size = { 6, 6 }, minLevel = 75, gear = 62 },
+    -- (An alliance of 18, like the big three: listed, not run yet.)
+    { key = 'kirin', name = 'Kirin', zone = 'THE_SHRINE_OF_RUAVITAU', mob = 'KIRIN', qm = 'KIRIN_QM', sky = true, hnm = true, alliance = true,
+      pops = { 'SEAL_OF_GENBU', 'SEAL_OF_SEIRYU', 'SEAL_OF_BYAKKO', 'SEAL_OF_SUZAKU' },
+      drops = { "Kirin's Pole", "Kirin's Osode" }, wants = nil, size = { 18, 18 }, minLevel = 75, gear = 62,
+      -- (its Gods, called every 3-5 minutes: mob ids Kirin +1..+4 - worldbots_strategy.lua's add phase)
+      adds = { 1, 2, 3, 4 },
+      -- (they die with it - dieWithOwner: an off-tank keeps each one busy away
+      -- from the group, everyone else stays on Kirin; killing them cost more
+      -- deaths than Kirin did)
+      addMode = 'hybrid',
+      -- (casters and healers at its rear sides, not its back with the melee:
+      -- when a melee takes hate it turns round and Heat Breath swept the whole
+      -- back row - 2026-11-27)
+      casterSides = 105,
+      -- (every swing feeds its TP - Kirin breathed over and over with a dozen
+      -- on it: a few at a time, in turns, and breathers for the healers' MP)
+      -- (TP burn, 2026-11-26: its regain makes its moves come whatever the
+      -- melee do - every damage dealer on it, no calms; a breather only when
+      -- the healers' MP is really low)
+      -- (a zerg, 2026-11-27: "the party are very quick to get it down to
+      -- 30-40 but lose steam very quickly... the melee should just be able to
+      -- full engage" - no hate thresholds, back-offs or breathers; the tanks
+      -- keep hate with everything they have, every recast)
+      zerg = true, noCalm = true,
+      -- (hate held by a tank or nobody swings: every jump off the tank, the
+      -- melee step back till it has it again - as at King Behemoth; the
+      -- breather from the healers at 45 pct MP; Barfira against Heat Breath)
+      -- (its spells: Stone V, Stonega IV, Quake, Rasp, Sleepga - Barstonra and
+      -- Barsleepra, as linkshells did; Heat Breath is capped at 500)
+      barElement = 'EARTH', barStatus = 'SLEEP' },
+    -- The feeders.
+    { key = 'despot', name = 'Despot', zone = 'RUAUN_GARDENS', mob = 'DESPOT', sky = true, tank = true, -- (popped from its placeholders)
+      gives = 'GEM_OF_THE_WEST', feeds = 'byakko', drops = { 'Scarecrow Scythe' }, wants = nil, size = { 6, 6 }, minLevel = 75, gear = 55 },
+    { key = 'ullikummi', name = 'Ullikummi', zone = 'THE_SHRINE_OF_RUAVITAU', mob = 'ULLIKUMMI', sky = true, tank = true,
+      pops = { 'CHUNK_OF_DIORITE' }, gives = 'AUTUMNSTONE', feeds = 'byakko', drops = { 'Ulfhedinn Axe' }, wants = nil, size = { 6, 6 }, minLevel = 75, gear = 55 },
+    { key = 'zipacna', name = 'Zipacna', zone = 'VELUGANNON_PALACE', mob = 'ZIPACNA', sky = true, tank = true,
+      gives = 'GEM_OF_THE_NORTH', feeds = 'genbu', drops = { 'Ushikirimaru' }, wants = nil, size = { 6, 6 }, minLevel = 75, gear = 55 },
+    { key = 'olla', name = 'the Ollas', zone = 'THE_SHRINE_OF_RUAVITAU', mob = 'OLLAS_OFFSET', qm = 'OLLAS_QM', chain = 2, sky = true, tank = true,
+      pops = { 'FLASK_OF_ROMAEVE_SPRING_WATER' }, gives = 'WINTERSTONE', feeds = 'genbu', drops = { 'Skofnung' }, wants = nil, size = { 4, 6 }, minLevel = 75, gear = 55 },
+    { key = 'steam_cleaner', name = 'Steam Cleaner', zone = 'VELUGANNON_PALACE', mob = 'STEAM_CLEANER', sky = true, tank = true,
+      phIds = { -26, -24, -22, -20, -18, -16, -14, -12 }, popVar = '[POP]SteamCleaner',
+      gives = 'GEM_OF_THE_EAST', feeds = 'seiryu', drops = { 'Indra Katars' }, wants = nil, size = { 6, 6 }, minLevel = 75, gear = 55 },
+    { key = 'mother_globe', name = 'Mother Globe', zone = 'THE_SHRINE_OF_RUAVITAU', mob = 'MOTHER_GLOBE', sky = true, tank = true,
+      gives = 'SPRINGSTONE', feeds = 'seiryu', drops = { 'Shiranui' }, wants = nil, size = { 6, 6 }, minLevel = 75, gear = 55 },
+    { key = 'brigandish_blade', name = 'Brigandish Blade', zone = 'VELUGANNON_PALACE', mob = 'BRIGANDISH_BLADE', sky = true, tank = true,
+      pops = { 'CURTANA' }, fetch = { item = 'CURTANA', npc = 'QM1' },
+      gives = 'GEM_OF_THE_SOUTH', feeds = 'suzaku', drops = {}, wants = nil, size = { 6, 6 }, minLevel = 75, gear = 55 },
+    { key = 'faust', name = 'Faust', zone = 'THE_SHRINE_OF_RUAVITAU', mob = 'FAUST', mobId = 17506370, sky = true, tank = true, -- (not in the zone's IDs.lua)
+      gives = 'SUMMERSTONE', feeds = 'suzaku', drops = { 'Tonbo-Giri' }, wants = nil, size = { 6, 6 }, minLevel = 75, gear = 55 },
 }
 
 -- Whether an NM's weather is on in its zone now (true for one that needs none).
@@ -502,7 +651,7 @@ end
 -- on that job (endgame.gearLevel: the average level of what it wears - a
 -- level 75 in level 50 gear is a level 50 in a fight). Guivre (84) takes a
 -- full party of 75s in decent gear.
-endgame.FEAS = { OK = 0, BUSY = 1, ALLIANCE = 2, LEVELS = 3, GEAR = 4, TEAM = 5, NOT_DUE = 6, UNREACHABLE = 7, GIL = 8 }
+endgame.FEAS = { OK = 0, BUSY = 1, ALLIANCE = 2, LEVELS = 3, GEAR = 4, TEAM = 5, NOT_DUE = 6, UNREACHABLE = 7, GIL = 8, POPS = 9 }
 
 -- Gear level: the average required level of what it wears in the slots that
 -- count (weapon, armour, accessories - an empty slot counts 0), kept per job
@@ -549,6 +698,7 @@ local NEED_BY_ROLE = { tank = 'shadows', healer = 'mp', support = 'refresh', dam
 endgame.active   = endgame.active or {}   -- lsId -> the event in hand
 endgame.cooldown = endgame.cooldown or {} -- lsId -> { key -> until }
 endgame.decideAt = endgame.decideAt or {} -- lsId -> next decision time
+endgame.shortLoggedAt = endgame.shortLoggedAt or {} -- lsId -> when it may next say it's short of a tank / healer
 local nextTickAt = 0
 
 local function jobAbbr(job)
@@ -779,6 +929,9 @@ itemIdOf = function(name)
 end
 
 local function mobIdOf(nmDef)
+    if nmDef.mobId then
+        return nmDef.mobId
+    end
     local ok, id = pcall(function()
         return zones[xi.zone[nmDef.zone]].mob[nmDef.mob]
     end)
@@ -833,7 +986,7 @@ function endgame.busy(charId)
 end
 
 local function logLs(lsId, event, message, data, level)
-    local info = xi.worldbots.linkshell.info(lsId)
+    local info = xi.worldbots.linkshell.endgameInfo(lsId)
     local voice = info and (GetPlayerByID(info.leader) or nil)
     if voice == nil and info then
         for _, id in ipairs(info.members) do
@@ -851,19 +1004,43 @@ local function logLs(lsId, event, message, data, level)
     end
 end
 
+-- Outsiders (2026-11-26: "happy for outsiders to be included to make up
+-- numbers"): online bots in no endgame linkshell, on their own (no party,
+-- not hired, no battlefield, no call), that the shell can ask along when its
+-- own and its allies' members can't fill a team - a tank, a healer, the
+-- numbers. Picked after every member (buildTeam takes candidates in order).
+-- Cached a minute.
+local GUEST_CACHE_SEC = 60
+local guestCache = { at = 0, ids = {} }
+local function guestIds(now)
+    if now >= guestCache.at + GUEST_CACHE_SEC then
+        guestCache.at, guestCache.ids = now, {}
+        for _, b in ipairs(GetBotList and GetBotList() or {}) do
+            local bot = b.spawned and GetPlayerByID(b.charId)
+            if bot and bot:getMainLvl() >= 50 and bot:getPartySize() <= 1 and xi.worldbots.linkshell.endgameOf(b.charId) == 0 and
+               not (xi.worldbots.testers and xi.worldbots.testers.is(b.charId)) then
+                table.insert(guestCache.ids, b.charId)
+            end
+        end
+    end
+    return guestCache.ids
+end
+
 -- Who the leader can field: online members (its own and its allies') with a
--- main at `level`+, not on another run, not hired, not called elsewhere.
--- Each with their mains at that level, best first. HNM first, then standing.
+-- main at `level`+, not on another run, not hired, not called elsewhere -
+-- then outsiders to make up the numbers (guest = true). Each with their
+-- mains at that level, best first. Members: HNM first, then standing.
 local function candidates(lsId, level, now)
     local out, seen = {}, {}
     local shells = { lsId }
     for _, other in ipairs(endgame.alliesOf(lsId)) do
         table.insert(shells, other)
     end
+    table.insert(shells, 0) -- (0: the outsiders)
 
     for _, sid in ipairs(shells) do
-        local info = xi.worldbots.linkshell.info(sid)
-        for _, charId in ipairs(info and info.members or {}) do
+        local info = sid ~= 0 and xi.worldbots.linkshell.endgameInfo(sid)
+        for _, charId in ipairs(sid == 0 and guestIds(now) or (info and info.members) or {}) do
             local bot   = GetPlayerByID(charId)
             local state = bot and IsBotCharacter(charId) and xi.worldbots.internal.getState(charId, now)
             if
@@ -883,15 +1060,19 @@ local function candidates(lsId, level, now)
                     end
                 end
 
-                if #options > 0 then
+                if #options > 0 and (sid ~= 0 or bot:getPartySize() <= 1) then
                     table.sort(options, function(a, b) return a.level > b.level end)
-                    table.insert(out, { charId = charId, ls = sid, hnm = endgame.isHnm(charId), standing = endgame.standing(charId, now), options = options, bot = bot })
+                    table.insert(out, { charId = charId, ls = sid, guest = sid == 0 or nil, hnm = sid ~= 0 and endgame.isHnm(charId),
+                                        standing = sid ~= 0 and endgame.standing(charId, now) or -math.huge, options = options, bot = bot })
                 end
             end
         end
     end
 
     table.sort(out, function(a, b)
+        if (a.guest ~= nil) ~= (b.guest ~= nil) then
+            return a.guest == nil -- every member before any outsider
+        end
         if a.hnm ~= b.hnm then
             return a.hnm
         end
@@ -906,6 +1087,7 @@ end
 -- Healing a team has: a mage healer 2 (enough alone), a Dancer 1, a member
 -- subbing a healing job 1. Teams need HEAL_POINTS.
 local HEAL_POINTS = 2
+local DYNA_HEALERS = 2 -- Dynamis: healers on the team (and ready to go in), at least
 local HEAL_SUBS   = { 'DNC', 'WHM', 'RDM', 'SCH' }
 
 local function healValue(m)
@@ -1000,10 +1182,11 @@ local function buildTeam(cands, spec)
     if not fill(spec.tanks or 0, function(_, opt) return TANK_JOBS[opt.abbr] end, 'tank') then
         return nil, 'no tank'
     end
-    -- A mage healer first; with none, a Dancer (it waltzes the party - worldbots_dancer.lua).
+    -- A mage healer first; with none, a Dancer main (it waltzes the party -
+    -- worldbots_dancer.lua) - unless it must be a mage (spec.mageHealer: HNMs).
     if
         not fill(spec.healers or 0, function(_, opt) return HEALER_JOBS[opt.abbr] end, 'healer') and
-        not fill(spec.healers or 0, function(_, opt) return opt.abbr == 'DNC' end, 'healer')
+        (spec.mageHealer or not fill(spec.healers or 0, function(_, opt) return opt.abbr == 'DNC' end, 'healer'))
     then
         return nil, 'no healer'
     end
@@ -1340,6 +1523,238 @@ local function setCooldown(lsId, key, untilAt)
     endgame.cooldown[lsId][key] = untilAt
 end
 
+-----------------------------------
+-- The Sky: pop items and the hierarchy (see the Sky entries in endgame.NMS)
+-----------------------------------
+
+local function defOf(key)
+    for _, def in ipairs(endgame.NMS) do
+        if def.key == key then
+            return def
+        end
+    end
+    return nil
+end
+endgame.defOf = defOf
+
+-- Who holds an item (xi.item key): the linkshell's and its allies' online members.
+function endgame.holders(lsId, itemKey)
+    local itemId, out = xi.item[itemKey], {}
+    if itemId == nil then
+        return out
+    end
+    local shells = { lsId }
+    for _, other in ipairs(endgame.alliesOf(lsId)) do
+        table.insert(shells, other)
+    end
+    for _, sid in ipairs(shells) do
+        local info = xi.worldbots.linkshell.endgameInfo(sid)
+        for _, charId in ipairs(info and info.members or {}) do
+            local b = GetPlayerByID(charId)
+            if b and b:getItemCount(itemId) > 0 then
+                table.insert(out, charId)
+            end
+        end
+    end
+    return out
+end
+
+-- Its pop items: { [key] = holders }, and whether every one is held.
+local function popsHeld(lsId, def)
+    local by, all = {}, true
+    for _, key in ipairs(def.pops or {}) do
+        by[key] = endgame.holders(lsId, key)
+        if #by[key] == 0 then
+            all = false
+        end
+    end
+    return by, all
+end
+
+-- The ??? a pop item is picked up from (def.fetch), if it's there now.
+local function fetchNpc(def)
+    local ok, npc = pcall(function()
+        return GetNPCByID(zones[xi.zone[def.zone]].npc[def.fetch.npc])
+    end)
+    if ok and npc and npc:getStatus() == xi.status.NORMAL then
+        return npc
+    end
+    return nil
+end
+
+-- The ??? that pops it: the zone's npc key def.qm, else the one whose script pops it.
+local function popNpc(def, mobId)
+    local zid = xi.zone[def.zone]
+    if def.qm then
+        local ok, npc = pcall(function() return GetNPCByID(zones[zid].npc[def.qm]) end)
+        return ok and npc or nil
+    end
+    local ids = zones[zid]
+    for _, pop in ipairs(GetBotForcedPops and GetBotForcedPops(zid) or {}) do
+        for _, key in ipairs(pop.mobKeys) do
+            if ids and ids.mob and ids.mob[key] == mobId then
+                return GetNPCByID(pop.npcId)
+            end
+        end
+    end
+    return nil
+end
+
+local function itemLabel(itemId)
+    local it = GetItemByID(itemId)
+    return it and (string.gsub(it:getName(), '_', ' ')) or tostring(itemId)
+end
+
+-- Picks up the item at a fetch ??? (Curtana) as the ??? itself does: the
+-- item to by, the ??? gone for 2-3 hours and back somewhere else.
+local function pickUp(by, def, npc)
+    local itemId = xi.item[def.fetch.item]
+    by:addItem(itemId)
+    local zid   = xi.zone[def.zone]
+    local spots = zones[zid].positions and zones[zid].positions.curtana
+    if spots and #spots > 0 then
+        npc:setPos(unpack(spots[math.random(1, #spots)]))
+    end
+    npc:hideNPC(60 * 60 * math.random(2, 3))
+end
+
+-- A Sky NM's item to fetch for a mob (worldbots_nm.lua 'fetch'): { npc, x, y, z }
+-- while its ??? is out, else nil.
+function endgame.fetchFor(mobId)
+    for _, def in ipairs(endgame.NMS) do
+        if def.fetch and mobIdOf(def) == mobId then
+            local npc = fetchNpc(def)
+            return npc and { npcId = npc:getID(), x = npc:getXPos(), y = npc:getYPos(), z = npc:getZPos(), key = def.key } or nil
+        end
+    end
+    return nil
+end
+
+-- Picked up by bot at the ??? (within reach): true if it got the item.
+function endgame.fetchAt(bot, mobId)
+    for _, def in ipairs(endgame.NMS) do
+        if def.fetch and mobIdOf(def) == mobId then
+            local npc = fetchNpc(def)
+            if npc and bot:checkDistance(npc) <= 6 and bot:getFreeSlotsCount() > 0 then
+                pickUp(bot, def, npc)
+                xi.worldbots.log.event(bot, xi.worldbots.log.NOTABLE, 'item', 'sky_fetched',
+                    string.format('%s picked up the %s', bot:getName(), itemLabel(xi.item[def.fetch.item])), { item_id = xi.item[def.fetch.item] })
+                return true
+            end
+        end
+    end
+    return false
+end
+
+-- Keen on a Sky NM: after its own drops, or - while the linkshell hasn't
+-- enough of what it gives - after the drops of what it's for: a Monk after
+-- Byakko's Haidate is keen on Despot and Ullikummi; anyone after Kirin's
+-- drops is keen on all four Gods (asked for 2026-11-25: "all 4 need to be
+-- killed and the pop items brought to kirin... ideally, multiple kirin sets
+-- will be farmed before kirin is taken on" - KIRIN_SETS of each seal), and
+-- through them on their feeders.
+local KIRIN_SETS = 3
+endgame.KIRIN_SETS = KIRIN_SETS
+
+local function keenFor(bot, def, held)
+    if #(def.drops or {}) > 0 and lacksDrops(bot, def) then
+        return true
+    end
+    if def.feeds and not held then
+        local up = defOf(def.feeds)
+        if up and lacksDrops(bot, up) then
+            return true
+        end
+        -- (a feeder: wanted for its God's sake when that God is wanted for Kirin's)
+        local top = up and up.feeds and defOf(up.feeds)
+        return top ~= nil and lacksDrops(bot, top)
+    end
+    return false
+end
+
+-- Does the linkshell hold enough of what this Sky NM gives? (A God's seal:
+-- KIRIN_SETS of them; a gem or a stone: one - its God pops with it.)
+local function givesHeld(lsId, def)
+    if not def.gives then
+        return false
+    end
+    return #endgame.holders(lsId, def.gives) >= (def.feeds == 'kirin' and KIRIN_SETS or 1)
+end
+
+-- The start of a Sky fight, the team gathered at it: the item to fetch
+-- picked up first (Curtana), then its pop items taken from whoever holds
+-- them and traded at its ??? - the NM up, claimed by the leader.
+function endgame.popAtLaunch(ev, ids, now)
+    local def = nmDef(ev) or ev.def
+    local mob = GetMobByID(ev.mobId)
+    if mob == nil then
+        return false, 'no such NM'
+    end
+    if mob:isSpawned() then
+        return true -- (up already: on with it)
+    end
+
+    local zid    = xi.zone[def.zone]
+    local leader = GetPlayerByID(ids[1])
+    if leader == nil or leader:getZoneID() ~= zid then
+        return false, 'the team was not there to pop it'
+    end
+
+    local function present(id)
+        local b = GetPlayerByID(id)
+        return b and b:getZoneID() == zid and not b:isDead() and b or nil
+    end
+
+    if ev.fetch and def.fetch then
+        local npc, by = fetchNpc(def), nil
+        for _, id in ipairs(ids) do
+            local b = present(id)
+            if npc and b and b:checkDistance(npc) <= 15 and b:getFreeSlotsCount() > 0 then
+                by = b
+                break
+            end
+        end
+        if by == nil then
+            return false, 'the ' .. itemLabel(xi.item[def.fetch.item]) .. ' was gone'
+        end
+        pickUp(by, def, npc)
+        logLs(ev.lsId, 'ls_fetched', string.format('%s picked up the %s', by:getName(), itemLabel(xi.item[def.fetch.item])),
+            { charid = by:getID(), item_id = xi.item[def.fetch.item] })
+    end
+
+    local npc = popNpc(def, ev.mobId)
+    if npc == nil then
+        return false, 'its ??? was not found'
+    end
+    local take = {}
+    for _, key in ipairs(def.pops) do
+        local itemId, from = xi.item[key], nil
+        for _, id in ipairs(ids) do
+            local b = present(id)
+            if b and b:getItemCount(itemId) > 0 then
+                from = b
+                break
+            end
+        end
+        if from == nil then
+            return false, 'nobody there had the ' .. itemLabel(itemId)
+        end
+        table.insert(take, { bot = from, itemId = itemId })
+    end
+
+    if not npcUtil.popFromQM(leader, npc, ev.mobId, { claim = true }) then
+        return false, ev.label .. ' would not pop'
+    end
+    local names = {}
+    for _, t in ipairs(take) do
+        t.bot:delItem(t.itemId, 1)
+        table.insert(names, itemLabel(t.itemId))
+    end
+    logLs(ev.lsId, 'ls_popped', string.format('%s traded the %s at the ??? - %s popped', leader:getName(), table.concat(names, ' and the '), ev.label),
+        { key = def.key, charid = leader:getID() }, xi.worldbots.log.MILESTONE)
+    return true
+end
+
 -- The leader's options, scored: { kind, key, score, team, def/entry, label }.
 local function options(lsId, now, plan)
     local P = endgame.PLANS
@@ -1362,9 +1777,12 @@ local function options(lsId, now, plan)
         -- Members up to it: the level it takes on the job they'd bring, and
         -- the gear for it (a job's gear level is known once it's played it).
         local fcands, lowLv, lowGear = {}, 0, 0
+        local gated = def.sky and xi.worldbots.quests and xi.zone[def.zone]
         for _, c in ipairs(cands) do
             local opts = {}
-            for _, o in ipairs(c.options) do
+            -- (the Sky: only members through Zilart's The Gate of the Gods - worldbots_quests.lua)
+            local barred = gated and not xi.worldbots.quests.mayEnter(c.bot, gated)
+            for _, o in ipairs(barred and {} or c.options) do
                 if o.level < (def.minLevel or 0) then
                     lowLv = lowLv + 1
                 elseif (def.gear or 0) > 0 and endgame.gearLevel(c.bot, o.job) < def.gear then
@@ -1383,22 +1801,92 @@ local function options(lsId, now, plan)
             end
         end
 
+        -- Its pop items: held by the linkshell's members (or the one to
+        -- fetch is there to pick up) - the holders first in line for the
+        -- team, as they bring them.
+        local popsBy, popsAll, fetching = nil, true, false
+        if def.pops then
+            popsBy, popsAll = popsHeld(lsId, def)
+            if not popsAll and def.fetch and #def.pops == 1 and def.pops[1] == def.fetch.item and fetchNpc(def) then
+                popsAll, fetching = true, true
+            end
+            if popsAll and not fetching then
+                local isHolder, first, rest = {}, {}, {}
+                for _, held in pairs(popsBy) do
+                    for _, id in ipairs(held) do
+                        isHolder[id] = true
+                    end
+                end
+                for _, c in ipairs(fcands) do
+                    table.insert(isHolder[c.charId] and first or rest, c)
+                end
+                for _, c in ipairs(rest) do
+                    table.insert(first, c)
+                end
+                fcands = first
+            end
+        end
+        local held = givesHeld(lsId, def)
+        local function keen(bot)
+            if def.sky then
+                return keenFor(bot, def, held)
+            end
+            return lacksDrops(bot, def)
+        end
+
         if mobId == nil then
             feas[i].code = F.UNREACHABLE
-        elseif def.alliance then
-            feas[i].code = F.ALLIANCE
+        -- (An alliance NM - an HNM, Kirin: held back until 2026-11-26, now
+        -- run like the rest, its team as many as it takes - with allies'
+        -- members and outsiders making up the numbers: candidates.)
         elseif onCooldown(lsId, def.key, now) or takenByOther(lsId, def.key) then
             feas[i].code = F.BUSY
         elseif #fcands < def.size[1] and (lowLv > 0 or lowGear > 0) then
             feas[i].code = lowGear > lowLv and F.GEAR or F.LEVELS
+        elseif not popsAll then
+            feas[i].code = F.POPS
         end
         if feas[i].code == F.OK then
             local wants = wantsSet(def.wants)
             local minSize = def.size[1]
-            local team = buildTeam(fcands, {
-                min = def.size[1], max = def.size[2], healers = 1, healPoints = def.hnm and HNM_HEAL_POINTS or HEAL_POINTS, wants = wants,
-                benefits = function(c) return lacksDrops(c.bot, def) end,
+            -- An HNM: a tank and a mage healer. The rest (King Arthro...): no
+            -- tank needed unless it says so (def.tank - Charybdis: its barrage
+            -- of hits wiped GrandCompass's tankless team), and a Dancer main will do as the
+            -- healer (never a Dancer sub - that's extra healing in a pinch, not
+            -- the healer). GrandCompass took King Arthro with a Dancer, a
+            -- healing automaton and four melee - no deaths.
+            -- (An alliance: a tank for every nine, a mage healer to each party of six.)
+            local tanks   = (def.hnm or def.tank) and 1 or 0
+            local healers = 1
+            if def.alliance then
+                tanks   = math.max(tanks, math.ceil(def.size[1] / 9))
+                healers = math.ceil(def.size[1] / 6)
+            end
+            local team, why = buildTeam(fcands, {
+                min = def.size[1], max = def.size[2], tanks = tanks, healers = healers, mageHealer = def.hnm or nil,
+                healPoints = def.alliance and (healers * 2 + 1) or (def.hnm and HNM_HEAL_POINTS or HEAL_POINTS), wants = wants,
+                benefits = function(c) return keen(c.bot) end,
             })
+            if team == nil then
+                feas[i].why = why
+            end
+            -- (Every pop item with someone on the team.)
+            if team and popsBy and not fetching then
+                local onTeam = {}
+                for _, m in ipairs(team) do
+                    onTeam[m.charId] = true
+                end
+                for _, holders in pairs(popsBy) do
+                    local any = false
+                    for _, id in ipairs(holders) do
+                        any = any or onTeam[id] == true
+                    end
+                    if not any then
+                        team, feas[i].code, feas[i].why = nil, F.TEAM, 'pop holder busy'
+                        break
+                    end
+                end
+            end
             -- One they can walk to (Charybdis's grotto is a boat ride away:
             -- the zone graph has no way there, so it's never picked) - and
             -- one that will be there for them: up and unclaimed, due back
@@ -1418,13 +1906,20 @@ local function options(lsId, now, plan)
                     if due > NM_DUE_SEC then
                         team, feas[i] = nil, { code = F.NOT_DUE, due = due } -- (its placeholders aren't back yet)
                     end
+                elseif def.pops then
+                    -- (popped at the start with its items: there when they are)
+                elseif def.phIds then
+                    local due = def.popVar and math.max(0, GetServerVariable(def.popVar) - now) or 0
+                    if due > NM_DUE_SEC then
+                        team, feas[i] = nil, { code = F.NOT_DUE, due = due } -- (its cool-down)
+                    end
                 elseif t.respawnSec and t.respawnSec >= 0 then
                     if t.respawnSec > NM_DUE_SEC then
                         team, feas[i] = nil, { code = F.NOT_DUE, due = t.respawnSec }
                     elseif not weatherOn(def) then
                         team, feas[i] = nil, { code = F.NOT_DUE } -- (its window's open, but not its weather)
                     end
-                elseif not (def.phRange or t.lottery) then
+                elseif not (def.phRange or t.lottery or (xi.worldbots.nm.placeholdersOf and #xi.worldbots.nm.placeholdersOf(mobId) > 0)) then
                     team, feas[i].code = nil, F.UNREACHABLE -- no telling when (a scripted pop it can't do)
                 end
 
@@ -1441,15 +1936,19 @@ local function options(lsId, now, plan)
                 feas[i].code = F.TEAM -- (not enough of them, or not enough healing)
             end
             if team and planWants(def.hnm and P.HNM or P.NM) then
-                local keen = 0
+                local keenCount = 0
                 for _, m in ipairs(team) do
                     local c = GetPlayerByID(m.charId)
-                    if c and (wants == nil or wants[m.abbr]) and lacksDrops(c, def) then
-                        keen = keen + 1
+                    if c and (wants == nil or wants[m.abbr]) and keen(c) then
+                        keenCount = keenCount + 1
                     end
                 end
-                if keen > 0 then
-                    table.insert(out, { kind = endgame.EVENTS.NM, key = def.key, score = 10 * keen + #team, team = team, def = def, mobId = mobId, label = def.name, minSize = minSize })
+                if keenCount > 0 then
+                    -- Its pop items in hand: a member raises it now (endgame.tick),
+                    -- and it comes first on a night.
+                    local raised = def.pops ~= nil and not fetching or nil
+                    table.insert(out, { kind = endgame.EVENTS.NM, key = def.key, score = 10 * keenCount + #team + (raised and 40 or 0), team = team, def = def,
+                        mobId = mobId, label = def.name, minSize = minSize, raised = raised, fetch = fetching or nil, popsBy = popsBy })
                 end
             end
         end
@@ -1478,11 +1977,14 @@ local function options(lsId, now, plan)
         end
     end
 
-    -- Tier 2: Dynamis - any group of DYNA_MIN+, a healer per six; the
-    -- hourglass is bought with gil they pool. Worth more with a relic waiting.
+    -- Tier 2: Dynamis - any group of DYNA_MIN+, with DYNA_HEALERS sources
+    -- of healing (a tank can wait: they pull one at a time; healing can't -
+    -- GrandCompass went into Dynamis-Jeuno with one, a Red Mage, who died two
+    -- minutes in); the hourglass is bought with gil they pool. Worth more
+    -- with a relic waiting.
     feas.dynamis = onCooldown(lsId, 'dynamis', now) and F.BUSY or F.OK
     if not onCooldown(lsId, 'dynamis', now) then
-        local team = buildTeam(cands, { min = DYNA_MIN, max = DYNA_MAX, healers = 1 })
+        local team = buildTeam(cands, { min = DYNA_MIN, max = DYNA_MAX, healers = DYNA_HEALERS })
         feas.dynamis = team and F.OK or F.TEAM
         if team then
             local gil = endgame.bank(lsId).gil
@@ -1543,6 +2045,8 @@ local function publishBoard(now)
         elseif def.phRange and mobId then
             local d = placeholdersDueIn(def, mobId) or 0
             st, due = d > 0 and 3 or 4, d > 0 and now + d or 0
+        elseif def.pops then
+            st = 7 -- (popped with its items)
         elseif mob then
             local r = mob:getRespawnTime() or 0
             if r > 0 then
@@ -1556,6 +2060,8 @@ local function publishBoard(now)
     end
 end
 
+local FEAS_PER_VAR = 7
+
 local function publishFeasibility(lsId, now, night)
     if now < (feasAt[lsId] or 0) then
         return
@@ -1563,12 +2069,15 @@ local function publishFeasibility(lsId, now, night)
     feasAt[lsId] = now + 300
     local list, _, feas = options(lsId, now, endgame.PLANS.ANY)
     local F = endgame.FEAS
-    local packed = 0
-    for i = #endgame.NMS, 1, -1 do
-        packed = packed * 8 + ((feas and feas[i] and feas[i].code) or F.TEAM)
+    -- (4 bits a code, 7 to a variable: EGF, EGF2, EGF3... Stored + 1: a
+    -- server variable set to 0 is deleted, and 0 is "can".)
+    for chunk = 1, math.ceil(#endgame.NMS / FEAS_PER_VAR) do
+        local packed = 0
+        for i = math.min(#endgame.NMS, chunk * FEAS_PER_VAR), (chunk - 1) * FEAS_PER_VAR + 1, -1 do
+            packed = packed * 16 + ((feas and feas[i] and feas[i].code) or F.TEAM)
+        end
+        setIfChanged(lsVar(lsId, chunk == 1 and 'EGF' or ('EGF' .. chunk)), packed + 1)
     end
-    -- (Stored + 1: a server variable set to 0 is deleted, and 0 is "can".)
-    setIfChanged(lsVar(lsId, 'EGF'), packed + 1)
     setIfChanged(lsVar(lsId, 'EGKS'), (feas and feas.ksnm or F.TEAM) + 1)
     setIfChanged(lsVar(lsId, 'EGDYN'), (feas and feas.dynamis or F.TEAM) + 1)
 
@@ -1596,7 +2105,7 @@ local function publishFeasibility(lsId, now, night)
                 SetServerVariable(lsVar(lsId, 'NPLAN_AT'), night.at)
                 SetServerVariable(lsVar(lsId, 'NPLAN'), plan)
                 posted[lsId] = nil -- (re-posted with it)
-                local info = xi.worldbots.linkshell.info(lsId)
+                local info = xi.worldbots.linkshell.endgameInfo(lsId)
                 if info then
                     logLs(lsId, 'ls_session_planned', string.format('%s posted %s for its endgame night (%s)%s', info.name,
                         endgame.PLAN_NAMES[plan] or '?', os.date('%a %H:%M', night.at),
@@ -1642,7 +2151,7 @@ local function noteGearAll(now)
     gearAt = now + 300
     local last = GetServerVariable('WB_LS_NEXT') - 1
     for id = 1, last do
-        local info = xi.worldbots.linkshell.info(id)
+        local info = xi.worldbots.linkshell.endgameInfo(id)
         for _, charId in ipairs(info and info.members or {}) do
             local bot = GetPlayerByID(charId)
             if bot and IsBotCharacter(charId) then
@@ -1679,11 +2188,11 @@ local function callTeam(lsId, choice, now, at)
     local ev = { lsId = lsId, kind = choice.kind, key = choice.key, label = choice.label, at = at, phase = 'called',
                  deadline = now + PREP_MAX_SEC, calledAt = now,
                  members = {}, team = choice.team, def = choice.def, entry = choice.entry, mobId = choice.mobId, ally = 0,
-                 dyna = choice.dyna, minSize = choice.minSize }
+                 dyna = choice.dyna, minSize = choice.minSize, fetch = choice.fetch, raised = choice.raised }
     local names = {}
     for _, m in ipairs(choice.team) do
         ev.members[m.charId] = m
-        if m.ls ~= lsId then
+        if m.ls ~= lsId and m.ls ~= 0 then -- (0: an outsider making up the numbers)
             ev.ally = m.ls
         end
 
@@ -1698,14 +2207,14 @@ local function callTeam(lsId, choice, now, at)
         end
 
         local bot = GetPlayerByID(m.charId)
-        table.insert(names, string.format('%s (%s)', bot and bot:getName() or tostring(m.charId), m.abbr))
+        table.insert(names, string.format('%s (%s%s)', bot and bot:getName() or tostring(m.charId), m.abbr, m.ls == 0 and ', guest' or ''))
     end
 
     endgame.active[lsId] = ev
     endgame.schedule(lsId, choice.kind, at, choice.mobId or (choice.entry and choice.entry.id) or 0, ev.ally)
 
-    local info = xi.worldbots.linkshell.info(lsId)
-    local ally = ev.ally ~= 0 and xi.worldbots.linkshell.info(ev.ally)
+    local info = xi.worldbots.linkshell.endgameInfo(lsId)
+    local ally = ev.ally ~= 0 and xi.worldbots.linkshell.endgameInfo(ev.ally)
     logLs(lsId, 'ls_event_called', string.format('%s called %s for %s%s: %s', info.name,
         #choice.team == 1 and 'one member' or (#choice.team .. ' members'), choice.label,
         ally and (' with ' .. ally.name) or '', table.concat(names, ', ')),
@@ -1721,16 +2230,52 @@ local function dropEventGoal(ev, charId)
     if goal == nil then
         return
     end
-    local zone = gatherZone(ev)
-    if (goal.kind == 'stay' and zone and goal.zoneId == zone) or
+    -- Any wait ('stay') a member is on when the event ends: the event's own
+    -- (its gathering zone), or any other - a Dynamis run has no gathering zone,
+    -- and Zack, home from dying in Dynamis-Jeuno, waited out a stay in Lufaise
+    -- Meadows for half an hour after the run had ended, his party of five
+    -- standing round him. Everyone picks afresh.
+    if goal.kind == 'stay' or
        (goal.kind == 'nm' and goal.nm and ev.mobId and goal.nm.mobId == ev.mobId) then
         state.goal, state.nextGoalCheckAt = nil, nil
     end
 end
 
+-- The fight's parse (worldbots_strategy.lua hookParse), as lines: each
+-- member's damage, its share, physical / magic / ranged, on the adds, its
+-- biggest hit - best first.
+endgame.lastParse = endgame.lastParse or {}
+function endgame.parseLines(parse, label)
+    local lines = {}
+    if parse == nil or next(parse.by) == nil then
+        return { 'no parse' }
+    end
+    local rows, sum = {}, 0
+    for _, r in pairs(parse.by) do
+        table.insert(rows, r)
+        sum = sum + r.total
+    end
+    table.sort(rows, function(a, b) return a.total > b.total end)
+    local secs = math.max(1, (parse.endedAt or GetSystemTime()) - parse.startedAt)
+    table.insert(lines, string.format('parse: %s - %d damage in %dm%02ds (%d per second)', label or '?', sum, math.floor(secs / 60), secs % 60,
+        math.floor(sum / secs)))
+    for _, r in ipairs(rows) do
+        table.insert(lines, string.format('  %-11s %7d %5.1f pct  phys %6d magic %6d ranged %5d other %5d  adds %6d  hits %4d  best %5d', r.name,
+            r.total, r.total * 100 / math.max(1, sum), r.phys, r.magic, r.ranged, r.other, r.onAdds, r.hits, r.biggest))
+    end
+    return lines
+end
+
 -- rest: how long before the linkshell calls another (default: none after
 -- one called off, REST_SEC after one that ran).
 local function endEvent(lsId, ev, outcome, now, rest)
+    if ev and ev.parse then
+        ev.parse.endedAt = now
+        endgame.lastParse[lsId] = { parse = ev.parse, label = string.format('%s (%s)', ev.label or '?', outcome or '?') }
+        for _, line in ipairs(endgame.parseLines(ev.parse, endgame.lastParse[lsId].label)) do
+            print('[boss] ' .. line)
+        end
+    end
     -- A Dynamis run held the zone's respawns (endgame.dynaObjective): back on.
     for mobId in pairs(ev.heldRespawn or {}) do
         DisallowRespawn(mobId, false)
@@ -1763,7 +2308,7 @@ local function endEvent(lsId, ev, outcome, now, rest)
         endgame.relicProgress(lsId, now)
     end
 
-    local info = xi.worldbots.linkshell.info(lsId)
+    local info = xi.worldbots.linkshell.endgameInfo(lsId)
     if info then
         logLs(lsId, 'ls_event_ended', string.format('%s\'s %s ended: %s', info.name, ev.label, outcome),
             { kind = ev.kind, key = ev.key, outcome = outcome })
@@ -1786,6 +2331,20 @@ local function isReady(charId, m)
     -- The sub it was given too, if it can have it (Viridescent was still on
     -- his way to change to /DNC when Simurgh started without him).
     return m.sub == nil or m.sub == 0 or info.subJob == m.sub or xi.worldbots.jobs.subLevel(charId, m.sub) == 0
+end
+
+-- A member of an event still to change to the job it was given (alive): it
+-- picks its own goal - the trip to change - not the event's wait.
+function endgame.needsJob(charId)
+    for _, ev in pairs(endgame.active) do
+        local m = ev.members[charId]
+        if m then
+            local bot = GetPlayerByID(charId)
+            return bot ~= nil and not bot:isDead() and not isReady(charId, m)
+        end
+    end
+
+    return false
 end
 
 -- On its job and at the gathering point: the NM's zone, on the NM's side of
@@ -1849,7 +2408,7 @@ local function organise(ev, now, zone, gathered)
         org = nil
     end
     if org == nil then
-        local lsLeader = xi.worldbots.linkshell.info(ev.lsId).leader
+        local lsLeader = xi.worldbots.linkshell.endgameInfo(ev.lsId).leader
         for _, id in ipairs(gathered) do
             if id == lsLeader then
                 org = id
@@ -1991,6 +2550,10 @@ local function prepare(ev, now)
         if state then
             -- An NM's gathering point is its spawn - on its own piece of the
             -- zone if need be (King Arthro's shore: via King Ranperre's Tomb).
+            if ev.fetch and ev.spot == nil and ev.def and ev.def.fetch then
+                local npc = fetchNpc(nmDef(ev) or ev.def)
+                ev.spot = npc and { x = npc:getXPos(), y = npc:getYPos(), z = npc:getZPos() } or nil -- (gathered at it)
+            end
             if ev.kind == endgame.EVENTS.NM and ev.spot == nil and ev.mobId and GetBotNMTarget then
                 local t = GetBotNMTarget(charId, ev.mobId)
                 ev.spot = t and { x = t.x, y = t.y, z = t.z } or false
@@ -2003,6 +2566,11 @@ local function prepare(ev, now)
                 TeleportBotCharacter(charId, zone, ev.spot.x + math.random(-3, 3), ev.spot.y, ev.spot.z + math.random(-3, 3), 0)
             end
 
+            -- Its automaton fitted for the team's need (a test: no workshop trip).
+            if m.autoRole and not m.refitted and isReady(charId, m) and xi.worldbots.pets and xi.worldbots.pets.refitFor then
+                m.refitted = xi.worldbots.pets.refitFor(bot, charId, state, now, m.autoRole)
+            end
+
             if isReady(charId, m) then
                 local gathered = isGathered(bot, charId, ev, zone)
                 if gathered then
@@ -2010,7 +2578,11 @@ local function prepare(ev, now)
                 end
                 local goal = state.goal
                 local following = ev.organiser and charId ~= ev.organiser and endgame.inPartyOf(charId, ev.organiser)
-                if zone and not following and not state.inCombat and (goal == nil or goal.kind ~= 'stay' or goal.zoneId ~= zone) then
+                -- (a stay without the gathering point - the wait pickGoal gives
+                -- event members - is the wrong one too: Zack's group stopped
+                -- halfway to Charybdis, settled on the grotto's central floor)
+                if zone and not following and not state.inCombat and
+                   (goal == nil or goal.kind ~= 'stay' or goal.zoneId ~= zone or (ev.spot and goal.reachSpot == nil)) then
                     xi.worldbots.internal.setGoal(charId, state, 'stay', zone)
                     state.goal.untilTime = ev.deadline
                     if ev.spot then
@@ -2064,7 +2636,8 @@ local function rulesHold(ev, ready)
     local min = def and math.max(def.size[1], ev.minSize or 0) or
                 ev.kind == endgame.EVENTS.KSNM and 4 or DYNA_MIN
     local enoughHealing = ev.kind == endgame.EVENTS.DYNAMIS or healPoints(ms) >= (def and def.hnm and HNM_HEAL_POINTS or HEAL_POINTS)
-    return #ready >= min and healers >= 1 and enoughHealing and (ev.kind ~= endgame.EVENTS.KSNM or tanks >= 1)
+    local minHealers = ev.kind == endgame.EVENTS.DYNAMIS and DYNA_HEALERS or 1
+    return #ready >= min and healers >= minHealers and enoughHealing and (ev.kind ~= endgame.EVENTS.KSNM or tanks >= 1)
 end
 
 local function memberCount(ev)
@@ -2206,7 +2779,7 @@ local function launch(lsId, ev, now, ready)
     local ids = {}
     -- Led by the organiser of the party that filled up as they gathered, if
     -- there is one; else the linkshell's leader if it's going, else whoever.
-    local leaderId = ev.organiser and isIn[ev.organiser] and ev.organiser or xi.worldbots.linkshell.info(lsId).leader
+    local leaderId = ev.organiser and isIn[ev.organiser] and ev.organiser or xi.worldbots.linkshell.endgameInfo(lsId).leader
     if isIn[leaderId] then
         table.insert(ids, leaderId)
     end
@@ -2315,7 +2888,19 @@ local function launch(lsId, ev, now, ready)
                 end
             end
         end
+        if ev.def and ev.def.pops and ev.mobId and not ev.spawnAtLaunch then
+            local ok, why = endgame.popAtLaunch(ev, ids, now)
+            if not ok then
+                return false, why
+            end
+        end
         local opts = { endgame = true }
+        if ev.def and ev.def.phIds and ev.mobId then
+            opts.phs = {}
+            for _, off in ipairs(ev.def.phIds) do
+                table.insert(opts.phs, ev.mobId + off)
+            end
+        end
         if ev.def and ev.def.phRange and ev.mobId then
             opts.phs = {}
             for off = ev.def.phRange[1], ev.def.phRange[2] do
@@ -2377,13 +2962,17 @@ local function launch(lsId, ev, now, ready)
     -- (a kill with the leader and half the team lying dead paid out nothing).
     -- The linkshell's leader decides if it's there, else the event's.
     if ev.kind == endgame.EVENTS.NM and SetMobLootCouncil then
-        local lsLeader = xi.worldbots.linkshell.info(lsId) and xi.worldbots.linkshell.info(lsId).leader
+        local lsLeader = xi.worldbots.linkshell.endgameInfo(lsId) and xi.worldbots.linkshell.endgameInfo(lsId).leader
         local keeper   = (lsLeader and ev.members[lsLeader]) and lsLeader or ids[1]
         ev.keeper = keeper
         local def = nmDef(ev)
         local zid = def and xi.zone[def.zone]
         local hqId = def and def.hq and zid and zones[zid] and zones[zid].mob[def.hq] or nil
-        for _, mobId in ipairs({ ev.mobId, hqId }) do
+        local councilFor = { ev.mobId, hqId }
+        for step = 1, def and def.chain or 0 do
+            table.insert(councilFor, ev.mobId + step) -- (the Ollas: Grande drops the stone)
+        end
+        for _, mobId in ipairs(councilFor) do
             if mobId and mobId ~= 0 then
                 SetMobLootCouncil(mobId, keeper, EVENT_MAX_SEC)
             end
@@ -2391,7 +2980,7 @@ local function launch(lsId, ev, now, ready)
     end
 
     ev.phase, ev.startedAt = 'running', now
-    local info = xi.worldbots.linkshell.info(lsId)
+    local info = xi.worldbots.linkshell.endgameInfo(lsId)
     logLs(lsId, 'ls_event_started', string.format('%s set out for %s with %d members', info.name, ev.label, #ids),
         { kind = ev.kind, key = ev.key, members = #ids }, xi.worldbots.log.MILESTONE)
     return true
@@ -2428,6 +3017,25 @@ local function finished(ev, now)
             local mob = GetMobByID(id)
             local victim = mob and mob:isSpawned() and mob:isAlive() and mob:isEngaged() and mob:getTarget()
             if victim and ev.members[victim:getID()] then
+                return nil
+            end
+        end
+    end
+
+    -- A chain (the Ollas): the next one up - on to it.
+    local cdef = ev.kind == endgame.EVENTS.NM and nmDef(ev)
+    if cdef and cdef.chain and ev.mobId then
+        ev.chainBase = ev.chainBase or ev.mobId
+        for step = 1, cdef.chain do
+            local id = ev.chainBase + step
+            local nextMob = GetMobByID(id)
+            if id > ev.mobId and nextMob and nextMob:isSpawned() and nextMob:isAlive() then
+                ev.mobId = id
+                local leader = GetPlayerByID(ev.leaderId)
+                local st = leader and xi.worldbots.internal.getState(ev.leaderId, now)
+                if st then
+                    xi.worldbots.nm.campChosen(leader, ev.leaderId, st, now, id, true, { endgame = true })
+                end
                 return nil
             end
         end
@@ -2515,7 +3123,7 @@ function endgame.tick(now)
     -- Events in hand: start them when everyone's ready (or time's up), end
     -- them when their runner's done.
     for lsId, ev in pairs(endgame.active) do
-        if xi.worldbots.linkshell.info(lsId) == nil then
+        if xi.worldbots.linkshell.endgameInfo(lsId) == nil then
             endEvent(lsId, ev, 'the linkshell broke up', now)
         elseif ev.phase == 'called' then
             -- Everyone on the job they were given: go. Past PREP_SEC: go with
@@ -2565,6 +3173,18 @@ function endgame.tick(now)
                 end
             end
         elseif ev.phase == 'running' then
+            -- Each member keeps its call (the job it was given) till the end:
+            -- one found without it is called again, and it's noted - three of
+            -- GrandCompass's Charybdis team lost theirs half an hour in and
+            -- went off on their own jobs, and nothing should clear a call
+            -- mid-event.
+            for charId, m in pairs(ev.members) do
+                if endgame.callOf(charId) == nil and m.main then
+                    endgame.call(charId, ev.at or now, m.main, m.sub)
+                    local b = GetPlayerByID(charId)
+                    print(string.format('[endgame] %s had lost its call to %s mid-event - called again', b and b:getName() or tostring(charId), ev.label or '?'))
+                end
+            end
             endgame.regroup(ev, now)
             local why = finished(ev, now)
             if why then
@@ -2579,13 +3199,42 @@ function endgame.tick(now)
     -- Leaders with nothing planned: decide.
     local last = GetServerVariable('WB_LS_NEXT') - 1
     for lsId = 1, last do
-        local info = xi.worldbots.linkshell.info(lsId)
+        local info = xi.worldbots.linkshell.endgameInfo(lsId)
+        -- A member holding a Sky NM's pop items doesn't wait for a night: it
+        -- calls the linkshell out for it now (a Monk with the gem and the
+        -- stone, after Byakko's Haidate) - outside its rest, one at a time.
+        if info and endgame.active[lsId] == nil and now >= (endgame.decideAt[lsId] or 0) and now >= (raiseAt[lsId] or 0) and
+           not (xi.worldbots.testers and xi.worldbots.testers.isShell(lsId)) then
+            raiseAt[lsId] = now + RAISE_CHECK_SEC
+            local ok, list = pcall(options, lsId, now, endgame.PLANS.ANY)
+            for _, o in ipairs(ok and list or {}) do
+                if o.raised then
+                    local by = nil
+                    for _, holders in pairs(o.popsBy or {}) do
+                        by = by or holders[1]
+                    end
+                    local b = by and GetPlayerByID(by)
+                    logLs(lsId, 'ls_event_raised', string.format('%s has the pop items for %s - it called %s out', b and b:getName() or 'A member',
+                        o.label, info.name), { key = o.key, charid = by })
+                    callTeam(lsId, o, now, now + PREP_SEC)
+                    break
+                end
+            end
+        end
         local night = info and postSessions(lsId, now)[1]
         if info then
-            pcall(publishFeasibility, lsId, now, night)
+            -- (The next regular night's plan is chosen ahead: past the NM hunts before it.)
+            local regular = nil
+            for _, x in ipairs(endgame.sessions(lsId, now, 10)) do
+                if not x.hunt then
+                    regular = x
+                    break
+                end
+            end
+            pcall(publishFeasibility, lsId, now, regular)
         end
         if night and endgame.active[lsId] == nil and now >= night.at - PREP_SEC and now >= (endgame.decideAt[lsId] or 0) and
-           GetPlayerByID(info.leader) and not (xi.worldbots.testers and xi.worldbots.testers.isShell(lsId)) then
+           endgame.actingLeader(lsId, info) and not (xi.worldbots.testers and xi.worldbots.testers.isShell(lsId)) then
             endgame.decideAt[lsId] = now + 5 * 60 -- (nothing on yet: try again in the night's window)
             if GetServerVariable(lsVar(lsId, 'EVT')) ~= 0 then
                 endgame.clearEvent(lsId) -- (a stale one from before a reload)
@@ -2593,17 +3242,37 @@ function endgame.tick(now)
 
             -- The posted plan; failing that, anything it can run (an NM, a
             -- KSNM, Dynamis) - else the night is called off.
-            local list = options(lsId, now, night.plan)
-            if list[1] == nil and night.plan ~= endgame.PLANS.ANY then
-                list = options(lsId, now, endgame.PLANS.ANY)
+            -- (An NM hunt is only ever an NM: nothing up or due, nothing called.)
+            local list, _, feas = options(lsId, now, night.plan)
+            if list[1] == nil and night.plan ~= endgame.PLANS.ANY and not night.hunt then
+                list, _, feas = options(lsId, now, endgame.PLANS.ANY)
             end
             if list[1] then
                 sessionDone(lsId, night.at)
                 callTeam(lsId, list[1], now, night.at)
             elseif now >= night.at + SESSION_WINDOW_SEC - 5 * 60 then
                 sessionDone(lsId, night.at)
-                logLs(lsId, 'ls_session_skipped', string.format('%s had nothing it could run on its endgame night (%s)',
-                    info.name, endgame.PLAN_NAMES[night.plan] or '?'), { plan = night.plan })
+                -- Short of a tank or a mage healer for an NM it could otherwise
+                -- have gone for: say so (on its page; at most every 6 hours).
+                local short = {}
+                for _, f in ipairs(feas or {}) do
+                    if f.why == 'no tank' then
+                        short.tank = true
+                    elseif f.why == 'no healer' then
+                        short.healer = true
+                    end
+                end
+                if (short.tank or short.healer) and now >= (endgame.shortLoggedAt[lsId] or 0) then
+                    endgame.shortLoggedAt[lsId] = now + 6 * 3600
+                    local need = short.tank and short.healer and 'a tank and a healer'
+                        or short.tank and 'a tank (PLD, NIN or RUN)' or 'a healer'
+                    logLs(lsId, 'ls_short', string.format('%s could not field a team for its %s: short of %s',
+                        info.name, night.hunt and 'NM hunt' or 'endgame night', need), { tank = short.tank or nil, healer = short.healer or nil })
+                end
+                if not night.hunt then
+                    logLs(lsId, 'ls_session_skipped', string.format('%s had nothing it could run on its endgame night (%s)',
+                        info.name, endgame.PLAN_NAMES[night.plan] or '?'), { plan = night.plan })
+                end
             end
         end
     end
@@ -2797,7 +3466,10 @@ function endgame.dynaStrength(ev)
             size    = size + 1
             lvlSum  = lvlSum + b:getMainLvl()
             gearSum = gearSum + math.max(endgame.noteGear(b), 1)
-            local role = xi.worldbots.jobs.roleOf(b:getMainJob())
+            -- (the role it was given on the team - a Red Mage or Dancer healing
+            -- for it counts; its job's own role said "support": 0 healers)
+            local m    = ev.members and ev.members[id]
+            local role = (m and m.role) or xi.worldbots.jobs.roleOf(b:getMainJob())
             healers = healers + ((role == 'healer') and 1 or 0)
         end
     end
@@ -3076,7 +3748,7 @@ function endgame.dynaStep(bot, charId, state, now)
 
     local dist = bot:checkDistance(mob)
     local role = xi.worldbots.jobs.roleOf(bot:getMainJob())
-    if role ~= 'healer' and dist <= DYNA_ENGAGE_RANGE and not xi.worldbots.magic.staysOutOfMelee(bot) then
+    if role ~= 'healer' and dist <= DYNA_ENGAGE_RANGE and not xi.worldbots.magic.staysOutOfMelee(bot, state) then
         if state.healing then
             SetBotHealing(charId, false)
             state.healing = false
@@ -3235,11 +3907,11 @@ end
 -- The member the linkshell is working on, or nil (and picks one if none).
 function endgame.relicProject(lsId)
     local current = GetServerVariable(lsVar(lsId, 'RELIC'))
-    if current ~= 0 and xi.worldbots.linkshell.of(current) == lsId and relicStage(current) < 5 then
+    if current ~= 0 and xi.worldbots.linkshell.endgameOf(current) == lsId and relicStage(current) < 5 then
         return current
     end
 
-    local info = xi.worldbots.linkshell.info(lsId)
+    local info = xi.worldbots.linkshell.endgameInfo(lsId)
     if info == nil then
         return nil
     end
@@ -3331,7 +4003,7 @@ end
 -- teleported to the NM's spawn. No cooldown, team-size or healing rules
 -- (ev.force); everything after that is the real thing: the party forms as
 -- they gather (no sync), the leader camps it, the event runs and ends.
-function endgame.test(lsId, key, ids, now, subs)
+function endgame.test(lsId, key, ids, now, subs, mains, walk)
     local def, hq = nil, false
     for _, d in ipairs(endgame.NMS) do
         if d.key == key then
@@ -3373,7 +4045,7 @@ function endgame.test(lsId, key, ids, now, subs)
     end
 
     local ev = { lsId = lsId, kind = endgame.EVENTS.NM, key = def.key, label = def.name, at = now + 1200, phase = 'called',
-                 teleportAt = now + 5, spawnAtLaunch = true,
+                 teleportAt = walk and math.huge or now + 5, spawnAtLaunch = true, walk = walk or nil,
                  deadline = now + PREP_MAX_SEC, calledAt = now, members = {}, team = {}, def = def, mobId = mobId,
                  ally = 0, minSize = 1, force = true, organiser = ids[1], order = {},
                  spot = { x = t.x, y = t.y, z = t.z } }
@@ -3385,15 +4057,28 @@ function endgame.test(lsId, key, ids, now, subs)
             -- Its proper sub for the job (levelled - worldbots_jobs.lua), or the
             -- one asked for: changed at a Mog House as for a real call (a job
             -- change only works there), then it's taken to the spawn.
-            local want = (subs and subs[id]) or xi.worldbots.jobs.levelledSub(id, info.mainJob, nil)
+            -- Its main as asked for (one it has levelled), else the one it's on.
+            local main = (mains and mains[id] and (info.levels[mains[id]] or 0) > 0) and mains[id] or info.mainJob
+            local want = (subs and subs[id]) or xi.worldbots.jobs.levelledSub(id, main, nil)
             if xi.worldbots.testers and xi.worldbots.testers.is(id) and not (subs and subs[id]) then
                 want = info.subJob -- (a tester goes as it's set up: it doesn't change jobs by itself)
             end
             if want == 0 then
                 want = info.subJob
             end
-            local m = { charId = id, main = info.mainJob, sub = want, role = xi.worldbots.jobs.roleOf(info.mainJob), ls = lsId,
-                        abbr = jobAbbr(info.mainJob), level = info.levels[info.mainJob] or 0 }
+            -- (a tester changes job on the spot: sent to a Mog House to change
+            -- like a real call, the /NIN tanks missed the start of Kirin)
+            local T = xi.worldbots.testers
+            if T and T.is(id) and (main ~= info.mainJob or want ~= info.subJob) and not b:isEngaged() then
+                pcall(T.setJobs, b, id, main, want)
+            end
+            -- (its ninja tools topped up whatever: Testpldb and Testnin, their
+            -- jobs unchanged, went to Kirin with no Shihei - no shadows at all)
+            if T and T.is(id) and T.giveTools then
+                pcall(T.giveTools, b, id)
+            end
+            local m = { charId = id, main = main, sub = want, role = xi.worldbots.jobs.roleOf(main), ls = lsId,
+                        abbr = jobAbbr(main), level = info.levels[main] or 0 }
             ev.members[id] = m
             table.insert(ev.team, m)
             table.insert(ev.order, id)
@@ -3408,8 +4093,19 @@ function endgame.test(lsId, key, ids, now, subs)
             table.insert(names, b:getName())
         end
     end
+    -- A Puppetmaster on a team with no mage healer: its automaton heals
+    -- (refitted on arrival - see prepare).
+    local mageHealer = false
+    for _, m in ipairs(ev.team) do
+        mageHealer = mageHealer or HEALER_JOBS[m.abbr] == true
+    end
+    for _, m in ipairs(ev.team) do
+        if m.main == xi.job.PUP and not mageHealer then
+            m.autoRole = 'healer'
+        end
+    end
     endgame.active[lsId] = ev
-    logLs(lsId, 'ls_event_called', string.format('(test) %s for %s: %s', xi.worldbots.linkshell.info(lsId).name, def.name, table.concat(names, ', ')),
+    logLs(lsId, 'ls_event_called', string.format('(test) %s for %s: %s', xi.worldbots.linkshell.endgameInfo(lsId).name, def.name, table.concat(names, ', ')),
         { kind = ev.kind, key = ev.key, members = #names })
     return string.format('test event: %s - %s brought to its spawn (zone %d), %s leading', def.name, table.concat(names, ', '), xi.zone[def.zone], names[1] or '?')
 end
@@ -3571,7 +4267,7 @@ function endgame.testDynamis(lsId, key, ids, now)
     end
 
     endgame.active[lsId] = ev
-    logLs(lsId, 'ls_event_called', string.format('(test) %s for %s: %s', xi.worldbots.linkshell.info(lsId).name, d.name, table.concat(names, ', ')),
+    logLs(lsId, 'ls_event_called', string.format('(test) %s for %s: %s', xi.worldbots.linkshell.endgameInfo(lsId).name, d.name, table.concat(names, ', ')),
         { kind = ev.kind, key = ev.key, members = #names })
     return string.format('test Dynamis run: %s - %d going in within a minute: %s', d.name, #names, table.concat(names, ', '))
 end
@@ -3734,7 +4430,7 @@ function endgame.cancel(lsId, now, restSec, plan)
     SetServerVariable(lsVar(lsId, 'SESS_PLAN'), plan or endgame.PLANS.NM)
     posted[lsId] = nil
     postSessions(lsId, now)
-    local info = xi.worldbots.linkshell.info(lsId)
+    local info = xi.worldbots.linkshell.endgameInfo(lsId)
     if info then
         logLs(lsId, 'ls_session_posted', string.format('%s posted its next endgame night: %s in %d minutes',
             info.name, endgame.PLAN_NAMES[plan or 1] or '?', math.floor(restSec / 60)), { at = now + restSec, plan = plan })
@@ -3747,7 +4443,7 @@ function endgame.describe(lsId)
     local lines = {}
     local last = GetServerVariable('WB_LS_NEXT') - 1
     for id = 1, last do
-        local info = xi.worldbots.linkshell.info(id)
+        local info = xi.worldbots.linkshell.endgameInfo(id)
         if info and (lsId == nil or lsId == id) then
             local ev = endgame.active[id]
             local nights = {}
@@ -3757,6 +4453,14 @@ function endgame.describe(lsId)
             table.insert(lines, string.format('%s nights: %s', info.name, #nights > 0 and table.concat(nights, ', ') or 'none'))
             if ev then
                 table.insert(lines, string.format('%s: %s %s (%s)', info.name, ev.phase, ev.label, ev.phase == 'called' and ('starts in ' .. math.max(0, ev.at - GetSystemTime()) .. 's') or 'running'))
+                for charId, m in pairs(ev.members) do
+                    local b = GetPlayerByID(charId)
+                    table.insert(lines, string.format('  %s: %s%s, %s, %s%s', b and b:getName() or tostring(charId),
+                        xi.job and m.main and (({ [0] = '?' })[m.main] or tostring(m.main)) or '?', m.role and (' ' .. m.role) or '',
+                        isReady(charId, m) and 'ready' or 'not ready',
+                        b and (ev.def and b:getZoneID() == ev.def.zone and 'in zone' or ('zone ' .. b:getZoneID())) or 'offline',
+                        b and ev.def and ev.def.zone == b:getZoneID() and isGathered(b, charId, ev, ev.def.zone) and ', gathered' or ''))
+                end
             else
                 local list, n = options(id, GetSystemTime())
                 local best = list[1]
@@ -3797,7 +4501,7 @@ function endgame.manage(now)
     nextManageAt = now + MANAGE_SEC
     local last = GetServerVariable('WB_LS_NEXT') - 1
     for lsId = 1, last do
-        if xi.worldbots.linkshell.info(lsId) then
+        if xi.worldbots.linkshell.endgameInfo(lsId) then
             markHnms(lsId, now)
             endgame.alliesOf(lsId) -- (refreshes the alliances while leaders are online)
         end

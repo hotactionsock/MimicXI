@@ -27,7 +27,7 @@ local strategy = xi.worldbots.strategy
 
 local OPEN_SEC          = 6     -- a tank holds it this long before the damage dealers start
 local NUKE_SETTLE_SEC   = 15    -- ...and this long before nukes
-local NUKE_MIN_MPP      = 50    -- nukes only with this much MP
+local NUKE_MIN_MPP      = 35    -- nukes only with this much MP (50 left a BLM with 5 nukes in Kirin's 13 minutes)
 local NUKE_SPACING_SEC  = 12    -- a nuker's nukes at most this often
 local HOLD_RANGE        = 9     -- damage dealers' stand-off until the tank has it
 local CASTER_RANGE      = 14    -- healers, supports and casters: never in melee
@@ -70,6 +70,30 @@ local OPENING_CLEAR      = 30   -- ...this far from the tank
 local LOW_HPP            = 25
 local HATE_NO_WS_LOW     = 0.45 -- (of the main tank's hate - one weapon skill can add 8,000)
 local HATE_BACK_OFF_LOW  = 0.75
+-- A boss whose hate must stay on a tank (def.steadyHate - Kirin, where hate
+-- left the tanks for 37 of 140 of its single-target moves): tighter still.
+local HATE_NO_WS_STEADY    = 0.35
+local HATE_BACK_OFF_STEADY = 0.75 -- (0.50 had the melee out of reach half the fight; no weapon skills from 0.35 keeps the tank ahead)
+local HATE_NO_NUKE_STEADY  = 0.50
+local HATE_BACK_OFF_ZERG   = 0.88 -- ...and out of reach above this
+local HATE_BACK_IN_ZERG    = 0.75 -- ...till it's back under this
+local ZERG_OUT_GAP = 2500 -- a zerg: out of reach within this much hate of the top tank...
+local ZERG_IN_GAP  = 5000 -- ...back in once this far under it
+local ZERG_WS_GAP  = 6000 -- ...and weapon skills / nukes only this far under it
+local ZERG_OPEN_HATE    = 12000 -- a zerg's opening: melee wait till a tank has this much hate...
+local ZERG_OPEN_MAX_SEC = 120   -- ...or this long at most
+local CONTEST_GAP  = 2500 -- a tank builds hate (self cures too) while a damage dealer is this close (5000: always - the damage dealers wait at 2500-5000 under it, and the tanks' MP ran dry)
+local HATE_NO_WS_ZERG      = 0.60 -- a zerg: weapon skills and nukes held above this share of the tank's hate (melee goes on) -- (nukes: the tanks' Flash / Shield Bash hate lasts - wider than weapon skills')
+-- A calm (2026-11-26: "dps need to relax after the main tank takes a few to
+-- allow healers to heal and rest"): CALM_MOVES of its moves within
+-- CALM_WINDOW_SEC and the damage dealers stand down CALM_SEC - as in a
+-- breather - with CALM_GAP_SEC of fighting at least between calms.
+local CALM_MOVES      = 3
+local CALM_WINDOW_SEC = 30
+local CALM_SEC        = 25
+local CALM_GAP_SEC    = 45
+local CALM_REST_MPP   = 50 -- in a calm a healer sits only below this...
+local CALM_REST_UNTIL = 80 -- ...and up again at this
 local FLASH_EVERY_LOW    = 6
 -- A turn of its facing this big (256ths of a circle - about 20 degrees):
 -- everyone's stance refreshed at once, not when it next came round.
@@ -122,6 +146,59 @@ local function hateShare(f, charId)
 end
 strategy.hateShare = hateShare
 
+function strategy.mainTankAlive(f)
+    return mainTank(f) ~= nil
+end
+
+-- How far under the top tank's hate this one is (raw: hate, not a share).
+-- nil when there's no tank on the list.
+function strategy.tankGap(f, charId)
+    if GetMobHate == nil then
+        return nil
+    end
+    local mobId = f.mob:getID()
+    local h = GetMobHate(mobId, charId)
+    if h == nil then
+        return nil
+    end
+    local best = nil
+    for _, m in ipairs(f.ev.team or {}) do
+        local b = m.role == 'tank' and m.charId ~= charId and GetPlayerByID(m.charId)
+        if b and not b:isDead() then
+            local t = GetMobHate(mobId, m.charId)
+            if t and (best == nil or t.mine > best) then
+                best = t.mine
+            end
+        end
+    end
+    if best == nil or best <= 0 then
+        return nil
+    end
+    return best - h.mine
+end
+
+-- The top damage dealer's / healer's hate, and how close it is to this tank's.
+local function contested(f, charId)
+    if GetMobHate == nil then
+        return false
+    end
+    local mobId = f.mob:getID()
+    local mine = GetMobHate(mobId, charId)
+    if mine == nil then
+        return false
+    end
+    local topOther = 0
+    for _, m in ipairs(f.ev.team or {}) do
+        if m.role ~= 'tank' then
+            local t = GetMobHate(mobId, m.charId)
+            if t and t.mine > topOther then
+                topOther = t.mine
+            end
+        end
+    end
+    return topOther > 0 and mine.mine - topOther < CONTEST_GAP
+end
+
 -- The main tank: the first tank of the team, alive and in the fight. The
 -- others stand in front too, but leave Provoke to it unless a non-tank has hate.
 mainTank = function(f)
@@ -136,6 +213,332 @@ end
 
 local function endgame()
     return xi.worldbots.endgame
+end
+
+-----------------------------------
+-- Adds (def.adds: offsets from the boss's mob id - Kirin's Gods). Asked for
+-- 2026-11-26: "when an add spawns, a small party hold Kirin (don't feed it
+-- TP), keep that tank healed, while an off-tank takes an add and the rest of
+-- the alliance focuses that add down." While one is up:
+--   * the hold tank (the one the boss is on, else the main tank) disengages
+--     - no swings, no TP for it - and keeps its hate from in front: Sentinel,
+--     Shield Bash, Provoke, Flash on their recasts;
+--   * the hold healers (the healers on that tank, at least one) stay and
+--     keep it up;
+--   * the off-tank (another living tank, the nearest to the add) takes the
+--     add; everyone else kills it - the other healers on the off-tank.
+-- Then back to the boss. Re-planned if the hold tank or off-tank falls.
+-----------------------------------
+local ADD_OPEN_SEC   = 5   -- the off-tank holds the add this long before weapon skills on it
+local HYBRID_FINISH_HPP = 30 -- def.addMode 'hybrid': the boss below this - its adds off-tanked, the boss finished
+local HOLD_AWAY      = 20  -- the hold tank takes the boss this far further from the add
+local HOLD_CURE_HPP  = 80  -- the hold tank cures itself below this (hate as well as HP)
+local MELEE_TURN_SEC = 90  -- def.maxMelee: the melee on the boss take turns this long
+local HOLD_REACH     = 6   -- the hold tank stays this close to the boss
+local ADD_CASTER_YALMS = 16 -- the add killers' casters stand this far from it
+local FLASH_SPELL    = 112
+local FLASH_MP       = 25
+
+-----------------------------------
+-- The parse (2026-11-26: "can you show me a parse for this fight"): every
+-- point of damage on the boss and its adds, by who dealt it (a pet's or
+-- avatar's for its master), physical / magic / ranged, kept on the event
+-- (ev.parse) - endgame.parseLines prints it when the event ends.
+-----------------------------------
+local function hookParse(ev, mob)
+    ev.parse = ev.parse or { by = {}, mobs = {}, startedAt = GetSystemTime() }
+    local id = mob:getID()
+    if ev.parse.mobs[id] then
+        return
+    end
+    ev.parse.mobs[id] = mob:getName()
+    mob:addListener('TAKE_DAMAGE', 'WB_PARSE', function(m, amount, attacker, attackType, damageType)
+        if attacker == nil or amount == nil or amount <= 0 then
+            return
+        end
+        local who = attacker
+        if who.getMaster and who:getMaster() then
+            who = who:getMaster()
+        end
+        local key = who:getID()
+        local row = ev.parse.by[key]
+        if row == nil then
+            row = { name = who:getName(), total = 0, phys = 0, magic = 0, ranged = 0, other = 0, hits = 0, onAdds = 0, biggest = 0 }
+            ev.parse.by[key] = row
+        end
+        row.total, row.hits = row.total + amount, row.hits + 1
+        row.biggest = math.max(row.biggest, amount)
+        if attackType == xi.attackType.PHYSICAL then
+            row.phys = row.phys + amount
+        elseif attackType == xi.attackType.MAGICAL then
+            row.magic = row.magic + amount
+        elseif attackType == xi.attackType.RANGED then
+            row.ranged = row.ranged + amount
+        else
+            row.other = row.other + amount
+        end
+        if m:getID() ~= ev.mobId then
+            row.onAdds = row.onAdds + amount
+        end
+    end)
+end
+strategy.hookParse = hookParse
+
+local function liveAdd(f)
+    for _, off in ipairs(f.def.adds or {}) do
+        local m = GetMobByID(f.mob:getID() + off)
+        if m and m:isSpawned() and m:isAlive() then
+            return m
+        end
+    end
+    return nil
+end
+
+local function alive(id, zoneId)
+    local b = id and GetPlayerByID(id)
+    return b and not b:isDead() and b:getZoneID() == zoneId and b or nil
+end
+
+-- The plan for the add that's up (cached on the event, per add).
+local function addPlan(f, now)
+    local add = liveAdd(f)
+    local ev  = f.ev
+    if add == nil then
+        ev.addPlan = nil
+        return nil
+    end
+    local zoneId = f.mob:getZoneID()
+    local p = ev.addPlan
+    if p and p.mobId == add:getID() and alive(p.holdTank, zoneId) and alive(p.offTank, zoneId) then
+        -- (a hybrid kill turns into an off-tank when a second add comes or the
+        -- boss is nearly done: re-planned)
+        local stillKill = p.mode ~= 'kill' or f.def.addMode ~= 'hybrid' or f.mob:getHPP() >= HYBRID_FINISH_HPP
+        local others = 0
+        for _, off in ipairs(f.def.adds or {}) do
+            local a = GetMobByID(f.mob:getID() + off)
+            others = others + ((a and a:isSpawned() and a:isAlive()) and 1 or 0)
+        end
+        if stillKill and not (p.mode == 'kill' and f.def.addMode == 'hybrid' and others > 1) then
+            return p
+        end
+    end
+
+    local tanks, healers = {}, {}
+    for _, m in ipairs(ev.team or {}) do
+        if alive(m.charId, zoneId) then
+            if m.role == 'tank' then
+                table.insert(tanks, m.charId)
+            elseif m.role == 'healer' then
+                table.insert(healers, m.charId)
+            end
+        end
+    end
+    -- (only a tank holds it: with every tank down a healer was put on it)
+    local isTank = {}
+    for _, id in ipairs(tanks) do
+        isTank[id] = true
+    end
+    local hold = (f.victimTank and isTank[f.victimId] and f.victimId) or (isTank[mainTank(f) or 0] and mainTank(f)) or tanks[1]
+    local off, offDist = nil, math.huge
+    for _, id in ipairs(tanks) do
+        local b = GetPlayerByID(id)
+        if id ~= hold and b:checkDistance(add) < offDist then
+            off, offDist = id, b:checkDistance(add)
+        end
+    end
+    if hold == nil or off == nil then
+        ev.addPlan = nil
+        return nil -- (one tank: nothing to split - the usual fight)
+    end
+
+    -- Hold healers: half of them (at least one), the nearest to the hold tank.
+    local holdBot = GetPlayerByID(hold)
+    table.sort(healers, function(a, b)
+        return GetPlayerByID(a):checkDistance(holdBot) < GetPlayerByID(b):checkDistance(holdBot)
+    end)
+    local holdSet = { [hold] = true }
+    for i = 1, math.max(1, math.floor(#healers / 2)) do
+        if healers[i] then
+            holdSet[healers[i]] = true
+        end
+    end
+    -- Where the hold tank takes the boss: further on from the add, away from
+    -- the add fight (its breath and its turning on the add's healers).
+    local dx, dz = f.mob:getXPos() - add:getXPos(), f.mob:getZPos() - add:getZPos()
+    local len    = math.max(1, math.sqrt(dx * dx + dz * dz))
+    local spot   = { x = f.mob:getXPos() + dx / len * HOLD_AWAY, y = f.mob:getYPos(), z = f.mob:getZPos() + dz / len * HOLD_AWAY }
+    local zone   = f.mob:getZone()
+    local onMesh = zone and zone.getRandomNavmeshPoint and zone:getRandomNavmeshPoint(spot, 3)
+    p = { mobId = add:getID(), holdTank = hold, offTank = off, hold = holdSet, since = now, holdSpot = onMesh or spot }
+    -- The add's mode: 'kill' (everyone on it), or 'offtank' (one tank keeps it
+    -- busy, everyone stays on the boss). def.addMode 'hybrid' (Kirin, whose
+    -- Gods die with it): the first one killed while it's the only one up and
+    -- the boss is above HYBRID_FINISH_HPP; a second one, or any near the end,
+    -- off-tanked - Kirin is finished instead (the fight that won in 8 minutes
+    -- killed its one God; one with five called wiped off-tanking them all).
+    local liveAdds = 0
+    for _, off in ipairs(f.def.adds or {}) do
+        local a = GetMobByID(f.mob:getID() + off)
+        if a and a:isSpawned() and a:isAlive() then
+            liveAdds = liveAdds + 1
+        end
+    end
+    local mode = f.def.addMode or 'kill'
+    if mode == 'hybrid' then
+        mode = (liveAdds > 1 or f.mob:getHPP() < HYBRID_FINISH_HPP) and 'offtank' or 'kill'
+    end
+    p.mode = mode
+    if mode == 'offtank' then
+        -- (the off-tank's healer: the one nearest it - the rest stay with the
+        -- boss's tank)
+        local offBot = GetPlayerByID(off)
+        local best, bestD = nil, math.huge
+        for _, id in ipairs(healers) do
+            local d = GetPlayerByID(id):checkDistance(offBot)
+            if d < bestD then
+                best, bestD = id, d
+            end
+        end
+        p.addHealer = best
+        -- (where it takes the add: out from the group, away from the boss)
+        local ox, oz = add:getXPos() - f.mob:getXPos(), add:getZPos() - f.mob:getZPos()
+        local olen   = math.max(1, math.sqrt(ox * ox + oz * oz))
+        local aspot  = { x = f.mob:getXPos() + ox / olen * 22, y = add:getYPos(), z = f.mob:getZPos() + oz / olen * 22 }
+        p.addSpot = (zone and zone.getRandomNavmeshPoint and zone:getRandomNavmeshPoint(aspot, 3)) or aspot
+    end
+    ev.addPlan = p
+    print(string.format('[boss] %s called %s: %s holds it, %s takes the add', f.mob:getName(), add:getName(),
+        holdBot:getName(), GetPlayerByID(off):getName()))
+    return p
+end
+strategy.addPlan = addPlan
+
+local function readyAbility(charId, id)
+    for _, a in ipairs(GetBotAbilities(charId) or {}) do
+        if a.id == id then
+            return a.ready
+        end
+    end
+    return false
+end
+
+-- The hold tank's hate on the boss without a swing - every tool, each as
+-- soon as it's back: shadows first (a Ninja), Shield Bash and Flash (the big
+-- lasting hate), Provoke, Sentinel / Rampart, and cures on itself (hate
+-- and HP).
+local CURES = { 4, 3, 2, 1 } -- Cure IV..I
+local function holdHate(bot, charId, state, now, mob)
+    if now < (state.holdHateAt or 0) or IsBotCasting(charId) then
+        return
+    end
+    state.holdHateAt = now + 1
+    if xi.worldbots.magic.keepShadows and xi.worldbots.magic.keepShadows(bot, charId, state, now) then
+        return
+    end
+    local ja = xi.jobAbility or {}
+    for _, id in ipairs({ ja.SHIELD_BASH or 46 }) do
+        if readyAbility(charId, id) and UseBotAbility(charId, id, mob:getID()) then
+            return
+        end
+    end
+    if bot:getMP() >= FLASH_MP and not bot:hasRecast(xi.recast.MAGIC, FLASH_SPELL) and
+        (CastBotSpell(charId, FLASH_SPELL, mob:getID()) or 0) > 0
+    then
+        return
+    end
+    if readyAbility(charId, ja.PROVOKE or 35) and UseBotAbility(charId, ja.PROVOKE or 35, mob:getID()) then
+        return
+    end
+    for _, id in ipairs({ ja.SENTINEL or 48, ja.RAMPART or 92 }) do
+        if readyAbility(charId, id) and UseBotAbility(charId, id) then
+            return
+        end
+    end
+    if bot:getHPP() < HOLD_CURE_HPP then
+        for _, id in ipairs(CURES) do
+            if not bot:hasRecast(xi.recast.MAGIC, id) and (CastBotSpell(charId, id, charId) or 0) > 0 then
+                return
+            end
+        end
+    end
+end
+
+-- From positionStep, while an add is up. True = it handled the bot.
+local function addStep(bot, charId, state, now, f, p)
+    local add = GetMobByID(p.mobId)
+    if add == nil then
+        return false
+    end
+    if p.mode == 'offtank' then
+        if charId ~= p.offTank then
+            return false -- (everyone else: the boss, as before - the add dies with it)
+        end
+        local target = bot:isEngaged() and bot:getTarget() or nil
+        if target == nil or target:getID() ~= p.mobId then
+            if bot:checkDistance(add) <= 25 then
+                EngageBotTarget(charId, p.mobId)
+            elseif now >= (state.addMoveAt or 0) then
+                state.addMoveAt = now + 2
+                WalkBotTo(charId, add:getXPos(), add:getYPos(), add:getZPos())
+            end
+            return true
+        end
+        -- On it: walk it out to its spot (it follows its hate), then hold it there.
+        local s = p.addSpot
+        local dx, dz = s.x - bot:getXPos(), s.z - bot:getZPos()
+        local victim = add:isEngaged() and add:getTarget()
+        if victim and victim:getID() == charId and math.sqrt(dx * dx + dz * dz) > 3 and now >= (state.addMoveAt or 0) then
+            state.addMoveAt = now + 1
+            WalkBotTo(charId, s.x, s.y, s.z)
+            return true
+        end
+        return false
+    end
+    if charId == p.holdTank and f.ev.mode == 'kite' then
+        return false -- (kited: it carries on kiting - kiteStep - out of reach, no swings)
+    end
+    if charId == p.holdTank then
+        if bot:isEngaged() then
+            bot:disengage() -- (no swings: no TP for it)
+        end
+        -- To the hold spot (the boss follows its hate), then in reach of it.
+        local s = p.holdSpot
+        local sdx, sdz = s.x - bot:getXPos(), s.z - bot:getZPos()
+        if math.sqrt(sdx * sdx + sdz * sdz) > 3 and f.victimId == charId and now >= (state.holdMoveAt or 0) then
+            state.holdMoveAt = now + 1
+            WalkBotTo(charId, s.x, s.y, s.z)
+        elseif bot:checkDistance(f.mob) > HOLD_REACH and now >= (state.holdMoveAt or 0) then
+            state.holdMoveAt = now + 1
+            WalkBotTo(charId, f.mob:getXPos(), f.mob:getYPos(), f.mob:getZPos())
+        end
+        holdHate(bot, charId, state, now, f.mob)
+        return true
+    end
+    if p.hold[charId] then
+        return false -- (a hold healer: its place behind the boss, curing the hold tank - assignedTank)
+    end
+
+    -- The add: the off-tank first, then everyone at it. Casters at range.
+    local member = f.ev.members and f.ev.members[charId]
+    local role   = member and member.role or 'damage'
+    local target = bot:isEngaged() and bot:getTarget() or nil
+    if role == 'healer' or role == 'support' then
+        if bot:checkDistance(add) > ADD_CASTER_YALMS + 4 and now >= (state.addMoveAt or 0) then
+            state.addMoveAt = now + 2
+            WalkBotTo(charId, add:getXPos(), add:getYPos(), add:getZPos())
+            return true
+        end
+        return false -- (its spells: cures on the off-tank - assignedTank)
+    end
+    if target == nil or target:getID() ~= p.mobId then
+        if bot:checkDistance(add) <= 25 then
+            EngageBotTarget(charId, p.mobId)
+        elseif now >= (state.addMoveAt or 0) then
+            state.addMoveAt = now + 2
+            WalkBotTo(charId, add:getXPos(), add:getYPos(), add:getZPos())
+        end
+    end
+    return true
 end
 
 local function roleOf(ev, charId)
@@ -197,6 +600,35 @@ local function rangedFighter(bot)
         job == xi.job.GEO or job == xi.job.RNG
 end
 
+-- def.maxMelee: is this melee damage dealer's turn off? The melee (not
+-- tanks, not ranged) in charId order, a window of maxMelee of them moving
+-- along every MELEE_TURN_SEC.
+function strategy.meleeSitsOut(f, charId, now)
+    local melee = {}
+    for _, m in ipairs(f.ev.team or {}) do
+        local b = GetPlayerByID(m.charId)
+        if m.role ~= 'tank' and m.role ~= 'healer' and m.role ~= 'support' and b and not b:isDead() and
+            not xi.worldbots.magic.staysOutOfMelee(b, xi.worldbots.internal.peekState(m.charId) or {}) and
+            not rangedFighter(b)
+        then
+            table.insert(melee, m.charId)
+        end
+    end
+    if #melee <= f.def.maxMelee then
+        return false
+    end
+    table.sort(melee)
+    local shift = math.floor(now / MELEE_TURN_SEC) % #melee
+    for i, id in ipairs(melee) do
+        if id == charId then
+            local slot = (i - 1 - shift) % #melee
+            return slot >= f.def.maxMelee
+        end
+    end
+    return false
+end
+
+
 local function currentDef(ev)
     local def = ev.def
     for _, d in ipairs(endgame().NMS or {}) do
@@ -237,6 +669,13 @@ function strategy.fightOf(charId, now)
         ev.holdSince = nil
         return nil
     end
+    pcall(hookParse, ev, mob)
+    for _, off in ipairs(def.adds or {}) do
+        local a = GetMobByID(mob:getID() + off)
+        if a and a:isSpawned() then
+            pcall(hookParse, ev, a)
+        end
+    end
 
     local victim   = mob:getTarget()
     local victimId = victim and victim:getID() or 0
@@ -260,7 +699,24 @@ function strategy.fightOf(charId, now)
             print(string.format('[hate] %s on %s (%d pct): %s', mob:getName(), victim and victim:getName() or '-', mob:getHPP(), table.concat(out, ', ')))
         end
     end
-    local tank     = victimId ~= 0 and roleOf(ev, victimId) == 'tank'
+    -- Who's holding it counts as the tank: the team's tank - or, on a team
+    -- with none (King Arthro, Charybdis: no tank needed), whoever it's on.
+    -- (GrandCompass's King Arthro: Jecht pulled it and fought alone - the
+    -- damage dealers waited out of reach for a tank that wasn't coming.)
+    -- (A tank still up and in the fight: one who died or left doesn't count -
+    -- with no tank standing, nobody tries to get behind it: there's no one
+    -- holding its face for them.)
+    local teamTank = false
+    for _, m in ipairs(ev.team or {}) do
+        if m.role == 'tank' then
+            local b = GetPlayerByID(m.charId)
+            if b and not b:isDead() and b:getZoneID() == mob:getZoneID() and b:checkDistance(mob) <= 40 then
+                teamTank = true
+                break
+            end
+        end
+    end
+    local tank     = victimId ~= 0 and (roleOf(ev, victimId) == 'tank' or not teamTank)
     if tank then
         ev.holdSince = ev.holdSince or now
         if now - ev.holdSince >= OPEN_SEC then
@@ -269,6 +725,25 @@ function strategy.fightOf(charId, now)
     else
         ev.holdSince = nil
     end
+    -- (debug: who had hate when it left the tanks - 2026-11-27)
+    if victimId ~= 0 and not tank and ev.lastVictim ~= victimId and GetMobHate then
+        local parts = {}
+        for _, m in ipairs(ev.team or {}) do
+            local h = GetMobHate(mob:getID(), m.charId)
+            local b = GetPlayerByID(m.charId)
+            if h and b and h.mine > 0 then
+                table.insert(parts, { n = b:getName() .. (m.role == 'tank' and '*' or '') .. (b:isDead() and '(dead)' or ''), v = h.mine })
+            end
+        end
+        table.sort(parts, function(a, c) return a.v > c.v end)
+        local line = {}
+        for i = 1, math.min(6, #parts) do
+            table.insert(line, parts[i].n .. ' ' .. parts[i].v)
+        end
+        local vb = GetPlayerByID(victimId)
+        print(string.format('[boss] %s hate to %s (%d pct): %s', mob:getName(), vb and vb:getName() or '?', mob:getHPP(), table.concat(line, ', ')))
+    end
+    ev.lastVictim = victimId
 
     local rot = mob:getRotPos()
     if ev.lastRot then
@@ -310,7 +785,7 @@ function strategy.fightOf(charId, now)
         end
     end
 
-    if def.soak or def.cautious then
+    if def.soak or def.cautious or def.breather then
         local tSum, tN, hSum, hN = 0, 0, 0, 0
         for _, m in ipairs(ev.team or {}) do
             local b = GetPlayerByID(m.charId)
@@ -331,7 +806,7 @@ function strategy.fightOf(charId, now)
         if ev.breather and ev.breatherFrom == nil then
             ev.breatherFrom = now - BREATHER_MAX_SEC -- (one begun before a reload: its time is up)
         end
-        if not ev.breather and (tMpp < BREATHER_TANK_MPP or hMpp < BREATHER_HEALER_MPP) and now >= (ev.breatherAgainAt or 0) then
+        if not ev.breather and (tMpp < BREATHER_TANK_MPP or hMpp < (def.breatherHealerMpp or BREATHER_HEALER_MPP)) and now >= (ev.breatherAgainAt or 0) then
             ev.breather, ev.breatherFrom = true, now
             print(string.format('[boss] %s: breather (tanks %d pct MP, healers %d pct)', mob:getName(), tMpp, hMpp))
         elseif ev.breather and ((tMpp >= BREATHER_TANK_OK and hMpp >= BREATHER_HEALER_OK) or now - (ev.breatherFrom or now) >= BREATHER_MAX_SEC) then
@@ -344,20 +819,57 @@ function strategy.fightOf(charId, now)
         end
     end
 
-    ev.strat = { ev = ev, def = def, mob = mob, victimId = victimId, victimTank = tank, breather = ev.breather == true,
+    -- (a calm: its moves coming thick and fast - the healers catch up)
+    if def.breather and not def.noCalm and now >= (ev.calmUntil or 0) and now >= (ev.calmAgainAt or 0) and mob:getHPP() >= BREATHER_FINISH_HPP then
+        local recent, lastAt = 0, -1
+        for i = #(ev.skills or {}), 1, -1 do
+            local s = ev.skills[i]
+            if s.at < now - CALM_WINDOW_SEC then
+                break
+            end
+            if s.at ~= lastAt then -- (one move: one count, however many it hit)
+                recent, lastAt = recent + 1, s.at
+            end
+        end
+        if recent >= CALM_MOVES then
+            ev.calmUntil, ev.calmAgainAt = now + CALM_SEC, now + CALM_SEC + CALM_GAP_SEC
+            print(string.format('[boss] %s: calm for %ds (%d moves in %ds)', mob:getName(), CALM_SEC, recent, CALM_WINDOW_SEC))
+        end
+    end
+    local calm = now < (ev.calmUntil or 0)
+    ev.strat = { ev = ev, def = def, mob = mob, victimId = victimId, victimTank = tank, breather = ev.breather == true or calm, calm = calm,
                  waitBlast = def.tankBlast ~= nil and not ev.firstBlastDone,
                  secureFor = tank and (now - ev.holdSince) or -1, opened = ev.opened,
-                 low = mob:getHPP() < LOW_HPP or def.cautious == true, turnedAt = ev.turnedAt, castTarget = castTarget }
+                 low = mob:getHPP() < LOW_HPP or def.cautious == true, turnedAt = ev.turnedAt, castTarget = castTarget,
+                 noTank = not teamTank }
     return ev.strat
 end
 
 -- Which tank this healer looks after first: healers shared round the living
 -- tanks, the one the boss is on first (so it gets two when there are more
 -- healers than tanks). nil: no tank, or not a healer in a boss fight.
+-- Its role in the boss fight (the event's team: tank / healer / support /
+-- damage) - over its party's, which made a Warrior the tank of a party with
+-- no Paladin: Testwar Provoked Kirin all fight and drew 10 of its moves.
+function strategy.roleIn(charId)
+    local f = strategy.fightOf(charId, GetSystemTime())
+    local m = f and f.ev.members and f.ev.members[charId]
+    return m and m.role or nil
+end
+
 function strategy.assignedTank(charId)
     local f = strategy.fightOf(charId, GetSystemTime())
     if f == nil then
         return nil
+    end
+    local p = f.ev.addPlan
+    if p and f.def.adds and p.mode == 'offtank' then
+        if charId == p.addHealer then
+            return p.offTank
+        end
+        -- (the rest: the usual - the boss's tank first)
+    elseif p and f.def.adds then
+        return p.hold[charId] and p.holdTank or p.offTank
     end
     local healers, tanks = {}, {}
     for _, m in ipairs(f.ev.team or {}) do
@@ -417,6 +929,70 @@ local function angleOff(mob, bot)
     return utils.getAngleDifference(facing, at), facing
 end
 
+-- The boss's front cone (its breath, cleaves): who's in it, and the way to
+-- face it so it hits nobody (2026-11-26: "sometimes the tanks can spin the
+-- boss into resting healers. The tanks need to move the boss away from
+-- resting players and have them face a direction that won't cleave others").
+local CONE_HALF  = math.rad(50)
+local CONE_REACH = 25
+local REAIM_SEC  = 20     -- the tank re-aims the boss at most this often (6 had it moving the boss constantly)
+local REAIM_ALLIES = 2    -- ...and only when its front is on this many of us
+local REAIM_WALK = 4      -- ...walking round for this long
+local function bearingOf(mob, b)
+    return utils.getWorldAngle({ x = mob:getXPos(), y = mob:getYPos(), z = mob:getZPos() },
+                               { x = b:getXPos(), y = b:getYPos(), z = b:getZPos() })
+end
+
+local function alliesNear(f, exceptId)
+    local out = {}
+    for _, m in ipairs(f.ev.team or {}) do
+        local b = m.charId ~= exceptId and GetPlayerByID(m.charId)
+        if b and b:getZoneID() == f.mob:getZoneID() and b:checkDistance(f.mob) < CONE_REACH + 5 then
+            table.insert(out, b)
+        end
+    end
+    return out
+end
+
+local function inCone(f, b)
+    if b:checkDistance(f.mob) >= CONE_REACH then
+        return false
+    end
+    local off = angleOff(f.mob, b)
+    return math.abs(off) < CONE_HALF
+end
+
+local function coneHitsAlly(f, tankId)
+    local n = 0
+    for _, b in ipairs(alliesNear(f, tankId)) do
+        if not b:isDead() and inCone(f, b) then
+            n = n + 1
+        end
+    end
+    return n >= REAIM_ALLIES
+end
+
+-- The world angle from the boss with the widest gap to every ally (dead ones
+-- too - a raise would land them in it).
+local function clearestAngle(f, tankId)
+    local bearings = {}
+    for _, b in ipairs(alliesNear(f, tankId)) do
+        table.insert(bearings, bearingOf(f.mob, b))
+    end
+    local best, bestGap = nil, -1
+    for step = 0, 23 do
+        local a   = step * math.pi / 12
+        local gap = math.pi
+        for _, br in ipairs(bearings) do
+            gap = math.min(gap, math.abs(utils.getAngleDifference(a, br)))
+        end
+        if gap > bestGap then
+            best, bestGap = a, gap
+        end
+    end
+    return best or 0
+end
+
 local function toFront(bot, charId, mob, frontDeg)
     local off, facing = angleOff(mob, bot)
     local want = math.rad(frontDeg or 0)
@@ -445,7 +1021,7 @@ end
 
 -- At range at its stand angle, each in its own place (spread so one AoE
 -- doesn't take them all).
-local function toRange(bot, charId, mob, angle, yalms)
+local function toRange(bot, charId, mob, angle, yalms, anyAngle)
     local _, facing = angleOff(mob, bot)
     local mobPos = { x = mob:getXPos(), y = mob:getYPos(), z = mob:getZPos() }
     local want   = facing + angle
@@ -455,8 +1031,11 @@ local function toRange(bot, charId, mob, angle, yalms)
     if yalms then
         lo, hi = yalms - 2, yalms + 1.5
     end
-    if utils.getAngleDifference(want % (2 * math.pi), at) <= (yalms and REAR_ARC / 3 or REAR_ARC) and dist >= lo and dist <= hi then
+    if (anyAngle or utils.getAngleDifference(want % (2 * math.pi), at) <= (yalms and REAR_ARC / 3 or REAR_ARC)) and dist >= lo and dist <= hi then
         return false
+    end
+    if anyAngle then
+        want = at -- (no side to it: in or out along where it stands)
     end
     local spread = ((charId % 7) - 3) * (yalms and 0.05 or 0.12) -- (about -20 to +20 degrees; tight when clear of a blast)
     local spot = utils.getNearPosition(mobPos, yalms or REAR_YALMS, want + spread)
@@ -740,8 +1319,25 @@ function strategy.positionStep(bot, charId, state, now)
         end
         return false
     end
+    local plan = f.def.adds and addPlan(f, now)
+    if plan and addStep(bot, charId, state, now, f, plan) then
+        return true
+    end
+    -- def.maxMelee (Kirin): only so many melee swinging at it - in turns.
+    if f.def.maxMelee and not plan and f.ev.mode ~= 'kite' and strategy.meleeSitsOut(f, charId, now) then
+        if bot:isEngaged() then
+            bot:disengage()
+        end
+        if bot:checkDistance(f.mob) < CASTER_RANGE and now >= (state.sitOutAt or 0) then
+            state.sitOutAt = now + 2
+            local dx, dz = bot:getXPos() - f.mob:getXPos(), bot:getZPos() - f.mob:getZPos()
+            local len = math.max(0.5, math.sqrt(dx * dx + dz * dz))
+            WalkBotTo(charId, f.mob:getXPos() + dx / len * (CASTER_RANGE + 2), bot:getYPos(), f.mob:getZPos() + dz / len * (CASTER_RANGE + 2))
+        end
+        return true
+    end
     applyRange(bot, charId, state, f)
-    if f.turnedAt and state.seenTurn ~= f.turnedAt then
+    if f.turnedAt and state.seenTurn ~= f.turnedAt and not f.noTank then
         state.seenTurn, state.flankAt, state.stratMoveAt = f.turnedAt, 0, 0 -- (it turned: everyone's stance now)
     end
     if f.def.dodgeCast and not f.def.kite and dodgeStep(bot, charId, state, now, f) then
@@ -798,18 +1394,148 @@ function strategy.positionStep(bot, charId, state, now)
         strategy.dodging[charId] = now + 2 -- (nothing engages it meanwhile - see dodgeStep)
         return true -- (out of its first blast; the tank opens alone)
     end
-    if f.def.kite then
+    if f.def.kite or f.ev.mode == 'kite' then
         return kiteStep(bot, charId, state, now, f, role)
     end
     local mobId  = f.mob:getID()
     local onIt   = bot:isEngaged() and bot:getTarget() ~= nil and bot:getTarget():getID() == mobId
     local isVictim = f.victimId == charId
 
+    -- Resting in its front cone (the tanks turn it): up, behind it, rest there.
+    if role ~= 'tank' and not isVictim and state.healing and inCone(f, bot) then
+        SetBotHealing(charId, false)
+        state.healing = false
+        if now >= (state.stratMoveAt or 0) then
+            state.stratMoveAt = now + 2
+            local _, facing = angleOff(f.mob, bot)
+            local back = math.pi
+            if f.def.casterSides then
+                back = math.rad(f.def.casterSides) * ((charId % 2 == 0) and 1 or -1)
+            end
+            local spot = utils.getNearPosition({ x = f.mob:getXPos(), y = f.mob:getYPos(), z = f.mob:getZPos() }, REAR_YALMS + 2, facing + back)
+            WalkBotTo(charId, spot.x, spot.y, spot.z)
+        end
+        return true
+    end
+
+    -- Its spells' element and status (def.barElement, def.barStatus - Kirin:
+    -- Stonega IV / Quake, Sleepga): a White Mage keeps the -ra bar-spells up
+    -- on those near it (Barstonra, Barsleepra), others the self ones.
+    local victimBot = f.victimId ~= 0 and GetPlayerByID(f.victimId)
+    if (f.def.barElement or f.def.barStatus) and (role == 'healer' or role == 'support') and bot:getMPP() >= 25 and
+        now >= (state.barAt or 0) and
+        f.victimTank and f.secureFor >= OPEN_SEC and -- (its hate too: only while a tank holds it)
+        not (victimBot and victimBot:getHPP() < 60)
+    then
+        state.barAt = now + 15
+        local AREA   = { FIRE = 'BARFIRA', ICE = 'BARBLIZZARA', WIND = 'BARAERA', EARTH = 'BARSTONRA', THUNDER = 'BARTHUNDRA',
+                         WATER = 'BARWATERA', SLEEP = 'BARSLEEPRA', POISON = 'BARPOISONRA', PARALYZE = 'BARPARALYZRA',
+                         BLIND = 'BARBLINDRA', SILENCE = 'BARSILENCERA', PETRIFY = 'BARPETRA', VIRUS = 'BARVIRA', AMNESIA = 'BARAMNESRA' }
+        local SINGLE = { FIRE = 'BARFIRE', ICE = 'BARBLIZZARD', WIND = 'BARAERO', EARTH = 'BARSTONE', THUNDER = 'BARTHUNDER',
+                         WATER = 'BARWATER', SLEEP = 'BARSLEEP', POISON = 'BARPOISON', PARALYZE = 'BARPARALYZE',
+                         BLIND = 'BARBLIND', SILENCE = 'BARSILENCE', PETRIFY = 'BARPETRIFY', VIRUS = 'BARVIRUS', AMNESIA = 'BARAMNESIA' }
+        local tankId  = f.victimTank and f.victimId or mainTank(f)
+        local tankBot = tankId and GetPlayerByID(tankId)
+        local mates   = false
+        for _, m in ipairs(GetBotParty(charId) or {}) do
+            mates = mates or m.charId == tankId
+        end
+        for _, kind in ipairs({ f.def.barElement, f.def.barStatus }) do
+            local effect = kind and xi.effect[SINGLE[kind] or '']
+            local area   = kind and xi.magic.spell[AREA[kind] or '']
+            local single = kind and xi.magic.spell[SINGLE[kind] or '']
+            -- The main tank first (2026-11-26: Testpld went the whole fight
+            -- without it - the healers stand behind the boss, the tank at its
+            -- face, out of the spell's 10 yalms): a White Mage in its party
+            -- goes to its side - out of the breath cone - casts it, goes back.
+            if effect and area and tankBot and not tankBot:isDead() and mates and bot:getMainJob() == xi.job.WHM and
+                not tankBot:hasStatusEffect(effect) and not bot:hasRecast(xi.recast.MAGIC, area)
+            then
+                state.barAt = now + 2 -- (back next tick: walking there)
+                if bot:checkDistance(tankBot) > 8 then
+                    local dx, dz = tankBot:getXPos() - f.mob:getXPos(), tankBot:getZPos() - f.mob:getZPos()
+                    local len    = math.max(0.5, math.sqrt(dx * dx + dz * dz))
+                    local side   = (charId % 2 == 0) and 1 or -1
+                    local spot   = { x = tankBot:getXPos() - dz / len * 7 * side, y = tankBot:getYPos(), z = tankBot:getZPos() + dx / len * 7 * side }
+                    if bot:isEngaged() then
+                        bot:disengage()
+                    end
+                    WalkBotTo(charId, spot.x, spot.y, spot.z)
+                    return true
+                end
+                if (CastBotSpell(charId, area, charId) or 0) > 0 then
+                    state.barAt = now + 15
+                    print(string.format('[boss] %s: %s cast %s beside %s', f.mob:getName(), bot:getName(), AREA[kind], tankBot:getName()))
+                    return true
+                end
+            end
+            if effect and bot:getMPP() >= 40 then -- (the rest of the party's: with MP to spare only)
+                local missing = 0
+                for _, b in ipairs(alliesNear(f, nil)) do
+                    if not b:isDead() and b:checkDistance(bot) < 10 and not b:hasStatusEffect(effect) then
+                        missing = missing + 1
+                    end
+                end
+                if bot:getMainJob() == xi.job.WHM and area and missing >= 2 and not bot:hasRecast(xi.recast.MAGIC, area) and
+                    (CastBotSpell(charId, area, charId) or 0) > 0
+                then
+                    return true
+                elseif single and not bot:hasStatusEffect(effect) and not bot:hasRecast(xi.recast.MAGIC, single) and
+                    (CastBotSpell(charId, single, charId) or 0) > 0
+                then
+                    return true
+                end
+            end
+        end
+    end
+
     -- Tanks: on it at once, and in front.
     if role == 'tank' then
+        -- The boss's front on another of us (resting, raised, anyone): walk it
+        -- round to the clearest side - out of its stance a moment, its hate
+        -- kept up meanwhile - then back on it.
+        if isVictim and not f.def.flanks and not f.def.kite and not f.ev.addPlan and now >= (state.reaimAt or 0) and
+            coneHitsAlly(f, charId)
+        then
+            state.reaimAt = now + REAIM_SEC
+            state.reaimUntil = now + REAIM_WALK
+            state.reaimSpot = utils.getNearPosition({ x = f.mob:getXPos(), y = f.mob:getYPos(), z = f.mob:getZPos() }, FRONT_YALMS + 1,
+                clearestAngle(f, charId))
+            if bot:isEngaged() then
+                bot:disengage()
+            end
+        end
+        if state.reaimUntil and now < state.reaimUntil then
+            local s = state.reaimSpot
+            if now >= (state.reaimWalkAt or 0) then
+                state.reaimWalkAt = now + 1
+                WalkBotTo(charId, s.x, s.y, s.z)
+            end
+            holdHate(bot, charId, state, now, f.mob)
+            return true
+        end
+        state.reaimUntil = nil
         if not bot:isEngaged() and not state.healing then
             EngageBotTarget(charId, mobId)
             return true
+        end
+        -- A zerg: a damage dealer close on its hate - Flash and cure itself
+        -- (a cure's hate is the biggest it has; the Paladins of the day kept
+        -- Kirin with Cure IV on themselves).
+        if f.def.zerg and onIt and now >= (state.contestAt or 0) and not IsBotCasting(charId) and contested(f, charId) then
+            state.contestAt = now + 6
+            if bot:getMP() >= FLASH_MP and not bot:hasRecast(xi.recast.MAGIC, FLASH_SPELL) and
+                (CastBotSpell(charId, FLASH_SPELL, mobId) or 0) > 0
+            then
+                return true
+            end
+            if bot:getHPP() < 85 and bot:getMPP() >= 50 then
+                for _, id in ipairs(CURES) do
+                    if not bot:hasRecast(xi.recast.MAGIC, id) and (CastBotSpell(charId, id, charId) or 0) > 0 then
+                        return true
+                    end
+                end
+            end
         end
         -- (Engaged: the engine holds it at the boss's face - SetBotFlank's
         -- stance; not engaged but it's on it: walk there.)
@@ -897,7 +1623,7 @@ function strategy.positionStep(bot, charId, state, now)
         end
         return true
     end
-    if role == 'damage' and not rangedFighter(bot) and not f.opened and f.secureFor < OPEN_SEC and not isVictim then
+    if role == 'damage' and not rangedFighter(bot) and (not f.opened or f.def.steadyHate) and f.secureFor < OPEN_SEC and not isVictim then
         if bot:isEngaged() then
             bot:disengage()
         end
@@ -909,12 +1635,68 @@ function strategy.positionStep(bot, charId, state, now)
     end
     if role == 'damage' and not rangedFighter(bot) then
         local share = onIt and hateShare(f, charId)
-        local backOff = f.low and HATE_BACK_OFF_LOW or (f.def.flanks and HATE_BACK_OFF_WYRM or HATE_BACK_OFF)
-        if (share and share >= backOff) or f.breather then
+        local backOff = f.def.steadyHate and HATE_BACK_OFF_STEADY or
+            (f.low and HATE_BACK_OFF_LOW or (f.def.flanks and HATE_BACK_OFF_WYRM or HATE_BACK_OFF))
+        if f.def.zerg then
+            backOff = HATE_BACK_OFF_ZERG -- (a zerg: only right on the tank's heels - Testmnk's auto-attacks took Kirin 18 times)
+            -- (checked out of reach too, and out until well under it: checked
+            -- only while it was swinging, a melee stepped back, its share went
+            -- unread, and six seconds later it walked back in at 95 pct and
+            -- took it - Testmnk 33888 to Testpld's 33549, 2026-11-27)
+            -- (by the gap, not the share: past the 30000 cap on everyone's
+            -- cumulative hate the share sat at 0.97 whatever anyone did - it's
+            -- the volatile hate on top that decides it)
+            share = hateShare(f, charId)
+            local gap = strategy.tankGap(f, charId)
+            if gap and gap < ZERG_OUT_GAP or (gap == nil and share and share >= backOff) then
+                state.zergOut = true
+            elseif state.zergOut and (gap == nil and (share == nil or share < HATE_BACK_IN_ZERG) or gap and gap > ZERG_IN_GAP) then
+                state.zergOut = nil
+            end
+            -- (the opening: out until a tank has a real lead - at 83 pct the
+            -- damage dealers and tanks were all on 9-13k and it bounced between
+            -- five of them, 2026-11-27; once only, then the gap rules)
+            local ev = f.ev
+            if not ev.zergOpened then
+                ev.zergOpenSince = ev.zergOpenSince or now
+                local topTank = 0
+                for _, m in ipairs(ev.team or {}) do
+                    local t = m.role == 'tank' and GetMobHate and GetMobHate(f.mob:getID(), m.charId)
+                    if t and t.mine > topTank then
+                        topTank = t.mine
+                    end
+                end
+                if topTank >= ZERG_OPEN_HATE or now - ev.zergOpenSince >= ZERG_OPEN_MAX_SEC then
+                    ev.zergOpened = true
+                end
+            end
+            if not ev.zergOpened and not isVictim then
+                strategy.easeUntil[charId] = now + BACK_OFF_SEC
+            elseif state.zergOut and not isVictim then
+                strategy.easeUntil[charId] = now + BACK_OFF_SEC
+            elseif isVictim and f.victimTank == false and gap and gap < ZERG_IN_GAP and strategy.mainTankAlive(f) then
+                -- (it has it: stop swinging, stay put - walking off turned Kirin
+                -- round onto the back row; swinging on kept it - Testmnk took 23)
+                state.zergOut = true
+                if bot:isEngaged() then
+                    bot:disengage()
+                end
+                return true
+            end
+        end
+        if (share and share >= backOff) or (f.breather and not f.def.zerg) then
             strategy.easeUntil[charId] = now + BACK_OFF_SEC -- (it's on them or about to be, or a breather: out of reach)
         end
         -- (Once the fight's open, whatever the hate's doing: a stance left to
         -- lapse during a swap let Testwar drift to Fafnir's back.)
+        -- (No tank standing - none on the team, or the tank's down: no side to
+        -- keep. It turns to whoever has it, and "behind" turned with it:
+        -- everyone ran round it on every swap between Jecht and Rain, swinging
+        -- at air, and pulled a manta into GrandCompass's Charybdis. They stay
+        -- put - a lone Dragoon left can't get behind it, and doesn't try.)
+        if f.noTank then
+            return false
+        end
         if onIt and (f.opened or f.secureFor >= OPEN_SEC) and (BotStanceAngles or not f.def.flanks) and now >= (state.flankAt or 0) then
             state.flankAt = now + FLANK_REFRESH_SEC
             SetBotFlank(charId, FLANK_REFRESH_SEC + 2, math.deg(placeAngle(f, charId)) % 360)
@@ -931,15 +1713,25 @@ function strategy.positionStep(bot, charId, state, now)
         -- Wild Horn and two hits kill, and a healer takes a moment to get up;
         -- Testpld, then Testpldb three times, died in the first breather)
         local needed = (tankBot and not tankBot:isDead() and (tankId == f.victimId or tankBot:getHPP() < 85)) or false
+        -- (the whole alliance, not its own party: any tank near it hurt, or
+        -- anyone near it in trouble - Testnin died beside a resting healer)
         if not needed then
-            for _, m in ipairs(GetBotParty(charId) or {}) do
-                if not m.dead and (m.hpp or 100) < 50 then
-                    needed = true
-                    break
+            for _, m in ipairs(f.ev.team or {}) do
+                local b = m.charId ~= charId and GetPlayerByID(m.charId)
+                if b and not b:isDead() and b:getZoneID() == bot:getZoneID() then
+                    local d = bot:checkDistance(b)
+                    if (m.role == 'tank' and d <= 25 and b:getHPP() < 85) or (d <= 20 and b:getHPP() < 60) then
+                        needed = true
+                        break
+                    end
                 end
             end
         end
-        if f.breather and not needed and bot:getMPP() < BREATHER_REST_MPP and not isVictim then
+        -- (a calm is a pause, not a rest: only a healer low on MP sits, and
+        -- not for long; the MP breather is the real rest)
+        local restBelow = (f.calm and not f.ev.breather) and CALM_REST_MPP or BREATHER_REST_MPP
+        local restUntil = (f.calm and not f.ev.breather) and CALM_REST_UNTIL or REST_UNTIL_MPP
+        if f.breather and not needed and bot:getMPP() < restBelow and not isVictim then
             if bot:isEngaged() then
                 bot:disengage()
             end
@@ -948,7 +1740,7 @@ function strategy.positionStep(bot, charId, state, now)
                 state.healing = true
             end
             return true
-        elseif state.healing and (needed or not f.breather or bot:getMPP() >= REST_UNTIL_MPP) then
+        elseif state.healing and (needed or not f.breather or bot:getMPP() >= restUntil) then
             SetBotHealing(charId, false)
             state.healing = false
         end
@@ -983,6 +1775,22 @@ function strategy.positionStep(bot, charId, state, now)
     -- tank: straight behind it, at its clear distance.
     local clear = clearOfBlast(f, bot, role)
     local angle = clear and oppositeTank(f, charId) or placeAngle(f, charId)
+    local sideYalms = nil
+    if f.def.casterSides and not clear then
+        -- (its rear sides, half each way, tight to the spot: out of the melee
+        -- lane behind it and out of its front)
+        local side = math.rad(f.def.casterSides + ((charId % 3) - 1) * 6)
+        angle = (charId % 2 == 0) and side or (2 * math.pi - side)
+        sideYalms = CASTER_RANGE
+    end
+    if f.noTank then
+        -- (no tank: at its range, wherever round it - not chasing its back)
+        if not onIt and now >= (state.stratMoveAt or 0) then
+            state.stratMoveAt = now + POSITION_SEC
+            return toRange(bot, charId, f.mob, angle, nil, true)
+        end
+        return false
+    end
     if onIt and BotStanceAngles then
         if now >= (state.flankAt or 0) then
             state.flankAt = now + FLANK_REFRESH_SEC
@@ -992,7 +1800,7 @@ function strategy.positionStep(bot, charId, state, now)
     end
     if now >= (state.stratMoveAt or 0) then
         state.stratMoveAt = now + POSITION_SEC
-        return toRange(bot, charId, f.mob, angle, clear and clearDistance(f, bot) or nil)
+        return toRange(bot, charId, f.mob, angle, clear and clearDistance(f, bot) or sideYalms)
     end
     return false
 end
@@ -1048,6 +1856,28 @@ function strategy.mayWeaponskill(bot, charId, now)
     if f == nil then
         return true
     end
+    local p = f.ev.addPlan
+    local target = bot:getTarget()
+    if p and target and target:getID() == p.mobId then
+        return charId == p.offTank or now >= p.since + ADD_OPEN_SEC
+    end
+    if f.def.zerg and p and charId == p.holdTank and p.mode ~= 'offtank' then
+        return false
+    end
+    if f.def.zerg then
+        -- (a zerg: everything once a tank has opened - but no weapon skill
+        -- that would take it off the tanks: one tank alone couldn't hold a
+        -- zerg with no limit at all - 42% of its moves on the tanks)
+        -- (by the gap past the cap, as the melee back-off: a weapon skill at
+        -- a 0.60 share took Testmnk from 8k to 22k over the tanks' 12k)
+        local share = hateShare(f, charId)
+        local gap = strategy.tankGap(f, charId)
+        return (f.opened or f.secureFor >= OPEN_SEC) and
+            (gap and gap > ZERG_WS_GAP or gap == nil and (share == nil or share < HATE_NO_WS_ZERG))
+    end
+    if p and charId == p.holdTank then
+        return false -- (holding the boss without a swing)
+    end
     local role = roleOf(f.ev, charId)
     if role == 'healer' or role == 'support' then
         return false
@@ -1059,8 +1889,8 @@ function strategy.mayWeaponskill(bot, charId, now)
         return false
     end
     local share = hateShare(f, charId)
-    local limit = f.low and HATE_NO_WS_LOW or (f.def.flanks and HATE_NO_WS_WYRM or HATE_NO_WS)
-    return (f.opened or f.secureFor >= OPEN_SEC) and (share == nil or share < limit)
+    local limit = f.def.steadyHate and HATE_NO_WS_STEADY or (f.low and HATE_NO_WS_LOW or (f.def.flanks and HATE_NO_WS_WYRM or HATE_NO_WS))
+    return ((f.opened and not f.def.steadyHate) or f.secureFor >= OPEN_SEC) and (share == nil or share < limit)
 end
 
 -- A nuke now? Once the tank's hate has settled, with MP to spare, spaced out.
@@ -1072,8 +1902,14 @@ function strategy.mayNuke(bot, charId, now)
     if f.breather then
         return false -- (a breather: no damage till the tanks and healers have MP again)
     end
+    if f.def.zerg then
+        local share = hateShare(f, charId)
+        local gap = strategy.tankGap(f, charId)
+        return (f.secureFor >= OPEN_SEC or f.opened == true) and
+            (gap and gap > ZERG_WS_GAP or gap == nil and (share == nil or share < HATE_NO_WS_ZERG))
+    end
     local share = hateShare(f, charId)
-    local limit = f.low and HATE_NO_WS_LOW or (f.def.flanks and HATE_NO_NUKE_WYRM or HATE_NO_WS)
+    local limit = f.def.steadyHate and HATE_NO_NUKE_STEADY or (f.low and HATE_NO_WS_LOW or (f.def.flanks and HATE_NO_NUKE_WYRM or HATE_NO_WS))
     return f.secureFor >= NUKE_SETTLE_SEC and bot:getMPP() >= NUKE_MIN_MPP and now >= (strategy.nukeAt[charId] or 0) and
         (share == nil or share < limit)
 end
@@ -1095,6 +1931,8 @@ end
 -- Another tank in the fight able to take over: alive, not weakened, healthy
 -- enough, close.
 local SWAP_LOW_HPP   = 50
+local OFFTANK_CLIMB  = 0.75 -- an off-tank under this share of the top hate climbs (Shield Bash, Flash)...
+local OFFTANK_CAP    = 0.85 -- ...(it stops well before it would take it: Provoke is never part of it)
 local SWAP_READY_HPP = 70
 local function otherTankReady(f, charId)
     for _, m in ipairs(f.ev.team or {}) do
@@ -1124,11 +1962,35 @@ function strategy.tankWants(bot, charId, state, now)
     if f.victimId ~= charId and not f.victimTank then
         return 'both' -- (someone else has it: everything)
     end
+    -- The add phase: the off-tank on the add - everything on it.
+    local p = f.ev.addPlan
+    if p and charId == p.offTank then
+        return 'both'
+    end
+    -- One tank holds it (2026-11-27: "the boss just gets spun everywhere" -
+    -- four tanks each Provoking and Flashing on every recast passed it round
+    -- between them, and it turned with every pass): the main tank works its
+    -- hate; the others stand by - swinging, but no Provoke / Flash / Shield
+    -- Bash - till it goes for someone who isn't a tank (above), or the main
+    -- tank is down or failing (they take over).
     local main = mainTank(f)
     if main and main ~= charId then
-        -- An off-tank keeps its own hate up too (Provoke and Flash on their
-        -- recasts): next in line, not the damage dealers.
-        return 'both'
+        local mainBot = GetPlayerByID(main)
+        if mainBot == nil or mainBot:isDead() or mainBot:getHPP() < SWAP_LOW_HPP then
+            return 'both'
+        end
+        -- (2026-11-27: "the other tanks need to keep themselves 2nd and 3rd
+        -- in the enmity list, so if the main tank dies they are targeted
+        -- next"): lasting hate - Shield Bash and Flash, no Provoke - while
+        -- under OFFTANK_CLIMB of the top; nothing above OFFTANK_CAP.
+        local share = hateShare(f, charId)
+        if share ~= nil and share < OFFTANK_CLIMB then
+            return 'climb'
+        end
+        return nil
+    end
+    if f.def.steadyHate or f.def.zerg then
+        return 'both' -- (the main tank: everything, on every recast)
     end
     if now >= (state.flashAt or 0) then
         state.flashAt = now + (f.low and FLASH_EVERY_LOW or FLASH_EVERY_SEC)

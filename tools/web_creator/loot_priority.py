@@ -274,8 +274,10 @@ def api_my_bot():
     conn = get_connection()
     try:
         cur = conn.cursor()
+        want = request.args.get('charid', type=int)
         cur.execute('SELECT s.charid, c.charname, st.mjob FROM world_bot_sponsors s JOIN chars c ON c.charid = s.charid '
-                    'LEFT JOIN char_stats st ON st.charid = s.charid WHERE s.accid = ?', (session['accid'],))
+                    'LEFT JOIN char_stats st ON st.charid = s.charid WHERE s.accid = ? '
+                    'ORDER BY (s.charid = ?) DESC, s.granted_at, s.charid', (session['accid'], want or 0))
         row = cur.fetchone()
         if not row:
             return jsonify(bot=None)

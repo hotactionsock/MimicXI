@@ -891,11 +891,15 @@ void LoadSpells(CCharEntity* PChar)
         }
     }
 
-    std::string condition = "spell_list.content_tag IS NULL";
+    // MimicXI: Geomancer is playable without the rest of Seekers of Adoulin, so
+    // the spells it learns (Indi-, Geo-, the -ra nukes - all tagged SOA: byte
+    // 21 of spell_list.jobs is its learn level) load whatever ENABLE_SOA says,
+    // as its job abilities and traits do (ability.cpp, trait.cpp).
+    std::string condition = "spell_list.content_tag IS NULL OR (spell_list.content_tag = 'SOA' AND ORD(SUBSTRING(spell_list.jobs, 21, 1)) > 0)";
 
     if (!enabledExpansions.empty())
     {
-        condition = fmt::format("spell_list.content_tag IN ({}) OR spell_list.content_tag IS NULL", fmt::join(enabledExpansions, ","));
+        condition = fmt::format("spell_list.content_tag IN ({}) OR {}", fmt::join(enabledExpansions, ","), condition);
     }
 
     // Select all player spells from enabled expansions

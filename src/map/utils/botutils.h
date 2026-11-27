@@ -60,12 +60,20 @@ public:
     auto has(uint16 key) const -> bool;
     auto all() const -> bool { return m_all; }
 
+    // Who's travelling (0 = nobody in particular: no danger weighed - the
+    // shared graph, a GM's question): routes for a bot steer round zones full
+    // of aggressive mobs that outclass it (botutils.cpp transitPenalty).
+    auto level() const -> uint8 { return m_level; }
+    auto partySize() const -> uint8 { return m_party; }
+
 private:
     void load(CCharEntity* PChar);
 
     bool                m_all = false;
     std::vector<uint16> m_held;
-    const BotKeysScope* m_prev = nullptr;
+    uint8               m_level = 0;
+    uint8               m_party = 1;
+    const BotKeysScope* m_prev  = nullptr;
 };
 
 // Which key would let this bot walk to (x, y, z) in toZone from where it

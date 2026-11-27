@@ -113,10 +113,10 @@ void SetBotSeekingParty(uint32 charId, bool seeking, const std::string& comment)
 // Linkshell 1 slot so they show in game:
 // Registers a linkshell (name: one CamelCase word, unique) and gives the
 // leader its Linkshell, worn. Returns its linkshell id (0 = not made).
-auto CreateBotLinkshell(uint32 leaderId, const std::string& name, uint16 color) -> uint32;
+auto CreateBotLinkshell(uint32 leaderId, const std::string& name, uint16 color, uint8 lsNum = 1) -> uint32;
 // Makes sure the bot wears a pearl of that linkshell (the shell it holds, or
 // a new Linkpearl). True if it's on. A no-op when it already is.
-auto EnsureBotLinkpearl(uint32 charId, uint32 lsid) -> bool;
+auto EnsureBotLinkpearl(uint32 charId, uint32 lsid, uint8 lsNum = 1) -> bool;
 // Takes off and throws away the bot's shell/pearls of that linkshell.
 void RemoveBotLinkshellItems(uint32 charId, uint32 lsid);
 // Breaks the linkshell (every pearl of it stops working, as in game).

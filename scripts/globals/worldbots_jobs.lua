@@ -30,6 +30,7 @@ local SUBJOB_UNLOCK_LEVEL   = 18 -- main level that unlocks subjobs
 local SUB_LAG               = 3  -- level the subjob once it's this far below half the main level...
 local SUB_CATCH_UP          = 1  -- ...until it's this far above half the main level
 local SUB_MIN_MAIN_LEVEL    = 20 -- don't detour to level a subjob before the main is this high
+local JOB_FLAP_SEC          = 1800 -- never change back to the job it left within this long (unless called to)
 
 local BASIC_JOBS = { 'WAR', 'MNK', 'WHM', 'BLM', 'RDM', 'THF' }
 
@@ -39,11 +40,12 @@ local BASIC_JOBS = { 'WAR', 'MNK', 'WHM', 'BLM', 'RDM', 'THF' }
 -- each); advanced jobs make up about half of all careers:
 --   damage  WAR MNK THF BLM DRK SAM DRG DNC BLU RNG  60  (55%)
 --   healer  WHM SCH                              17  (16%)
---   support RDM BRD COR                          17  (16%)
+--   support RDM BRD COR GEO                      21  (18%)
 --   tank    PLD NIN RUN                          15  (14%)
--- 0 = not handed out: jobs whose core the bot AI can't play yet (GEO's
--- bubbles) - they'd be dead weight in a party. Pet jobs play through
--- worldbots_pets.lua (wyvern, avatars, jug pets/Charm, automaton).
+-- 0 = not handed out: jobs whose core the bot AI can't play yet - they'd be
+-- dead weight in a party. Pet jobs play through worldbots_pets.lua (wyvern,
+-- avatars, jug pets/Charm, automaton); GEO's colures and luopan through
+-- worldbots_geo.lua.
 local CAREER_WEIGHTS =
 {
     WAR = 8, MNK = 8, THF = 7, BLM = 8, DRK = 6, SAM = 6, DRG = 5, DNC = 4, BLU = 4,
@@ -51,7 +53,7 @@ local CAREER_WEIGHTS =
     RDM = 8, BRD = 5, COR = 4,
     PLD = 6, NIN = 5, RUN = 4,
     RNG = 4,
-    SMN = 4, GEO = 0, BST = 4, PUP = 3,
+    SMN = 4, GEO = 4, BST = 4, PUP = 3,
 }
 
 -- The basic jobs that can be levelled to 30 before an advanced career
@@ -316,6 +318,62 @@ local function highestLevel(info)
     return best
 end
 
+-- WORLDBOTS_REAL_UNLOCKS (settings/default/map.lua): subjobs and advanced
+-- jobs come from their unlock quests (worldbots_quests.lua) instead of
+-- straight away. Unlocks a bot already has are kept.
+function jobs.realUnlocks()
+    return xi.settings.map ~= nil and xi.settings.map.WORLDBOTS_REAL_UNLOCKS == true
+end
+
+-- With real unlocks on: the job it's waiting on an unlock quest for - 0 for
+-- subjobs (its main at 18), else an advanced job it wants (a sponsor's or
+-- campaign's job, its career, its other mains) once any job is at 30. nil:
+-- nothing to unlock.
+function jobs.unlockWanted(bot, charId, state)
+    if not jobs.realUnlocks() then
+        return nil
+    end
+
+    local info = GetBotJobInfo(charId)
+    if info == nil then
+        return nil
+    end
+
+    if not info.subjobUnlocked and bot:getMainLvl() >= SUBJOB_UNLOCK_LEVEL then
+        return 0
+    end
+
+    if highestLevel(info) < ADVANCED_UNLOCK_LEVEL then
+        return nil
+    end
+
+    local wants = {}
+    local override = xi.worldbots.campaign and xi.worldbots.campaign.jobOverride(bot)
+    if override then
+        table.insert(wants, override.main)
+    end
+
+    table.insert(wants, GetBotCareerJob(charId))
+    if state then
+        for _, id in ipairs(jobs.mains(bot, charId, state)) do
+            table.insert(wants, id)
+        end
+    end
+
+    for _, job in ipairs(wants) do
+        if job and job ~= 0 and not isBasic(job) and not info.unlocked[job] then
+            return job
+        end
+    end
+
+    return nil
+end
+
+-- An unlock quest done: the job is its to play.
+function jobs.unlock(charId, job)
+    return UnlockBotJob(charId, job) and true or false
+end
+
 -- The bot's career job, chosen (and saved) the first time it's asked for.
 function jobs.career(bot, charId, state)
     if state.careerJob then
@@ -354,7 +412,9 @@ local function ensureUnlocked(charId, info, job)
         return true
     end
 
-    if isBasic(job) or highestLevel(info) >= ADVANCED_UNLOCK_LEVEL then
+    -- (WORLDBOTS_REAL_UNLOCKS: an advanced job only through its unlock
+    -- quest - worldbots_quests.lua goes and does it, jobs.unlockWanted)
+    if isBasic(job) or (not jobs.realUnlocks() and highestLevel(info) >= ADVANCED_UNLOCK_LEVEL) then
         if UnlockBotJob(charId, job) then
             info.unlocked[job] = true
             info.levels[job]   = math.max(info.levels[job] or 0, 1)
@@ -467,6 +527,53 @@ local function unpackMains(packed)
     return list
 end
 
+-- Geomancer came to the world after most bots had chosen their mains (GEO
+-- wasn't handed out until worldbots_geo.lua could play it): each bot rolls
+-- once whether it takes it up as an extra main - casters and support
+-- players more often. Only adds (never drops a main it has), with room left
+-- (5 mains at most), and not for a tester. GEO_WISH_VAR: 1 rolled no, 2 yes.
+local GEO_WISH_VAR    = '[WB]GeoWish'
+local GEO_WISH_CASTER = 0.20
+local GEO_WISH_OTHER  = 0.05
+local GEO_WISH_CASTER_JOBS = { WHM = true, BLM = true, RDM = true, SCH = true, BRD = true, SMN = true, COR = true }
+
+local function geoWish(bot, charId, state, career)
+    if state.geoWishSeen then
+        return
+    end
+    state.geoWishSeen = true
+
+    if bot:getCharVar(GEO_WISH_VAR) ~= 0 or career == xi.job.GEO or
+       (xi.worldbots.testers and xi.worldbots.testers.is(charId)) then
+        return
+    end
+
+    local extras = state.extraMains or {}
+    local has    = false
+    for _, id in ipairs(extras) do
+        has = has or id == xi.job.GEO
+    end
+    local chance = GEO_WISH_OTHER
+    for name, id in pairs(xi.job) do
+        if id == career then
+            chance = GEO_WISH_CASTER_JOBS[name] and GEO_WISH_CASTER or GEO_WISH_OTHER
+        end
+    end
+
+    if has or #extras >= 4 or math.random() >= chance then
+        bot:setCharVar(GEO_WISH_VAR, 1)
+        return
+    end
+
+    table.insert(extras, xi.job.GEO)
+    state.extraMains = extras
+    bot:setCharVar(MAINS_VAR, packMains(extras))
+    bot:setCharVar(GEO_WISH_VAR, 2)
+    state.mainsPublished = nil
+    xi.worldbots.log.event(bot, xi.worldbots.log.NOTABLE, 'job', 'mains',
+        string.format('%s has decided to take up Geomancer', bot:getName()), { job = xi.job.GEO })
+end
+
 -- Rolls the extra mains (once): count, style, then jobs - a second career it
 -- already has counts as one. Saved as char vars, logged as a milestone.
 local function rollMains(bot, charId, state, info, career)
@@ -558,6 +665,8 @@ function jobs.mains(bot, charId, state)
         end
     end
 
+    geoWish(bot, charId, state, career)
+
     local list = { career }
     for _, id in ipairs(state.extraMains) do
         table.insert(list, id)
@@ -628,12 +737,17 @@ local function bestSubjob(charId, info, main)
     -- A hand-to-hand weapon in the bag that would out-damage its usual
     -- weapons with Martial Arts behind it: /MNK. (Judged for the job it's
     -- playing now - the engine weighs its actual weapons.)
+    -- Only once Monk is levelled enough to be a real support: the check is
+    -- judged on the job it's playing, so a rule that sent it off to level
+    -- Monk from 1 stopped holding the moment it was on Monk - and it went
+    -- straight back (Percival: DNC46 <-> MNK1, once a second for 14 hours).
     local mnk = jobId('MNK')
     if
         main ~= mnk and
         main == info.mainJob and
-        IsBotHandToHandFavoured(charId) and
-        ensureUnlocked(charId, info, mnk)
+        info.unlocked[mnk] and
+        (info.levels[mnk] or 0) >= math.floor((info.levels[main] or 0) / 2) - SUB_LAG and
+        IsBotHandToHandFavoured(charId)
     then
         return mnk
     end
@@ -706,14 +820,14 @@ local function desiredJobs(bot, charId, state)
             sub = (call.sub ~= 0 and ensureUnlocked(charId, info, call.sub)) and call.sub or bestSubjob(charId, info, call.main)
         end
 
-        return { main = call.main, sub = sub, info = info }
+        return { main = call.main, sub = sub, info = info, forced = true }
     end
 
     -- 0. Jobs its sponsor or campaign insists on (worldbots_campaign.lua) -
     -- if it can play them: an advanced job needs any job at 30 first.
     local override = xi.worldbots.campaign and xi.worldbots.campaign.jobOverride(bot)
     if override and ensureUnlocked(charId, info, override.main) then
-        if not info.subjobUnlocked and (info.levels[override.main] or 0) >= SUBJOB_UNLOCK_LEVEL and UnlockBotJob(charId, 0) then
+        if not info.subjobUnlocked and not jobs.realUnlocks() and (info.levels[override.main] or 0) >= SUBJOB_UNLOCK_LEVEL and UnlockBotJob(charId, 0) then
             info.subjobUnlocked = true
         end
 
@@ -725,7 +839,7 @@ local function desiredJobs(bot, charId, state)
             end
         end
 
-        return { main = override.main, sub = sub, info = info }
+        return { main = override.main, sub = sub, info = info, forced = true }
     end
 
     -- 1. Main: the career once unlocked, otherwise its feeder basic job.
@@ -739,7 +853,7 @@ local function desiredJobs(bot, charId, state)
     local relicJob = GetServerVariable('WB_RELIC_JOB_' .. charId)
     if relicJob > 0 and GetServerVariable('WB_RELIC_' .. charId) >= 1 and ensureUnlocked(charId, info, relicJob) then
         local sub = info.subjobUnlocked and bestSubjob(charId, info, relicJob) or 0
-        return { main = relicJob, sub = sub, info = info }
+        return { main = relicJob, sub = sub, info = info, forced = true }
     end
 
     -- 1b. Its other mains (2-5 in all - jobs.mains): once the career is at
@@ -787,6 +901,7 @@ local function desiredJobs(bot, charId, state)
     -- 2. Subjobs unlock at 18 on the main.
     if
         not info.subjobUnlocked and
+        not jobs.realUnlocks() and -- (else through its subjob quest: jobs.unlockWanted)
         (info.levels[main] or 0) >= SUBJOB_UNLOCK_LEVEL
     then
         if UnlockBotJob(charId, 0) then
@@ -872,7 +987,27 @@ function jobs.plan(bot, charId, state)
         return nil
     end
 
-    return { main = want.main, sub = want.sub }
+    -- Changing straight back to the main it left: two rules disagreeing
+    -- about what it should play. Hold off (and say so once) rather than flip
+    -- between them - unless it's been called to that job.
+    local last = state.jobChange
+    local now  = GetSystemTime()
+    if
+        not want.forced and
+        last and
+        want.main == last.fromMain and
+        want.main ~= info.mainJob and
+        now - last.at < JOB_FLAP_SEC
+    then
+        if not last.warned then
+            last.warned = true
+            print(string.format('[worldbots] %s: wanted to change back to job %d %ds after leaving it - holding off (job rules disagree?)',
+                bot:getName(), want.main, now - last.at))
+        end
+        return nil
+    end
+
+    return { main = want.main, sub = want.sub, fromMain = info.mainJob }
 end
 
 -- The subjob it would play under main (0 = none): for a job change it didn't

@@ -40,6 +40,9 @@ _START_CATS = (CAT_WS_START, CAT_MAGIC_START, CAT_ITEM_START, CAT_ABILITY_START,
 # number) - charutils.cpp - but read chain number first.
 _TEMPLATE_FIXES = {
     565: '<target> obtains <amount> gil.',  # gil shared out after a kill (charutils.cpp)
+    419: '<target> learns <spell>!',        # a Blue Mage's new spell (blueutils.cpp) - the header has "(nullptr)"
+    34:  '<player> does not have enough MP to cast <spell>.',  # (the header: "(nullptr)" for the spell)
+    35:  '<player> lacks the ninja tools to cast <spell>.',
     253: 'EXP chain #<amount2>! <player> gains <amount> experience points.',
     372: 'Limit chain #<amount2>! <player> gains <amount> limit points.',
     735: 'Capacity chain #<amount2>! <player> gains <amount> capacity points.',

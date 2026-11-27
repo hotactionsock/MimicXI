@@ -24,6 +24,8 @@
         </div>
         <div class="actions">
           <a href="create-character.html" class="btn btn-primary">+ Create character</a>
+          <a href="my-bots.html" class="btn btn-ghost">What my bots did</a>
+          <a href="create-bot.html" class="btn btn-ghost" id="btn-create-bot">+ Create a bot</a>
           <button type="button" id="btn-logout" class="btn btn-ghost">Sign out</button>
         </div>
       </div>
@@ -37,6 +39,16 @@
           </div>
         </div>
       </div>
+
+      <div class="account-head" style="margin-top:48px;">
+        <div>
+          <span class="eyebrow">Sponsored</span>
+          <h2 style="margin-top:8px;">Your bots</h2>
+          <p class="who" id="bots-note">Bots play the world on their own; you set their goals, jobs and hours from their page.</p>
+        </div>
+      </div>
+      <div id="bots-alert"></div>
+      <div id="bots"></div>
 
     </div>
   </section>
@@ -151,7 +163,56 @@
         document.getElementById("who").innerHTML = "Signed in as <strong>" + escapeHtml(user) + "</strong>";
 
         renderCards(r.data || []);
+        loadBots();
       })();
+
+      // ── the account's bots (bot_create.py): up to `limit`, retire = released to the world
+      async function loadBots() {
+        const r = await MimicAuth.api("/api/me/bots");
+        if (!r.ok) return;
+        const bots = r.data.bots || [], limit = r.data.limit || 3;
+        document.getElementById("bots-note").textContent =
+          `${bots.length} of ${limit} bots. They play the world on their own; you set their goals, jobs and hours from their page.`;
+        const create = document.getElementById("btn-create-bot");
+        create.style.display = bots.length >= limit ? "none" : "";
+        if (!bots.length) {
+          document.getElementById("bots").innerHTML = `
+            <div class="empty-state" style="padding:28px;">
+              <p>No bots yet. A bot of your own levels, joins parties and linkshells, and takes on whatever you sponsor it to do.</p>
+              <a href="create-bot.html" class="btn btn-primary">Create your first bot</a>
+            </div>`;
+          return;
+        }
+        document.getElementById("bots").innerHTML = `<div class="char-grid">${bots.map(b => `
+          <div class="char-card bot-card">
+            <div class="char-crystal">${crystalSVG(b.online ? "#8fb59e" : "#6b7390")}<span class="initial">${escapeHtml(b.name[0] || "?")}</span></div>
+            <div class="char-info">
+              <div class="char-name-row">
+                <h3>${escapeHtml(b.name)}</h3>
+                ${b.job ? `<span class="char-job-badge">${escapeHtml(b.job)} ${b.level || "?"}</span>` : ""}
+              </div>
+              <dl class="char-details">
+                <dt>Status</dt><dd>${b.online ? "Online" : "Resting"}</dd>
+                <dt>Since</dt><dd>${new Date(b.since * 1000).toLocaleDateString()}${b.kind === "granted" ? " (granted)" : ""}</dd>
+              </dl>
+              <div class="char-card-footer">
+                <button type="button" class="btn btn-ghost" data-retire="${b.charid}" data-name="${escapeHtml(b.name)}">Retire</button>
+                <a class="char-card-arrow" href="watch.html?id=${b.charid}">Campaign &amp; controls →</a>
+              </div>
+            </div>
+          </div>`).join("")}</div>`;
+      }
+
+      document.getElementById("bots").addEventListener("click", async ev => {
+        const btn = ev.target.closest("[data-retire]");
+        if (!btn) return;
+        if (!confirm(`Retire ${btn.dataset.name}? It stays in the world as an ordinary bot and you stop sponsoring it. This frees a slot.`)) return;
+        btn.disabled = true;
+        const r = await MimicAuth.api(`/api/me/bots/${btn.dataset.retire}/retire`, { method: "POST", body: {} });
+        document.getElementById("bots-alert").innerHTML = r.ok ? "" :
+          `<div class="alert error">${escapeHtml((r.data && r.data.error) || "Couldn't retire it.")}</div>`;
+        loadBots();
+      });
     })();
   </script>
 </body>

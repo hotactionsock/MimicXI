@@ -202,6 +202,10 @@
 }
 .char-card:hover .char-card-arrow { opacity: 1; transform: translateX(0); }
 
+/* A bot's card (account.html "Your bots"): not one link, so its page link always shows */
+.bot-card .char-card-footer { gap: 14px; }
+.bot-card .char-card-arrow { opacity: 1; transform: none; color: var(--crystal-amber); text-decoration: none; }
+
 .char-crystal {
   flex: 0 0 52px;
   width: 52px; height: 52px;
@@ -413,14 +417,19 @@
 .tile-row { display: flex; gap: 10px; flex-wrap: wrap; }
 .tile-pill {
   padding: 10px 22px;
-  background: var(--bg-2);
+  background: var(--paper-2);
   border: 1.5px solid var(--line);
   border-radius: var(--radius);
   cursor: pointer;
+  font: inherit;
   font-size: 0.92rem;
+  color: var(--ink-soft); /* (a button doesn't inherit the page's colour: it was black on navy) */
   transition: all .15s;
 }
-.tile-pill:hover { border-color: var(--crystal-amber); }
+.tile-pill:hover { border-color: var(--crystal-amber); color: var(--ink); }
+
+/* Sliders (create-bot.html personality) in the site's amber, not the browser's blue */
+input[type="range"] { accent-color: var(--crystal-amber); }
 .tile-pill.selected {
   border-color: var(--crystal-amber);
   background: rgba(232, 199, 133, 0.10);

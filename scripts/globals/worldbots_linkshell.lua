@@ -1,7 +1,20 @@
 -----------------------------------
--- xi.worldbots.linkshell - bot linkshells: social circles of friends.
+-- xi.worldbots.linkshell - bot linkshells, social and endgame.
 --
--- Bots that get on (worldbots_relations.lua) band together into linkshells:
+-- Every bot can be in two linkshells at once, as players are:
+--   social  - circles of friends (Linkshell 2 beside an endgame shell, else 1). Open to any
+--             level; formed, joined and left over friendships.
+--   endgame - HNM linkshells (worn in the Linkshell 1 slot, so its name is
+--             the one over the bot's head; a bot in only a social shell wears
+--             that in Linkshell 1 - linkshell.slotFor). For bots with a main job at
+--             EG_LEVEL+; built around what the shell needs - jobs, roles -
+--             rather than who's friends with whom. They run the linkshell
+--             events (worldbots_endgame.lua: the roster, bank, calendar,
+--             loot council, alliances); social shells don't.
+-- Every linkshell from before the split (2026-11-19) became a social one;
+-- endgame linkshells form from scratch. (The testers' shell is an endgame one.)
+--
+-- Social linkshells:
 --   forming - only a few: while there are fewer than one per 30 bots (at
 --             least 3), a sociable bot of level 15+ with a good friend not
 --             in a linkshell founds one with them (and up to three more it
@@ -11,9 +24,7 @@
 --             likes most. A leader who leaves hands over to an officer
 --   inviting - then they grow: each check the leader or an officer (the
 --             leader and sociable ones most often) may invite a bot it
---             likes, never one someone inside can't stand. Endgame
---             linkshells (members averaging 50+) recruit high-level bots
---             they barely know. Size cap by that level: 12 / 20 / 30 / 50
+--             likes, never one someone inside can't stand. No member limit
 --   joining - a bot without a linkshell joins one where it has a good friend
 --             and either gets on with most members online (up to 5) or well
 --             with the leader (online members only: an offline one's side
@@ -27,35 +38,91 @@
 --             sociable member left; a linkshell down to one member breaks up
 -- Loners rarely join and never found one.
 --
--- Linkshell mates are preferred party mates after close friends (see
--- relations.rankForParty), and a bot in a linkshell looks for a party more.
+-- Endgame linkshells:
+--   eligible - a main job at EG_LEVEL+ (worldbots_endgame.lua mainLevel)
+--   forming  - while there are fewer than one per EG_BOTS_PER_SHELL eligible
+--              bots, an ambitious (competitive) eligible bot founds one with
+--              a few eligible bots it doesn't dislike, roles spread out
+--              (a tank and a healer before a third damage dealer). The
+--              founder leads; the rest are its officers
+--   applying - an eligible bot without one applies to the shell it rates
+--              best: its standing in the world (prestige), friends inside,
+--              and whether the shell needs its role; never one where
+--              someone can't stand it, nor one that turned it down lately
+--   review   - the leader or an officer online takes the applications in
+--              turn: turned down if the reviewer distrusts it, someone
+--              inside can't stand it, the shell is full, or it has plenty
+--              of that role and the applicant is no star (talent); else in.
+--              An application nobody looks at in EG_APP_EXPIRE_SEC lapses
+--   recruit  - officers and the leader also invite eligible bots that fill
+--              a role it's short of, and court stars - poaching them from a
+--              clearly weaker endgame shell, as social shells do
+--   leaving, kicking, officers - as social shells (leaving less readily:
+--              an endgame shell is a commitment); a leader who leaves hands
+--              over to the most ambitious officer
+--
+-- Ranks (both kinds): Leader, Officer, Member, Recruit, Applicant.
+--   applicant - applied to an endgame shell, awaiting a decision (WB_LSAP_)
+--   recruit   - joined, on probation (WB_LSRC_ / endgame WB_LSERC_ = 1): once
+--               it has been in RECRUIT_SEC and shown some activity (an event
+--               attended - endgame; RECRUIT_PARTIES parties with members -
+--               social) and gets on with the members, the leader or an
+--               officer online makes it a member; still not there after
+--               RECRUIT_MAX_SEC, or not getting on, it's let go
+--   founders start as leader and officers; everyone else joins as a recruit
+-- Each shell has a bank (worldbots_lsbank.lua): gil and items its members
+-- give and use, by rank.
+--
+-- Linkshell mates (either shell) are preferred party mates after close
+-- friends (see relations.rankForParty), and a bot in a linkshell looks for a
+-- party more.
 --
 -- Kept as server variables (server_variables - the website reads them too):
---   WB_LS_NEXT         the next linkshell number
---   WB_LS_<id>_LEAD    its leader's charid (0 = broken up)
---   WB_LS_<id>_AT      when it was founded (Unix time)
---   WB_LSM_<charid>    the linkshell a bot belongs to (0 = none)
---   WB_LSJ_<charid>    when it joined
---   WB_LSO_<charid>    the linkshell it's an officer of (0 = not an officer)
+--   WB_LS_NEXT          the next linkshell number (both kinds share it)
+--   WB_LS_<id>_LEAD     its leader's charid (0 = broken up)
+--   WB_LS_<id>_AT       when it was founded (Unix time)
+--   WB_LS_<id>_KIND     1 = endgame (0 = social)
+--   social:  WB_LSM_<charid> (its linkshell), WB_LSJ_ (joined at), WB_LSO_ (officer of)
+--   endgame: WB_LSE_<charid>, WB_LSEJ_, WB_LSEO_ (the same, for its endgame shell)
+--   WB_LS_SPLIT         1 = the social/endgame split has been made
 -- Names come from the number (linkshell.name): a single CamelCase word of up
 -- to 20 letters, as real linkshell names must be - the website's
 -- linkshells.py has the same word lists.
 --
 -- In game: each is a real linkshell (the linkshells table), its leader
--- holding the Linkshell and every member a Linkpearl, worn in the Linkshell 1
--- slot so its name and colour show over their heads (botparty.cpp
--- CreateBotLinkshell / EnsureBotLinkpearl). Kept as:
---   WB_LS_<id>_ENG     its real linkshell id (0 = not made yet - made once
---                      its leader is online)
---   WB_LSOLD_<charid>  a real linkshell whose pearl a bot still holds after
---                      leaving while offline: taken off when it's next online
--- Breaking up breaks the real linkshell too.
+-- holding the Linkshell and every member a Linkpearl - endgame in the
+-- Linkshell 1 slot, social in Linkshell 2 (botparty.cpp CreateBotLinkshellIn
+-- / EnsureBotLinkpearlIn). Kept as:
+--   WB_LS_<id>_ENG      its real linkshell id (0 = not made yet - made once
+--                       its leader is online)
+--   WB_LSOLD_<charid>   a social linkshell whose pearl a bot still holds after
+--   WB_LSEOLD_<charid>  leaving while offline (endgame: the second): taken off
+--                       when it's next online
+-- Breaking up breaks the real linkshell too. Until the engine can wear a
+-- pearl in a chosen slot (EnsureBotLinkpearlIn), endgame shells don't form.
 -----------------------------------
 xi = xi or {}
 xi.worldbots = xi.worldbots or {}
 xi.worldbots.linkshell = xi.worldbots.linkshell or {}
 
 local linkshell = xi.worldbots.linkshell
+
+linkshell.SOCIAL  = 'social'
+linkshell.ENDGAME = 'endgame'
+
+-- Per kind: its membership variables and the slot its pearl is worn in.
+local K =
+{
+    social  = { mem = 'WB_LSM_', join = 'WB_LSJ_', off = 'WB_LSO_', rec = 'WB_LSRC_', old = 'WB_LSOLD_', label = 'the linkshell' },
+    endgame = { mem = 'WB_LSE_', join = 'WB_LSEJ_', off = 'WB_LSEO_', rec = 'WB_LSERC_', old = 'WB_LSEOLD_', label = 'the endgame linkshell' },
+}
+
+-- Probation (recruits).
+local RECRUIT_SEC      = 3 * 86400 -- in this long before it can be made a member...
+local RECRUIT_PARTIES  = 3         -- ...with this many parties with members (social) / an event attended (endgame)...
+local RECRUIT_LIKED    = -10       -- ...and getting on with the members online at least this well (average)
+local RECRUIT_MAX_SEC  = 7 * 86400 -- not there after this long: let go
+local RECRUIT_SOUR_SEC = 86400     -- getting on badly after this long: let go
 
 local MANAGE_SEC     = 120   -- formation/joining/leaving checks this often (all bots)
 -- Founding: a few linkshells early on - about one per BOTS_PER_SHELL bots
@@ -79,15 +146,11 @@ local JOIN_CHANCE    = 0.3   -- per check, times sociability
 local JOIN_SOCIABLE  = 0.2
 -- Invitations: each check, one member of every linkshell (sociable ones and
 -- the leader most often) may invite a bot it gets on with - never one that
--- someone inside can't stand. A linkshell gearing up for endgame (its
--- members' average level ENDGAME_LEVEL+) recruits harder: high-level bots it
--- only knows a little will do. How big it may grow goes by that level too.
+-- someone inside can't stand.
 local INVITE_CHANCE   = 0.35 -- per check, times the inviter's sociability
-local INVITE_LIKE     = 20   -- the inviter likes them this much...
-local INVITE_LIKE_EG  = 8    -- ...or this much, recruiting for endgame
+local INVITE_LIKE     = 20   -- the inviter likes them this much
 local INVITE_RIVAL    = -30  -- nobody online inside feels this badly about them
 local INVITE_SOCIABLE = 0.1  -- loners mostly turn invitations down
-local ENDGAME_LEVEL   = 50
 -- Talent (a bot's achievement points against the best bot's, 0..1 - see
 -- talent()): linkshells court high scorers. A scout needs only not to dislike
 -- one; how much talent counts goes by the inviter's ambition (competitive).
@@ -95,10 +158,10 @@ local SCOUT_TALENT    = 0.5  -- this talented: invited without being a friend...
 local SCOUT_LIKE      = 0    -- ...as long as the inviter doesn't dislike them
 local TALENT_WEIGHT   = 40   -- invite score per unit of talent, times 0.3..1 by ambition
 -- Poaching: an ambitious inviter may lure a star away from a clearly weaker
--- linkshell. Stars that are competitive and not very loyal go; an unhappy one
--- goes more readily. Never a leader, never from a shell of POACH_MIN_SIZE or
--- fewer, never someone who joined their shell in the last POACH_SETTLE_SEC,
--- and each linkshell poaches at most once per POACH_COOLDOWN_SEC.
+-- linkshell (of the same kind). Stars that are competitive and not very loyal
+-- go; an unhappy one goes more readily. Never a leader, never from a shell of
+-- POACH_MIN_SIZE or fewer, never someone who joined their shell in the last
+-- POACH_SETTLE_SEC, and each linkshell poaches at most once per POACH_COOLDOWN_SEC.
 local POACH_TALENT       = 0.6
 local POACH_EDGE         = 0.15 -- its prestige beats theirs by this much (0..1 scale)
 local POACH_AMBITION     = 0.5  -- the inviter is at least this competitive
@@ -107,7 +170,7 @@ local POACH_UNHAPPY      = 0.25 -- ...plus this if it isn't getting on with its 
 local POACH_MIN_SIZE     = 3
 local POACH_SETTLE_SEC   = 24 * 3600
 local POACH_COOLDOWN_SEC = 6 * 3600
-local SIZE_CAPS       = { { 30, 12 }, { 50, 20 }, { 70, 30 }, { 999, 50 } } -- { average level below, member cap }
+local NO_CAP          = 100000 -- linkshells have no member limit (uncapped 2026-11-19)
 -- Officers: the founders, then one more for every OFFICER_PER members - the
 -- member the leader likes most. Only officers and the leader invite.
 local OFFICER_PER     = 5
@@ -123,6 +186,29 @@ local LEAVE_RIVAL    = -50   -- ...or can't stand one of them
 local LEAVE_CHANCE   = 0.2   -- per check, times fickleness (1 - loyal)
 linkshell.MATE_BONUS = 20    -- how much a linkshell mate counts above a stranger when picking a party
 
+-- Endgame linkshells.
+local EG_LEVEL          = 70    -- a main at this level: eligible (decided 2026-11-19)
+linkshell.EG_LEVEL      = EG_LEVEL
+local EG_BOTS_PER_SHELL = 18    -- one endgame shell per this many eligible bots (at least one, from EG_MIN_ELIGIBLE)
+local EG_MIN_ELIGIBLE   = 6
+local EG_MAX_SHELLS     = 8
+local EG_FORM_AMBITION  = 0.45  -- founders are at least this competitive
+local EG_FORM_CHANCE    = 0.3   -- per check, times competitiveness
+local EG_FORM_MIN       = 3     -- founding members, the founder included
+local EG_FORM_MAX       = 6
+local EG_FORM_DISLIKE   = -10   -- a founder takes along nobody it (or one already chosen) feels this badly about
+local EG_SIZE_CAP       = 50     -- endgame shells: no more members than this (asked for 2026-11-25)
+local EG_TEAM           = 18    -- role shares are worked out against at least a team this size
+local EG_ROLE_SHARE     = { tank = 0.15, healer = 0.22, support = 0.18, damage = 0.45 }
+local EG_APPLY_CHANCE   = 0.35  -- per check, times 0.4..1 by ambition
+local EG_APP_EXPIRE_SEC = 45 * 60
+local EG_REJECT_SEC     = 6 * 3600 -- doesn't apply to a shell that turned it down this recently
+local EG_REVIEWS        = 3     -- applications a shell looks at per check
+local EG_DISTRUST       = -30   -- the reviewer feels this badly about it: no
+local EG_STAR           = 0.5   -- talent at which a shell takes it whatever its role
+local EG_INVITE_CHANCE  = 0.3   -- per check, a shell's staff invite someone (times the inviter's ambition, at least half)
+local EG_LEAVE_FACTOR   = 0.5   -- leaving an endgame shell: this times as likely
+
 -- Word lists for names. Must match tools/web_creator/linkshells.py.
 -- Each adjective + noun fits in 20 letters.
 local ADJECTIVES =
@@ -135,7 +221,7 @@ local ADJECTIVES =
 }
 local NOUNS =
 {
-    'Lantern', 'Chocobo', 'Crystal', 'Compass', 'Tarutaru', 'Moogle', 'Galka', 'Hearth',
+    'Lantern', 'Chocobo', 'Crystal', 'Compass', 'Hearth', 'Damage', 'Death', 'Daggers',
     'Banner', 'Tonberry', 'Voyage', 'Kettle', 'Harbor', 'Feather', 'Anvil', 'Meadow',
     'Wanderers', 'Company', 'Circle', 'Guild', 'Lodge', 'Order', 'Fellows', 'Rangers',
     'Pilgrims', 'Raptors', 'Goblins', 'Cactuar', 'Sprites', 'Wyverns', 'Tavern', 'Caravan',
@@ -155,38 +241,101 @@ function linkshell.name(id)
     return ADJECTIVES[adj + 1] .. NOUNS[noun + 1]
 end
 
+-- Can endgame shells exist yet? (Their pearls go in the Linkshell 1 slot and
+-- social ones move to Linkshell 2 - an engine that can choose the slot.)
+function linkshell.splitReady()
+    return EnsureBotLinkpearlIn ~= nil and CreateBotLinkshellIn ~= nil
+end
+
 -----------------------------------
 -- Registry (server variables, cached here)
 -----------------------------------
 
-local reg = nil -- { shells = { [id] = { id, leader, at, members = { [charId] = joinedAt } } }, of = { [charId] = id } }
+-- { shells = { [id] = { id, kind, leader, at, members = { [charId] = joinedAt }, officers = {} } },
+--   of = { social = { [charId] = id }, endgame = { [charId] = id } } }
+local reg = nil
 local nextManageAt = 0
+
+-- Applications to endgame shells (kept on the module table: a reload keeps them).
+linkshell._apps     = linkshell._apps or {}     -- shellId -> { [charId] = appliedAt }
+linkshell._rejected = linkshell._rejected or {} -- 'charId_shellId' -> until
+
+local function kindOfVar(id)
+    return GetServerVariable('WB_LS_' .. id .. '_KIND') == 1 and linkshell.ENDGAME or linkshell.SOCIAL
+end
+
+-- The split, once: every linkshell from before is a social one, so the
+-- endgame state its members built up there (HNM marks, attendance, calls -
+-- worldbots_endgame.lua) starts afresh in the endgame shells to come.
+local function splitOnce()
+    if GetServerVariable('WB_LS_SPLIT') == 1 then
+        return
+    end
+
+    local testers = xi.worldbots.testers
+    for _, b in ipairs(GetBotList() or {}) do
+        if not (testers and testers.is(b.charId)) then
+            for _, key in ipairs({ 'WB_LSH_', 'WB_LSA_', 'WB_LSC_', 'WB_LSCJ_' }) do
+                if GetServerVariable(key .. b.charId) ~= 0 then
+                    SetServerVariable(key .. b.charId, 0)
+                end
+            end
+        end
+    end
+
+    SetServerVariable('WB_LS_SPLIT', 1)
+    print('[worldbots] linkshells split: every existing linkshell is now a social one; endgame linkshells form from scratch')
+end
 
 local function load()
     if reg then
         return reg
     end
 
-    reg = { shells = {}, of = {} }
+    reg = { shells = {}, of = { social = {}, endgame = {} } }
+    local testShell = GetServerVariable('WB_TESTERS_LS') -- (worldbots_testers.lua - read directly: it may load after this)
     local last = GetServerVariable('WB_LS_NEXT') - 1
     for id = 1, last do
         local leader = GetServerVariable('WB_LS_' .. id .. '_LEAD')
         if leader > 0 then
-            reg.shells[id] = { id = id, leader = leader, at = GetServerVariable('WB_LS_' .. id .. '_AT'), members = {}, officers = {} }
+            -- The testers' shell is an endgame one (they test the endgame).
+            if id == testShell and kindOfVar(id) ~= linkshell.ENDGAME then
+                SetServerVariable('WB_LS_' .. id .. '_KIND', 1)
+            end
+
+            reg.shells[id] = { id = id, kind = kindOfVar(id), leader = leader, at = GetServerVariable('WB_LS_' .. id .. '_AT'), members = {}, officers = {} }
         end
     end
 
     for _, b in ipairs(GetBotList() or {}) do
-        local id = GetServerVariable('WB_LSM_' .. b.charId)
-        if id > 0 then
-            if reg.shells[id] then
-                reg.shells[id].members[b.charId] = GetServerVariable('WB_LSJ_' .. b.charId)
-                reg.of[b.charId] = id
-                if GetServerVariable('WB_LSO_' .. b.charId) == id then
-                    reg.shells[id].officers[b.charId] = true
+        -- A member of an endgame shell kept in the social variables (the
+        -- testers, from before the split): moved over.
+        local sid = GetServerVariable('WB_LSM_' .. b.charId)
+        if sid > 0 and reg.shells[sid] and reg.shells[sid].kind == linkshell.ENDGAME and GetServerVariable('WB_LSE_' .. b.charId) == 0 then
+            SetServerVariable('WB_LSE_' .. b.charId, sid)
+            SetServerVariable('WB_LSEJ_' .. b.charId, GetServerVariable('WB_LSJ_' .. b.charId))
+            SetServerVariable('WB_LSEO_' .. b.charId, GetServerVariable('WB_LSO_' .. b.charId) == sid and sid or 0)
+            SetServerVariable('WB_LSM_' .. b.charId, 0)
+            SetServerVariable('WB_LSJ_' .. b.charId, 0)
+            SetServerVariable('WB_LSO_' .. b.charId, 0)
+        end
+
+        for kind, k in pairs(K) do
+            local id = GetServerVariable(k.mem .. b.charId)
+            if id > 0 then
+                local shell = reg.shells[id]
+                if shell and shell.kind == kind then
+                    shell.members[b.charId] = GetServerVariable(k.join .. b.charId)
+                    reg.of[kind][b.charId] = id
+                    if GetServerVariable(k.off .. b.charId) == id then
+                        shell.officers[b.charId] = true
+                    elseif GetServerVariable(k.rec .. b.charId) == 1 then
+                        shell.recruits = shell.recruits or {}
+                        shell.recruits[b.charId] = true
+                    end
+                else
+                    SetServerVariable(k.mem .. b.charId, 0) -- its linkshell broke up meanwhile
                 end
-            else
-                SetServerVariable('WB_LSM_' .. b.charId, 0) -- its linkshell broke up meanwhile
             end
         end
     end
@@ -194,13 +343,14 @@ local function load()
     -- Members who were deleted aren't in the bot list any more: a linkshell
     -- left with fewer than two breaks up, one that lost its leader gets a new one.
     local fixes = {}
-    for id, shell in pairs(reg.shells) do
+    for id in pairs(reg.shells) do
         table.insert(fixes, id)
     end
 
     table.sort(fixes)
     for _, id in ipairs(fixes) do
         local shell = reg.shells[id]
+        local k = K[shell.kind]
         local ids = {}
         for charId in pairs(shell.members) do
             table.insert(ids, charId)
@@ -209,8 +359,8 @@ local function load()
         table.sort(ids)
         if #ids < 2 then
             for _, charId in ipairs(ids) do
-                SetServerVariable('WB_LSM_' .. charId, 0)
-                reg.of[charId] = nil
+                SetServerVariable(k.mem .. charId, 0)
+                reg.of[shell.kind][charId] = nil
             end
 
             SetServerVariable('WB_LS_' .. id .. '_LEAD', 0)
@@ -221,6 +371,20 @@ local function load()
         end
     end
 
+    -- Applications waiting (WB_LSAP_<charid> = the shell, WB_LSAPT_ = when).
+    for _, b in ipairs(GetBotList() or {}) do
+        local id = GetServerVariable('WB_LSAP_' .. b.charId)
+        if id > 0 then
+            if reg.shells[id] and reg.of.endgame[b.charId] == nil then
+                linkshell._apps[id] = linkshell._apps[id] or {}
+                linkshell._apps[id][b.charId] = GetServerVariable('WB_LSAPT_' .. b.charId)
+            else
+                SetServerVariable('WB_LSAP_' .. b.charId, 0)
+            end
+        end
+    end
+
+    splitOnce()
     return reg
 end
 
@@ -238,9 +402,20 @@ local function memberCount(shell)
     return n
 end
 
--- The linkshell a bot belongs to: its id (0 = none).
+-- The social linkshell a bot belongs to: its id (0 = none).
 function linkshell.of(charId)
-    return load().of[charId] or 0
+    return load().of.social[charId] or 0
+end
+
+-- Its endgame linkshell (0 = none).
+function linkshell.endgameOf(charId)
+    return load().of.endgame[charId] or 0
+end
+
+-- Both: social, endgame (0 = none).
+function linkshell.shellsOf(charId)
+    load()
+    return reg.of.social[charId] or 0, reg.of.endgame[charId] or 0
 end
 
 -----------------------------------
@@ -252,7 +427,8 @@ end
 -- RIVAL_FADE_PER_HOUR. At RIVAL_AT they are declared rivals (WB_LSRD_<lo>_<hi>
 -- = 1) and stay so until it falls back to RIVAL_TRUCE: their members snub
 -- each other in town and would rather not party together
--- (worldbots_relations.lua), and the news hears about it.
+-- (worldbots_relations.lua), and the news hears about it. Only shells of the
+-- same kind feud (linkshell.rivalPair picks which).
 -----------------------------------
 local RIVAL_AT            = 40
 local RIVAL_TRUCE         = 15
@@ -315,27 +491,46 @@ local function setRivalry(a, b, value)
             logFor(voice, declare and 'ls_rivalry' or 'ls_truce',
                 declare and string.format('Bad blood: the linkshells %s and %s are now rivals', nameA, nameB)
                     or string.format('The rivalry between the linkshells %s and %s has cooled off', nameA, nameB),
-                { linkshell = a, name = nameA, other = b, other_name = nameB })
+                { linkshell = a, name = nameA, other = b, other_name = nameB, kind = shellA.kind })
         end
     end
 end
 
 -- An incident between two linkshells' members.
 function linkshell.addRivalry(a, b, delta)
-    if a == 0 or b == 0 or a == b or load().shells[a] == nil or reg.shells[b] == nil then
+    if a == 0 or b == 0 or a == b or load().shells[a] == nil or reg.shells[b] == nil or reg.shells[a].kind ~= reg.shells[b].kind then
         return
     end
 
     setRivalry(a, b, rivalry(a, b).value + delta)
 end
 
--- Are these two bots in linkshells that are declared rivals?
-function linkshell.rivals(charId, otherId)
-    local a, b = linkshell.of(charId), linkshell.of(otherId)
-    return a ~= 0 and b ~= 0 and a ~= b and rivalry(a, b).declared
+-- The two bots' shells an incident between them sets against each other:
+-- their endgame shells if both have one (and they differ), else their social
+-- ones. (0, 0 if none.)
+function linkshell.rivalPair(charId, otherId)
+    local sa, ea = linkshell.shellsOf(charId)
+    local sb, eb = linkshell.shellsOf(otherId)
+    if ea ~= 0 and eb ~= 0 and ea ~= eb then
+        return ea, eb
+    end
+
+    if sa ~= 0 and sb ~= 0 and sa ~= sb then
+        return sa, sb
+    end
+
+    return 0, 0
 end
 
--- The shells' declared rivals: { [otherId] = value }.
+-- Are these two bots in linkshells (of the same kind) that are declared rivals?
+function linkshell.rivals(charId, otherId)
+    local sa, ea = linkshell.shellsOf(charId)
+    local sb, eb = linkshell.shellsOf(otherId)
+    return (ea ~= 0 and eb ~= 0 and ea ~= eb and rivalry(ea, eb).declared) or
+        (sa ~= 0 and sb ~= 0 and sa ~= sb and rivalry(sa, sb).declared)
+end
+
+-- The shell's declared rivals: { [otherId] = value }.
 function linkshell.rivalsOf(id)
     local out = {}
     for otherId in pairs(load().shells) do
@@ -378,13 +573,14 @@ local function fadeRivalries(now)
     end
 end
 
--- Are these two bots in the same linkshell?
+-- Are these two bots in the same linkshell (either)?
 function linkshell.mates(charId, otherId)
-    local id = linkshell.of(charId)
-    return id ~= 0 and id == linkshell.of(otherId)
+    local sa, ea = linkshell.shellsOf(charId)
+    local sb, eb = linkshell.shellsOf(otherId)
+    return (sa ~= 0 and sa == sb) or (ea ~= 0 and ea == eb)
 end
 
--- { id, name, leader, at, members = { charId, ... } } or nil.
+-- { id, kind, name, leader, at, members = { charId, ... } } or nil.
 function linkshell.info(id)
     local shell = load().shells[id]
     if shell == nil then
@@ -397,7 +593,77 @@ function linkshell.info(id)
     end
 
     table.sort(members)
-    return { id = id, name = linkshell.name(id), leader = shell.leader, at = shell.at, members = members }
+    return { id = id, kind = shell.kind, name = linkshell.name(id), leader = shell.leader, at = shell.at, members = members }
+end
+
+-- linkshell.info, for an endgame linkshell only (worldbots_endgame.lua runs those).
+function linkshell.endgameInfo(id)
+    local shell = load().shells[id]
+    if shell == nil or shell.kind ~= linkshell.ENDGAME then
+        return nil
+    end
+
+    return linkshell.info(id)
+end
+
+-- Its rank in its social linkshell (kind = linkshell.ENDGAME: its endgame
+-- one): 'leader', 'officer', 'member', 'recruit' - or 'applicant' (applied to
+-- an endgame shell, waiting) - nil if none.
+function linkshell.rank(charId, kind)
+    kind = kind == linkshell.ENDGAME and linkshell.ENDGAME or linkshell.SOCIAL
+    local shell = load().shells[reg.of[kind][charId] or 0]
+    if shell == nil then
+        if kind == linkshell.ENDGAME then
+            for _, apps in pairs(linkshell._apps) do
+                if apps[charId] then
+                    return 'applicant'
+                end
+            end
+        end
+        return nil
+    end
+
+    if shell.leader == charId then
+        return 'leader'
+    elseif shell.officers[charId] then
+        return 'officer'
+    elseif shell.recruits and shell.recruits[charId] then
+        return 'recruit'
+    end
+    return 'member'
+end
+
+-- How a bot gets on with the members of one of its linkshells who are
+-- online (average mutual affinity) - nil if nobody else is on.
+function linkshell.standingOf(charId, id)
+    local shell = load().shells[id]
+    if shell == nil then
+        return nil
+    end
+    local total, count = 0, 0
+    for otherId in pairs(shell.members) do
+        if otherId ~= charId and GetPlayerByID(otherId) then
+            total, count = total + xi.worldbots.relations.mutual(charId, otherId), count + 1
+        end
+    end
+    return count > 0 and total / count or nil
+end
+
+-- Its members online: { charId, ... }.
+function linkshell.onlineMembers(id)
+    local shell = load().shells[id]
+    local out = {}
+    for charId in pairs(shell and shell.members or {}) do
+        if GetPlayerByID(charId) then
+            table.insert(out, charId)
+        end
+    end
+    return out
+end
+
+-- Its pending applications: { charId = appliedAt } (endgame shells).
+function linkshell.applications(id)
+    return linkshell._apps[id] or {}
 end
 
 local function nameOf(charId)
@@ -430,22 +696,46 @@ local function colorOf(id)
     return 0xF000 + c[3] * 256 + c[2] * 16 + c[1] -- a<<12 | b<<8 | g<<4 | r
 end
 
+-- Which slot a bot wears a shell in: Linkshell 1 is its endgame shell's if
+-- it has one; a bot in only one shell (either kind) wears that in Linkshell 1.
+-- So a social shell moves to Linkshell 2 when its member joins an endgame
+-- shell, and back when it leaves (EnsureBotLinkpearlIn moves a pearl worn in
+-- the other slot).
+function linkshell.slotFor(charId, kind)
+    if kind == linkshell.ENDGAME then
+        return 1
+    end
+    return linkshell.endgameOf(charId) ~= 0 and 2 or 1
+end
+
 -- Makes the real linkshell, once its leader is online to hold it.
 local function makeReal(shell)
-    if engineId(shell) ~= 0 or CreateBotLinkshell == nil or GetPlayerByID(shell.leader) == nil then
+    if engineId(shell) ~= 0 or GetPlayerByID(shell.leader) == nil then
         return
     end
 
-    local eng = CreateBotLinkshell(shell.leader, linkshell.name(shell.id), colorOf(shell.id))
+    local eng = 0
+    if CreateBotLinkshellIn then
+        eng = CreateBotLinkshellIn(shell.leader, linkshell.name(shell.id), colorOf(shell.id), linkshell.slotFor(shell.leader, shell.kind))
+    elseif CreateBotLinkshell and shell.kind == linkshell.SOCIAL then
+        eng = CreateBotLinkshell(shell.leader, linkshell.name(shell.id), colorOf(shell.id)) -- (an engine from before the split: slot 1)
+    end
+
     if eng and eng > 0 then
         SetServerVariable('WB_LS_' .. shell.id .. '_ENG', eng)
     end
 end
 
--- Its pearl on, for an online member (a no-op when it already is).
+-- Its pearl on, in its kind's slot, for an online member (a no-op when it already is).
 local function wearPearl(shell, charId)
     local eng = engineId(shell)
-    if eng > 0 and EnsureBotLinkpearl and GetPlayerByID(charId) then
+    if eng <= 0 or GetPlayerByID(charId) == nil then
+        return
+    end
+
+    if EnsureBotLinkpearlIn then
+        EnsureBotLinkpearlIn(charId, eng, linkshell.slotFor(charId, shell.kind))
+    elseif EnsureBotLinkpearl and shell.kind == linkshell.SOCIAL then
         EnsureBotLinkpearl(charId, eng)
     end
 end
@@ -460,35 +750,65 @@ local function dropPearl(shell, charId)
     if GetPlayerByID(charId) then
         RemoveBotLinkshellItems(charId, eng)
     else
-        SetServerVariable('WB_LSOLD_' .. charId, eng)
+        SetServerVariable(K[shell.kind].old .. charId, eng)
     end
 end
 
-local function addMember(shell, charId, now)
+local function setRecruit(shell, charId, on)
+    shell.recruits = shell.recruits or {}
+    shell.recruits[charId] = on or nil
+    SetServerVariable(K[shell.kind].rec .. charId, on and 1 or 0)
+end
+
+-- An application settled (joined, turned down, lapsed): off the books.
+local function clearApplication(charId)
+    for _, apps in pairs(linkshell._apps) do
+        apps[charId] = nil
+    end
+    if GetServerVariable('WB_LSAP_' .. charId) ~= 0 then
+        SetServerVariable('WB_LSAP_' .. charId, 0)
+    end
+end
+
+local function addMember(shell, charId, now, recruit)
+    local k = K[shell.kind]
     shell.members[charId] = now
-    reg.of[charId] = shell.id
-    SetServerVariable('WB_LSM_' .. charId, shell.id)
-    SetServerVariable('WB_LSJ_' .. charId, now)
+    reg.of[shell.kind][charId] = shell.id
+    SetServerVariable(k.mem .. charId, shell.id)
+    SetServerVariable(k.join .. charId, now)
+    setRecruit(shell, charId, recruit)
+    if shell.kind == linkshell.ENDGAME then
+        clearApplication(charId)
+    end
 end
 
 local function setOfficer(shell, charId, on)
     shell.officers[charId] = on or nil
-    SetServerVariable('WB_LSO_' .. charId, on and shell.id or 0)
+    SetServerVariable(K[shell.kind].off .. charId, on and shell.id or 0)
+    if on and shell.recruits and shell.recruits[charId] then
+        setRecruit(shell, charId, false)
+    end
 end
 
 local function removeMember(shell, charId)
+    local k = K[shell.kind]
     dropPearl(shell, charId)
     if shell.officers[charId] then
         setOfficer(shell, charId, false)
     end
 
-    shell.members[charId] = nil
-    reg.of[charId] = nil
-    SetServerVariable('WB_LSM_' .. charId, 0)
-    SetServerVariable('WB_LSJ_' .. charId, 0)
+    if shell.recruits and shell.recruits[charId] then
+        setRecruit(shell, charId, false)
+    end
 
-    -- Its HNM mark, attendance and any call go with it (worldbots_endgame.lua).
-    if xi.worldbots.endgame and xi.worldbots.endgame.onLeft then
+    shell.members[charId] = nil
+    reg.of[shell.kind][charId] = nil
+    SetServerVariable(k.mem .. charId, 0)
+    SetServerVariable(k.join .. charId, 0)
+
+    -- Its HNM mark, attendance and any call go with an endgame shell
+    -- (worldbots_endgame.lua).
+    if shell.kind == linkshell.ENDGAME and xi.worldbots.endgame and xi.worldbots.endgame.onLeft then
         xi.worldbots.endgame.onLeft(charId)
     end
 end
@@ -505,7 +825,7 @@ end
 local function disband(shell)
     local name = linkshell.name(shell.id)
     for charId in pairs(shell.members) do
-        logFor(charId, 'disbanded', string.format('The linkshell %s broke up', name), { linkshell = shell.id, name = name })
+        logFor(charId, 'disbanded', string.format('The linkshell %s broke up', name), { linkshell = shell.id, name = name, kind = shell.kind })
         removeMember(shell, charId)
     end
 
@@ -517,15 +837,18 @@ local function disband(shell)
     SetServerVariable('WB_LS_' .. shell.id .. '_ENG', 0)
     SetServerVariable('WB_LS_' .. shell.id .. '_LEAD', 0)
     reg.shells[shell.id] = nil
+    linkshell._apps[shell.id] = nil
 end
 
--- The most sociable of these bots (online ones only; first one otherwise).
-local function mostSociable(ids)
+-- Of these bots, the one with the most of a trait (online ones only; the
+-- first one otherwise): the most sociable leads a social shell, the most
+-- competitive an endgame one.
+local function most(ids, trait)
     local best, bestScore = ids[1], -1
     for _, id in ipairs(ids) do
         local bot = GetPlayerByID(id)
         if bot then
-            local score = xi.worldbots.relations.trait(bot, 'sociable')
+            local score = xi.worldbots.relations.trait(bot, trait)
             if score > bestScore then
                 best, bestScore = id, score
             end
@@ -535,21 +858,28 @@ local function mostSociable(ids)
     return best
 end
 
--- Founds a linkshell: the most sociable bot of the group leads it.
-function linkshell.found(ids, now)
+local function leadTrait(kind)
+    return kind == linkshell.ENDGAME and 'competitive' or 'sociable'
+end
+
+-- Founds a linkshell (social unless kind says otherwise). A social one is led
+-- by the most sociable of the group; an endgame one by its founder (ids[1]).
+function linkshell.found(ids, now, kind)
     load()
+    kind = kind == linkshell.ENDGAME and linkshell.ENDGAME or linkshell.SOCIAL
     local id = math.max(1, GetServerVariable('WB_LS_NEXT'))
     SetServerVariable('WB_LS_NEXT', id + 1)
 
-    local shell = { id = id, leader = 0, at = now, members = {}, officers = {} }
+    local shell = { id = id, kind = kind, leader = 0, at = now, members = {}, officers = {} }
     reg.shells[id] = shell
     SetServerVariable('WB_LS_' .. id .. '_AT', now)
+    SetServerVariable('WB_LS_' .. id .. '_KIND', kind == linkshell.ENDGAME and 1 or 0)
     for _, charId in ipairs(ids) do
         addMember(shell, charId, now)
     end
 
-    -- The most sociable leads; the other founders are its officers.
-    setLeader(shell, mostSociable(ids))
+    -- The leader; the other founders are its officers.
+    setLeader(shell, kind == linkshell.ENDGAME and ids[1] or most(ids, 'sociable'))
     for _, charId in ipairs(ids) do
         if charId ~= shell.leader then
             setOfficer(shell, charId, true)
@@ -570,11 +900,11 @@ function linkshell.found(ids, now)
         end
     end
 
-    logFor(shell.leader, 'founded', string.format('%s founded the linkshell %s with %s', nameOf(shell.leader), name, table.concat(others, ', ')),
-        { linkshell = id, name = name, size = #ids })
+    logFor(shell.leader, 'founded', string.format('%s founded %s %s with %s', nameOf(shell.leader), K[kind].label, name, table.concat(others, ', ')),
+        { linkshell = id, name = name, size = #ids, kind = kind })
     for _, charId in ipairs(ids) do
         if charId ~= shell.leader then
-            logFor(charId, 'joined', string.format('%s joined the linkshell %s', nameOf(charId), name), { linkshell = id, name = name })
+            logFor(charId, 'joined', string.format('%s joined %s %s', nameOf(charId), K[kind].label, name), { linkshell = id, name = name, kind = kind })
         end
     end
 
@@ -583,49 +913,54 @@ end
 
 function linkshell.join(id, charId, now, inviterId, fromName, fromId)
     local shell = load().shells[id]
-    if shell == nil or reg.of[charId] then
+    if shell == nil or reg.of[shell.kind][charId] then
         return false
     end
 
-    addMember(shell, charId, now)
+    addMember(shell, charId, now, true) -- (on probation)
     wearPearl(shell, charId)
-    local name = linkshell.name(id)
+
+    local name  = linkshell.name(id)
+    local label = K[shell.kind].label
     if fromName then
         logFor(charId, 'poached', string.format('%s was lured away from %s to join %s by %s', nameOf(charId), fromName, name, nameOf(inviterId)),
-            { linkshell = id, name = name, invited_by = inviterId, from = fromId, from_name = fromName })
+            { linkshell = id, name = name, invited_by = inviterId, from = fromId, from_name = fromName, kind = shell.kind })
     elseif inviterId then
-        logFor(charId, 'joined', string.format("%s joined the linkshell %s at %s's invitation", nameOf(charId), name, nameOf(inviterId)),
-            { linkshell = id, name = name, invited_by = inviterId })
+        logFor(charId, 'joined', string.format("%s joined %s %s at %s's invitation", nameOf(charId), label, name, nameOf(inviterId)),
+            { linkshell = id, name = name, invited_by = inviterId, kind = shell.kind })
     else
-        logFor(charId, 'joined', string.format('%s joined the linkshell %s', nameOf(charId), name), { linkshell = id, name = name })
+        logFor(charId, 'joined', string.format('%s joined %s %s', nameOf(charId), label, name), { linkshell = id, name = name, kind = shell.kind })
     end
 
     return true
 end
 
-function linkshell.leave(charId, reason)
-    local shell = load().shells[reg.of[charId] or 0]
+-- Leaves its social linkshell (kind = linkshell.ENDGAME: its endgame one).
+function linkshell.leave(charId, reason, kind)
+    kind = kind == linkshell.ENDGAME and linkshell.ENDGAME or linkshell.SOCIAL
+    local shell = load().shells[reg.of[kind][charId] or 0]
     if shell == nil then
         return
     end
 
     local name = linkshell.name(shell.id)
-    logFor(charId, 'left', string.format('%s left the linkshell %s%s', nameOf(charId), name, reason and (' (' .. reason .. ')') or ''),
-        { linkshell = shell.id, name = name, reason = reason })
+    logFor(charId, 'left', string.format('%s left %s %s%s', nameOf(charId), K[kind].label, name, reason and (' (' .. reason .. ')') or ''),
+        { linkshell = shell.id, name = name, reason = reason, kind = kind })
     removeMember(shell, charId)
 
     if memberCount(shell) < 2 then
         disband(shell)
     elseif shell.leader == charId then
-        -- An officer takes over (the most sociable), else any member.
+        -- An officer takes over (the most sociable - for an endgame shell the
+        -- most ambitious), else any member.
         local rest = {}
         for id in pairs(next(shell.officers) and shell.officers or shell.members) do
             table.insert(rest, id)
         end
 
         table.sort(rest)
-        setLeader(shell, mostSociable(rest))
-        logFor(shell.leader, 'leader', string.format('%s now leads the linkshell %s', nameOf(shell.leader), name), { linkshell = shell.id, name = name })
+        setLeader(shell, most(rest, leadTrait(kind)))
+        logFor(shell.leader, 'leader', string.format('%s now leads %s %s', nameOf(shell.leader), K[kind].label, name), { linkshell = shell.id, name = name, kind = kind })
     end
 end
 
@@ -633,6 +968,10 @@ end
 function linkshell.forget(charId)
     if linkshell.of(charId) ~= 0 then
         linkshell.leave(charId, 'gone')
+    end
+
+    if linkshell.endgameOf(charId) ~= 0 then
+        linkshell.leave(charId, 'gone', linkshell.ENDGAME)
     end
 end
 
@@ -657,6 +996,10 @@ local function onlineBots()
     return list
 end
 
+local function isTesterShell(id)
+    return xi.worldbots.testers and xi.worldbots.testers.isShell(id)
+end
+
 -- How a member gets on with the other members online: average and worst.
 local function standing(charId, shell)
     local total, count, worst = 0, 0, 100
@@ -670,9 +1013,9 @@ local function standing(charId, shell)
     return count > 0 and total / count or nil, worst, count
 end
 
-local function considerLeaving(entry)
-    local shell = reg.shells[reg.of[entry.charId] or 0]
-    if shell == nil then
+local function considerLeaving(entry, kind)
+    local shell = reg.shells[reg.of[kind][entry.charId] or 0]
+    if shell == nil or isTesterShell(shell.id) then
         return false
     end
 
@@ -687,8 +1030,9 @@ local function considerLeaving(entry)
     end
 
     local fickle = 1 - xi.worldbots.relations.trait(entry.bot, 'loyal')
-    if math.random() < LEAVE_CHANCE * fickle then
-        linkshell.leave(entry.charId, worst <= LEAVE_RIVAL and 'couldn\'t stand someone in it' or 'didn\'t fit in')
+    local chance = LEAVE_CHANCE * fickle * (kind == linkshell.ENDGAME and EG_LEAVE_FACTOR or 1)
+    if math.random() < chance then
+        linkshell.leave(entry.charId, worst <= LEAVE_RIVAL and 'couldn\'t stand someone in it' or 'didn\'t fit in', kind)
         return true
     end
 
@@ -739,7 +1083,7 @@ local function considerJoining(entry, now)
 
     local bestId, bestScore = nil, -math.huge
     for id, shell in pairs(reg.shells) do
-        do
+        if shell.kind == linkshell.SOCIAL then
             local friend, liked, total, seen = false, 0, 0, 0
             local byLeader = false
             for otherId in pairs(shell.members) do
@@ -775,24 +1119,26 @@ local function considerJoining(entry, now)
     return bestId ~= nil and linkshell.join(bestId, entry.charId, now)
 end
 
--- How many linkshells the world wants: one per BOTS_PER_SHELL bots.
-local function shellTarget()
-    return math.max(MIN_SHELLS, math.floor(#(GetBotList() or {}) / BOTS_PER_SHELL))
-end
-
-local function shellCount()
+local function countKind(kind)
     local n = 0
-    for _ in pairs(reg.shells) do
-        n = n + 1
+    for _, shell in pairs(reg.shells) do
+        if shell.kind == kind then
+            n = n + 1
+        end
     end
 
     return n
 end
 
+-- How many social linkshells the world wants: one per BOTS_PER_SHELL bots.
+local function shellTarget()
+    return math.max(MIN_SHELLS, math.floor(#(GetBotList() or {}) / BOTS_PER_SHELL))
+end
+
 local function considerFounding(entry, online, now)
     local sociable = xi.worldbots.relations.trait(entry.bot, 'sociable')
     if
-        shellCount() >= shellTarget() or
+        countKind(linkshell.SOCIAL) >= shellTarget() or
         entry.bot:getMainLvl() < FORM_LEVEL or
         sociable < FORM_SOCIABLE or
         math.random() >= FORM_CHANCE * sociable
@@ -802,7 +1148,7 @@ local function considerFounding(entry, online, now)
 
     local friends, close = {}, 0
     for _, other in ipairs(online) do
-        if other.charId ~= entry.charId and not reg.of[other.charId] then
+        if other.charId ~= entry.charId and not reg.of.social[other.charId] then
             local m = xi.worldbots.relations.mutual(entry.charId, other.charId)
             if m >= FORM_EXTRA then
                 table.insert(friends, { charId = other.charId, m = m })
@@ -844,43 +1190,47 @@ local function considerFounding(entry, online, now)
         end
     end
 
-    linkshell.found(group, now)
+    linkshell.found(group, now, linkshell.SOCIAL)
     return true
 end
 
--- Its members' average level (those online).
-local function averageLevel(shell)
-    local total, count = 0, 0
-    for charId in pairs(shell.members) do
-        local bot = GetPlayerByID(charId)
-        if bot then
-            total, count = total + bot:getMainLvl(), count + 1
-        end
-    end
-
-    return count > 0 and total / count or 0
-end
-
--- How big it may grow: endgame linkshells are big.
+-- How big it may grow: no limit (kept as a function for its callers).
 function linkshell.sizeCap(shell)
-    local level = averageLevel(shell)
-    for _, cap in ipairs(SIZE_CAPS) do
-        if level < cap[1] then
-            return cap[2]
-        end
-    end
-
-    return SIZE_CAPS[#SIZE_CAPS][2]
+    return NO_CAP
 end
 
--- One online member may invite someone: the leader and sociable members most
--- often. True if someone joined.
-local function recruit(shell, online, now)
-    if memberCount(shell) >= linkshell.sizeCap(shell) then
+-- The poaching half of an invitation: a star from another shell of the same
+-- kind weighs it up. True if it came over.
+local function poach(shell, inviter, best, bestFrom, now)
+    local average = standing(best.charId, bestFrom)
+    local loyal   = xi.worldbots.relations.trait(best.bot, 'loyal')
+    local yes     = POACH_ACCEPT * xi.worldbots.relations.trait(best.bot, 'competitive') * (1 - 0.7 * loyal) +
+        ((average or 0) < 0 and POACH_UNHAPPY or 0)
+    if math.random() >= yes then
         return false
     end
 
-    -- Who's inside (online), and who may invite: the leader and officers.
+    shell.poachedAt = now
+    local fromName  = linkshell.name(bestFrom.id)
+    linkshell.leave(best.charId, 'lured away to ' .. linkshell.name(shell.id), shell.kind)
+    local joined = linkshell.join(shell.id, best.charId, now, inviter.charId, fromName, bestFrom.id)
+    linkshell.addRivalry(shell.id, bestFrom.id, linkshell.RIVAL_POACH)
+    return joined
+end
+
+-- Could another shell of this kind be poached from: a star, from a clearly
+-- weaker one, settled in there, not its leader, not a tiny shell?
+local function poachable(shell, from, charId, gift, likes, now)
+    return gift >= POACH_TALENT and likes >= SCOUT_LIKE and
+        from.leader ~= charId and memberCount(from) > POACH_MIN_SIZE and
+        not isTesterShell(from.id) and
+        now - (from.members[charId] or now) >= POACH_SETTLE_SEC and
+        prestige(shell) >= prestige(from) + POACH_EDGE
+end
+
+-- The leader and officers online, weighted for who acts (the leader twice,
+-- then by a trait): staff list, total weight, and everyone inside online.
+local function staffOf(shell, trait)
     local inside, staff, total = {}, {}, 0
     for charId in pairs(shell.members) do
         local bot = GetPlayerByID(charId)
@@ -888,61 +1238,77 @@ local function recruit(shell, online, now)
             local member = { charId = charId, bot = bot }
             table.insert(inside, member)
             if charId == shell.leader or shell.officers[charId] then
-                member.w = xi.worldbots.relations.trait(bot, 'sociable') * (charId == shell.leader and 2 or 1)
+                member.w = math.max(0.05, xi.worldbots.relations.trait(bot, trait)) * (charId == shell.leader and 2 or 1)
                 table.insert(staff, member)
                 total = total + member.w
             end
         end
     end
 
-    if total <= 0 then
-        return false
-    end
+    return staff, total, inside
+end
 
-    local pick, inviter = math.random() * total, staff[#staff]
+local function pickWeighted(staff, total)
+    local pick, chosen = math.random() * total, staff[#staff]
     for _, member in ipairs(staff) do
         pick = pick - member.w
         if pick <= 0 then
-            inviter = member
+            chosen = member
             break
         end
     end
 
+    return chosen
+end
+
+-- The worst feeling anyone online inside has about them.
+local function worstInside(inside, charId)
+    local worst = 100
+    for _, member in ipairs(inside) do
+        if member.charId ~= charId then
+            worst = math.min(worst, xi.worldbots.relations.mutual(member.charId, charId))
+        end
+    end
+
+    return worst
+end
+
+-- One online member of a social shell may invite someone: the leader and
+-- sociable members most often. True if someone joined.
+local function recruit(shell, online, now)
+    if memberCount(shell) >= linkshell.sizeCap(shell) then
+        return false
+    end
+
+    local staff, total, inside = staffOf(shell, 'sociable')
+    if total <= 0 then
+        return false
+    end
+
+    local inviter = pickWeighted(staff, total)
     if math.random() >= INVITE_CHANCE * xi.worldbots.relations.trait(inviter.bot, 'sociable') then
         return false
     end
 
-    local endgame  = averageLevel(shell) >= ENDGAME_LEVEL
     local ambition = xi.worldbots.relations.trait(inviter.bot, 'competitive')
-    local ours     = prestige(shell)
     local canPoach = ambition >= POACH_AMBITION and now - (shell.poachedAt or 0) >= POACH_COOLDOWN_SEC
     local best, bestScore, bestFrom = nil, -math.huge, nil
     for _, other in ipairs(online) do
-        local current = reg.of[other.charId]
+        local current = reg.of.social[other.charId]
         if current ~= shell.id then
             local likes = xi.worldbots.relations.mutual(inviter.charId, other.charId)
-            local high  = other.bot:getMainLvl() >= ENDGAME_LEVEL
             local gift  = talent(other.charId)
             local from  = current and reg.shells[current]
             local wanted
             if from then -- in another linkshell: only a star, from a clearly weaker one
-                wanted = canPoach and gift >= POACH_TALENT and likes >= SCOUT_LIKE and
-                    from.leader ~= other.charId and memberCount(from) > POACH_MIN_SIZE and
-                    now - (from.members[other.charId] or now) >= POACH_SETTLE_SEC and
-                    ours >= prestige(from) + POACH_EDGE
+                wanted = canPoach and poachable(shell, from, other.charId, gift, likes, now)
             else
-                wanted = likes >= INVITE_LIKE or (endgame and high and likes >= INVITE_LIKE_EG) or
-                    (gift >= SCOUT_TALENT and likes >= SCOUT_LIKE)
+                wanted = likes >= INVITE_LIKE or (gift >= SCOUT_TALENT and likes >= SCOUT_LIKE)
             end
 
             if wanted then
-                local worst = 100
-                for _, member in ipairs(inside) do
-                    worst = math.min(worst, xi.worldbots.relations.mutual(member.charId, other.charId))
-                end
-
-                local score = likes + ((endgame and high) and 25 or 0) + gift * TALENT_WEIGHT * (0.3 + 0.7 * ambition)
-                if worst > INVITE_RIVAL and score > bestScore then
+                local score = likes + gift * TALENT_WEIGHT * (0.3 + 0.7 * ambition)
+                if worstInside(inside, other.charId) > INVITE_RIVAL and score > bestScore then
                     best, bestScore, bestFrom = other, score, from
                 end
             end
@@ -954,21 +1320,7 @@ local function recruit(shell, online, now)
     end
 
     if bestFrom then
-        -- A star weighs it up: ambitious and not very loyal ones go, unhappy ones sooner.
-        local average = standing(best.charId, bestFrom)
-        local loyal   = xi.worldbots.relations.trait(best.bot, 'loyal')
-        local yes     = POACH_ACCEPT * xi.worldbots.relations.trait(best.bot, 'competitive') * (1 - 0.7 * loyal) +
-            ((average or 0) < 0 and POACH_UNHAPPY or 0)
-        if math.random() >= yes then
-            return false
-        end
-
-        shell.poachedAt = now
-        local fromName  = linkshell.name(bestFrom.id)
-        linkshell.leave(best.charId, 'lured away to ' .. linkshell.name(shell.id))
-        local joined = linkshell.join(shell.id, best.charId, now, inviter.charId, fromName, bestFrom.id)
-        linkshell.addRivalry(shell.id, bestFrom.id, linkshell.RIVAL_POACH)
-        return joined
+        return poach(shell, inviter, best, bestFrom, now)
     end
 
     -- Loners mostly say no; a sociable bot nearly always says yes.
@@ -1013,7 +1365,7 @@ local function promote(shell)
 
     local best, bestLike = nil, -math.huge
     for charId in pairs(shell.members) do
-        if charId ~= shell.leader and not shell.officers[charId] then
+        if charId ~= shell.leader and not shell.officers[charId] and not (shell.recruits and shell.recruits[charId]) then
             local like = xi.worldbots.relations.affinity(leader, charId)
             if like > bestLike or (like == bestLike and best and charId < best) then
                 best, bestLike = charId, like
@@ -1023,12 +1375,64 @@ local function promote(shell)
 
     if best then
         setOfficer(shell, best, true)
-        logFor(best, 'officer', string.format('%s made %s an officer of the linkshell %s', nameOf(shell.leader), nameOf(best), name),
-            { linkshell = shell.id, name = name, by = shell.leader })
+        logFor(best, 'officer', string.format('%s made %s an officer of %s %s', nameOf(shell.leader), nameOf(best), K[shell.kind].label, name),
+            { linkshell = shell.id, name = name, by = shell.leader, kind = shell.kind })
     end
 end
 
 -- Puts out a member many others can't stand. True if someone was kicked.
+-- Recruits looked at by the leader or an officer online: made members once
+-- they've shown they belong, let go when it isn't working out.
+local function reviewRecruits(shell, now)
+    if shell.recruits == nil or next(shell.recruits) == nil then
+        return
+    end
+
+    local staff = nil
+    for charId in pairs(shell.members) do
+        if (charId == shell.leader or shell.officers[charId]) and GetPlayerByID(charId) then
+            staff = charId
+            break
+        end
+    end
+    if staff == nil then
+        return
+    end
+
+    local name = linkshell.name(shell.id)
+    for charId in pairs(shell.recruits) do
+        local bot = GetPlayerByID(charId)
+        local joined = shell.members[charId]
+        if bot and joined then
+            local inFor = now - joined
+            local average = standing(charId, shell)
+            local active
+            if shell.kind == linkshell.ENDGAME then
+                active = GetServerVariable('WB_LSA_' .. charId) >= 1 -- (an event attended - worldbots_endgame.lua)
+            else
+                local parties = 0
+                for otherId in pairs(shell.members) do
+                    if otherId ~= charId then
+                        parties = parties + bot:getCharVar('WB_RN_' .. otherId) -- (parties together - worldbots_relations.lua)
+                    end
+                end
+                active = parties >= RECRUIT_PARTIES
+            end
+
+            if inFor >= RECRUIT_SEC and active and (average == nil or average >= RECRUIT_LIKED) then
+                setRecruit(shell, charId, false)
+                logFor(staff, 'promoted', string.format('%s made %s a full member of %s %s', nameOf(staff), nameOf(charId), K[shell.kind].label, name),
+                    { linkshell = shell.id, name = name, kind = shell.kind, member = charId })
+            elseif inFor >= RECRUIT_MAX_SEC or (inFor >= RECRUIT_SOUR_SEC and average ~= nil and average < RECRUIT_LIKED) then
+                logFor(staff, 'let_go', string.format('%s let %s go from %s %s after their probation', nameOf(staff), nameOf(charId), K[shell.kind].label, name),
+                    { linkshell = shell.id, name = name, kind = shell.kind, member = charId })
+                linkshell.leave(charId, inFor >= RECRUIT_MAX_SEC and 'let go after probation' or 'let go: did not fit in', shell.kind)
+                return -- (the shell may have changed under us)
+            end
+        end
+    end
+end
+
 local function kick(shell)
     local online = {}
     for charId in pairs(shell.members) do
@@ -1080,10 +1484,396 @@ local function kick(shell)
     end
 
     local name = linkshell.name(shell.id)
-    logFor(kicker, 'kicked', string.format('%s removed %s from the linkshell %s (%d members could not stand them)',
-        nameOf(kicker), nameOf(worst), name, worstCount), { linkshell = shell.id, name = name, kicked = worst })
-    linkshell.leave(worst, 'removed by ' .. nameOf(kicker))
+    logFor(kicker, 'kicked', string.format('%s removed %s from %s %s (%d members could not stand them)',
+        nameOf(kicker), nameOf(worst), K[shell.kind].label, name, worstCount), { linkshell = shell.id, name = name, kicked = worst, kind = shell.kind })
+    linkshell.leave(worst, 'removed by ' .. nameOf(kicker), shell.kind)
     return true
+end
+
+-----------------------------------
+-- Endgame linkshells: eligibility, roles, founding, applications, recruiting
+-----------------------------------
+
+-- Its best main job level (worldbots_endgame.lua: its mains, remembered while
+-- offline), cached for a check.
+local levelCache = {}
+local function mainLevel(entry, now)
+    local hit = levelCache[entry.charId]
+    if hit and now - hit.at < MANAGE_SEC then
+        return hit.level
+    end
+
+    -- Whatever it's playing now (it may be levelling a subjob at 30): its best
+    -- main, as remembered (WB_MLV_), and read fresh if that's anywhere near.
+    local level = math.max(entry.bot:getMainLvl(), GetServerVariable('WB_MLV_' .. entry.charId))
+    if level >= 50 and xi.worldbots.endgame and xi.worldbots.endgame.mainLevel then
+        level = math.max(level, xi.worldbots.endgame.mainLevel(entry.charId) or 0)
+    end
+
+    levelCache[entry.charId] = { at = now, level = level }
+    return level
+end
+
+local function eligible(entry, now)
+    return mainLevel(entry, now) >= EG_LEVEL
+end
+
+function linkshell.eligible(charId)
+    local bot = GetPlayerByID(charId)
+    return bot ~= nil and eligible({ charId = charId, bot = bot }, os.time())
+end
+
+-- Its role (tank / healer / support / damage) by its career job, cached.
+local roleCache = {}
+local function roleOf(charId)
+    local hit = roleCache[charId]
+    if hit and os.time() - hit.at < 1800 then
+        return hit.role
+    end
+
+    local career = GetBotCareerJob and GetBotCareerJob(charId) or 0
+    if career == 0 then
+        local bot = GetPlayerByID(charId)
+        career = bot and bot:getMainJob() or 0
+    end
+
+    local role = (xi.worldbots.jobs and career ~= 0) and xi.worldbots.jobs.roleOf(career) or 'damage'
+    roleCache[charId] = { at = os.time(), role = role }
+    return role
+end
+
+-- How short of this role the shell is: the role's share of a team its size
+-- (at least EG_TEAM) less the members it has in it. > 0 = wanted.
+local function roleNeed(shell, role)
+    local have = 0
+    for charId in pairs(shell.members) do
+        if roleOf(charId) == role then
+            have = have + 1
+        end
+    end
+
+    local size = math.max(EG_TEAM, memberCount(shell) + 1)
+    return (EG_ROLE_SHARE[role] or 0.25) * size - have
+end
+
+-- How many eligible bots there are (any online state: their remembered main
+-- level, WB_MLV_ - worldbots_endgame.lua), refreshed every 10 minutes.
+local eligibleCount = { at = 0, n = 0 }
+local function eligibleTotal(now)
+    if now - eligibleCount.at < 600 then
+        return eligibleCount.n
+    end
+
+    local n = 0
+    local testers = xi.worldbots.testers
+    for _, b in ipairs(GetBotList() or {}) do
+        if not (testers and testers.is(b.charId)) and GetServerVariable('WB_MLV_' .. b.charId) >= EG_LEVEL then
+            n = n + 1
+        end
+    end
+
+    eligibleCount = { at = now, n = n }
+    return n
+end
+
+local function endgameTarget(now)
+    local n = eligibleTotal(now)
+    if n < EG_MIN_ELIGIBLE then
+        return 0
+    end
+
+    return math.min(EG_MAX_SHELLS, math.max(1, math.floor(n / EG_BOTS_PER_SHELL)))
+end
+
+-- Endgame shells of the bots' own (not the testers').
+local function endgameShellCount()
+    local n = 0
+    for id, shell in pairs(reg.shells) do
+        if shell.kind == linkshell.ENDGAME and not isTesterShell(id) then
+            n = n + 1
+        end
+    end
+
+    return n
+end
+
+local function egFounding(entry, free, now)
+    local ambition = xi.worldbots.relations.trait(entry.bot, 'competitive')
+    if
+        ambition < EG_FORM_AMBITION or
+        endgameShellCount() >= endgameTarget(now) or
+        math.random() >= EG_FORM_CHANCE * ambition
+    then
+        return false
+    end
+
+    -- The others: eligible, free, nobody it (or one already chosen) feels
+    -- badly about - the roles it hasn't got yet first, then those it likes.
+    local candidates = {}
+    for _, other in ipairs(free) do
+        if other.charId ~= entry.charId then
+            local m = xi.worldbots.relations.mutual(entry.charId, other.charId)
+            if m > EG_FORM_DISLIKE then
+                table.insert(candidates, { entry = other, m = m, role = roleOf(other.charId) })
+            end
+        end
+    end
+
+    local group, roles = { entry.charId }, { [roleOf(entry.charId)] = 1 }
+    while #group < EG_FORM_MAX do
+        local best, bestScore = nil, -math.huge
+        for i, c in ipairs(candidates) do
+            if not c.taken then
+                local fits = true
+                for j = 2, #group do
+                    if xi.worldbots.relations.mutual(group[j], c.entry.charId) <= EG_FORM_DISLIKE then
+                        fits = false
+                        break
+                    end
+                end
+
+                if fits then
+                    local score = c.m + talent(c.entry.charId) * TALENT_WEIGHT - (roles[c.role] or 0) * 40
+                    if score > bestScore then
+                        best, bestScore = i, score
+                    end
+                end
+            end
+        end
+
+        if best == nil then
+            break
+        end
+
+        local c = candidates[best]
+        c.taken = true
+        table.insert(group, c.entry.charId)
+        roles[c.role] = (roles[c.role] or 0) + 1
+    end
+
+    if #group < EG_FORM_MIN then
+        return false
+    end
+
+    linkshell.found(group, now, linkshell.ENDGAME)
+    return true
+end
+
+-- How an eligible bot rates an endgame shell it could apply to (nil = it won't).
+local function rateShell(entry, shell, now)
+    if
+        isTesterShell(shell.id) or
+        memberCount(shell) >= EG_SIZE_CAP or
+        (linkshell._apps[shell.id] and linkshell._apps[shell.id][entry.charId]) or
+        (linkshell._rejected[entry.charId .. '_' .. shell.id] or 0) > now
+    then
+        return nil
+    end
+
+    local friends, worst = 0, 100
+    for otherId in pairs(shell.members) do
+        if GetPlayerByID(otherId) then
+            local m = xi.worldbots.relations.mutual(entry.charId, otherId)
+            worst = math.min(worst, m)
+            if m >= JOIN_FRIEND then
+                friends = friends + 1
+            end
+        end
+    end
+
+    if worst <= LEAVE_RIVAL then
+        return nil -- someone in it it can't stand
+    end
+
+    local ambition = xi.worldbots.relations.trait(entry.bot, 'competitive')
+    local need     = roleNeed(shell, roleOf(entry.charId))
+    return prestige(shell) * (40 + 60 * ambition) + friends * 15 + math.max(-2, math.min(3, need)) * 8
+end
+
+local function egApply(entry, now)
+    local ambition = xi.worldbots.relations.trait(entry.bot, 'competitive')
+    if math.random() >= EG_APPLY_CHANCE * (0.4 + 0.6 * ambition) then
+        return false
+    end
+
+    for _, apps in pairs(linkshell._apps) do
+        if apps[entry.charId] then
+            return false -- one application at a time
+        end
+    end
+
+    local best, bestScore = nil, -math.huge
+    for _, shell in pairs(reg.shells) do
+        if shell.kind == linkshell.ENDGAME then
+            local score = rateShell(entry, shell, now)
+            if score and score > bestScore then
+                best, bestScore = shell, score
+            end
+        end
+    end
+
+    if best == nil then
+        return false
+    end
+
+    linkshell._apps[best.id] = linkshell._apps[best.id] or {}
+    linkshell._apps[best.id][entry.charId] = now
+    SetServerVariable('WB_LSAP_' .. entry.charId, best.id)
+    SetServerVariable('WB_LSAPT_' .. entry.charId, now)
+    local name = linkshell.name(best.id)
+    logFor(entry.charId, 'applied', string.format('%s applied to join %s %s', nameOf(entry.charId), K.endgame.label, name),
+        { linkshell = best.id, name = name, kind = linkshell.ENDGAME, role = roleOf(entry.charId) })
+    return true
+end
+
+local function turnDown(shell, charId, reviewerId, why, now)
+    clearApplication(charId)
+    linkshell._rejected[charId .. '_' .. shell.id] = now + EG_REJECT_SEC
+    local name = linkshell.name(shell.id)
+    logFor(charId, 'rejected', string.format("%s's application to %s was turned down (%s)", nameOf(charId), name, why),
+        { linkshell = shell.id, name = name, kind = linkshell.ENDGAME, by = reviewerId, reason = why })
+end
+
+-- The leader or an officer online looks at the applications, oldest first.
+local function egReview(shell, now)
+    local apps = linkshell._apps[shell.id]
+    if apps == nil or next(apps) == nil then
+        return
+    end
+
+    local staff, total, inside = staffOf(shell, 'competitive')
+    local order = {}
+    for charId, at in pairs(apps) do
+        table.insert(order, { charId = charId, at = at })
+    end
+
+    table.sort(order, function(a, b)
+        return a.at < b.at
+    end)
+
+    local reviewed = 0
+    for _, app in ipairs(order) do
+        local charId = app.charId
+        local applicant = GetPlayerByID(charId)
+        if reg.of.endgame[charId] then
+            clearApplication(charId) -- (got in somewhere meanwhile)
+        elseif now - app.at >= EG_APP_EXPIRE_SEC or applicant == nil then
+            if now - app.at >= EG_APP_EXPIRE_SEC then
+                turnDown(shell, charId, 0, 'nobody got back to them', now)
+            end
+        elseif total > 0 and reviewed < EG_REVIEWS then
+            reviewed = reviewed + 1
+            local reviewer = pickWeighted(staff, total)
+            local role     = roleOf(charId)
+            local why      = nil
+            if memberCount(shell) >= EG_SIZE_CAP then
+                why = 'the linkshell is full'
+            elseif xi.worldbots.relations.mutual(reviewer.charId, charId) <= EG_DISTRUST then
+                why = nameOf(reviewer.charId) .. ' does not trust them'
+            elseif worstInside(inside, charId) <= KICK_DISLIKE then
+                why = 'someone inside cannot stand them'
+            elseif roleNeed(shell, role) <= 0 and talent(charId) < EG_STAR then
+                why = string.format('they have enough %s', role == 'damage' and 'damage dealers' or role == 'support' and 'support' or (role .. 's'))
+            end
+
+            if why then
+                turnDown(shell, charId, reviewer.charId, why, now)
+            else
+                local name = linkshell.name(shell.id)
+                logFor(reviewer.charId, 'accepted', string.format('%s accepted %s into %s %s', nameOf(reviewer.charId), nameOf(charId), K.endgame.label, name),
+                    { linkshell = shell.id, name = name, kind = linkshell.ENDGAME, accepted = charId, role = role })
+                linkshell.join(shell.id, charId, now)
+            end
+        end
+    end
+end
+
+-- Officers and the leader invite an eligible bot the shell needs, or court a
+-- star (poaching it from a weaker endgame shell).
+local function egRecruit(shell, online, now)
+    if memberCount(shell) >= EG_SIZE_CAP then
+        return false
+    end
+
+    local staff, total, inside = staffOf(shell, 'competitive')
+    if total <= 0 then
+        return false
+    end
+
+    local inviter  = pickWeighted(staff, total)
+    local ambition = xi.worldbots.relations.trait(inviter.bot, 'competitive')
+    if math.random() >= EG_INVITE_CHANCE * math.max(0.5, ambition) then
+        return false
+    end
+
+    local canPoach = ambition >= POACH_AMBITION and now - (shell.poachedAt or 0) >= POACH_COOLDOWN_SEC
+    local best, bestScore, bestFrom = nil, -math.huge, nil
+    for _, other in ipairs(online) do
+        local current = reg.of.endgame[other.charId]
+        if current ~= shell.id and eligible(other, now) then
+            local likes = xi.worldbots.relations.mutual(inviter.charId, other.charId)
+            local gift  = talent(other.charId)
+            local from  = current and reg.shells[current]
+            local need  = roleNeed(shell, roleOf(other.charId))
+            local wanted
+            if from then
+                wanted = canPoach and poachable(shell, from, other.charId, gift, likes, now)
+            else
+                wanted = likes > EG_DISTRUST and (need > 0 or gift >= EG_STAR)
+            end
+
+            if wanted and worstInside(inside, other.charId) > INVITE_RIVAL then
+                local score = math.max(-2, math.min(3, need)) * 15 + gift * TALENT_WEIGHT * (0.3 + 0.7 * ambition) + likes * 0.3
+                if score > bestScore then
+                    best, bestScore, bestFrom = other, score, from
+                end
+            end
+        end
+    end
+
+    if best == nil then
+        return false
+    end
+
+    if bestFrom then
+        return poach(shell, inviter, best, bestFrom, now)
+    end
+
+    -- Ambitious bots jump at it; the easygoing sometimes pass.
+    if math.random() >= 0.4 + 0.6 * xi.worldbots.relations.trait(best.bot, 'competitive') then
+        return false
+    end
+
+    return linkshell.join(shell.id, best.charId, now, inviter.charId)
+end
+
+-- The endgame half of a check: eligible bots found shells and apply; shells
+-- review applications and recruit.
+local function manageEndgame(online, now)
+    if not linkshell.splitReady() then
+        return -- (no slot of their own for the pearl yet: see the header)
+    end
+
+    local free = {}
+    for _, entry in ipairs(online) do
+        if reg.of.endgame[entry.charId] then
+            considerLeaving(entry, linkshell.ENDGAME)
+        elseif eligible(entry, now) then
+            table.insert(free, entry)
+        end
+    end
+
+    local founded = false
+    for _, entry in ipairs(free) do
+        if not reg.of.endgame[entry.charId] then
+            if not founded then
+                founded = egFounding(entry, free, now)
+            end
+            if not reg.of.endgame[entry.charId] then
+                egApply(entry, now)
+            end
+        end
+    end
 end
 
 -- Throttled; called from every bot's relations tick.
@@ -1103,74 +1893,96 @@ function linkshell.manage(now)
         online[i], online[j] = online[j], online[i]
     end
 
-    local founded = false -- one new linkshell per check at most
+    local founded = false -- one new social linkshell per check at most
     for _, entry in ipairs(online) do
-        if reg.of[entry.charId] then
-            considerLeaving(entry)
+        if reg.of.social[entry.charId] then
+            considerLeaving(entry, linkshell.SOCIAL)
         elseif not considerJoining(entry, now) and not founded then
             founded = considerFounding(entry, online, now)
         end
     end
 
+    manageEndgame(online, now)
+
     -- Officers and the leader: put out a member nobody can stand, keep enough
-    -- officers, and invite bots they get on with.
+    -- officers, take applications (endgame) and invite.
     local ids = {}
     for id in pairs(reg.shells) do
         table.insert(ids, id)
     end
 
+    table.sort(ids)
     for _, id in ipairs(ids) do
         local shell = reg.shells[id]
-        if xi.worldbots.testers and xi.worldbots.testers.isShell(id) then
-            shell = nil -- (the testers' linkshell: nobody kicked, promoted or invited)
-        end
-        if shell then
+        if shell and not isTesterShell(id) then -- (the testers' linkshell: nobody kicked, promoted or invited)
             kick(shell)
-        end
-
-        shell = reg.shells[id] -- (a kick can break a small one up)
-        if shell and not (xi.worldbots.testers and xi.worldbots.testers.isShell(id)) then
-            promote(shell)
-            recruit(shell, online, now)
+            shell = reg.shells[id] -- (a kick can break a small one up)
+            if shell then
+                reviewRecruits(shell, now)
+                shell = reg.shells[id]
+            end
+            if shell then
+                promote(shell)
+                if shell.kind == linkshell.ENDGAME then
+                    if linkshell.splitReady() then
+                        egReview(shell, now)
+                        egRecruit(shell, online, now)
+                    end
+                else
+                    recruit(shell, online, now)
+                end
+            end
         end
     end
 
     -- In game: every linkshell made real once its leader is about, and every
-    -- online member wearing its pearl (one who was offline when it joined or
+    -- online member wearing its pearls (one who was offline when it joined or
     -- the linkshell was made, or whose inventory was full). Pearls of
     -- linkshells left while offline come off.
     for _, shell in pairs(reg.shells) do
         makeReal(shell)
     end
 
-    for _, entry in ipairs(online) do
-        local shell = reg.shells[reg.of[entry.charId] or 0]
-        if shell then
-            wearPearl(shell, entry.charId)
+    -- Its linkshells' banks, when it's in a city (worldbots_lsbank.lua).
+    if xi.worldbots.lsbank then
+        for _, entry in ipairs(online) do
+            if reg.of.social[entry.charId] or reg.of.endgame[entry.charId] then
+                pcall(xi.worldbots.lsbank.visit, entry.bot, entry.charId, now)
+            end
         end
+    end
 
-        local old = GetServerVariable('WB_LSOLD_' .. entry.charId)
-        if old > 0 and RemoveBotLinkshellItems then
-            if shell == nil or engineId(shell) ~= old then
-                RemoveBotLinkshellItems(entry.charId, old)
+    for _, entry in ipairs(online) do
+        for kind, k in pairs(K) do
+            local shell = reg.shells[reg.of[kind][entry.charId] or 0]
+            if shell then
+                wearPearl(shell, entry.charId)
             end
 
-            SetServerVariable('WB_LSOLD_' .. entry.charId, 0)
+            local old = GetServerVariable(k.old .. entry.charId)
+            if old > 0 and RemoveBotLinkshellItems then
+                if shell == nil or engineId(shell) ~= old then
+                    RemoveBotLinkshellItems(entry.charId, old)
+                end
+
+                SetServerVariable(k.old .. entry.charId, 0)
+            end
         end
     end
 end
 
 -- Seeking a party is more appealing with linkshell mates around: +0.25 when
--- another member is online.
+-- another member of either of its shells is online.
 function linkshell.seekBonus(charId)
-    local shell = load().shells[reg.of[charId] or 0]
-    if shell == nil then
-        return 0
-    end
-
-    for otherId in pairs(shell.members) do
-        if otherId ~= charId and GetPlayerByID(otherId) then
-            return 0.25
+    load()
+    for kind in pairs(K) do
+        local shell = reg.shells[reg.of[kind][charId] or 0]
+        if shell then
+            for otherId in pairs(shell.members) do
+                if otherId ~= charId and GetPlayerByID(otherId) then
+                    return 0.25
+                end
+            end
         end
     end
 

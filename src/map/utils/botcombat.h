@@ -98,6 +98,12 @@ void SetBotLootClaim(uint32 charId, uint16 itemId, uint32 seconds); // itemId 0:
 // member first in line for each (SetBotLootClaim), else to its leader, who
 // keeps it for the linkshell. leaderId 0 / seconds 0: none.
 void SetMobLootCouncil(uint32 mobId, uint32 leaderId, uint32 seconds);
+// The leader running this mob's loot council (0: none, or it's over).
+// A council drop that isn't gear, given to charId to hold for its linkshell:
+// xi.worldbots.lsbank.noteShellLoot (it hands it in at the next city).
+void NoteBotShellLoot(uint32 charId, uint16 itemId, uint32 quantity);
+
+auto LootCouncilLeader(uint32 mobId) -> uint32;
 // An item the council judges as another (an abjuration: the armour it's
 // traded into - who can wear that, and it counts as gear). proxyId 0: none.
 void SetLootItemProxy(uint16 itemId, uint16 proxyId, uint16 proxyHqId = 0);
@@ -265,6 +271,19 @@ struct BotThreat
 // same aggression checks a mob's own aggro routine does (aggressive, not
 // neutral, not busy, not underground) and its detection mods.
 auto ScanBotThreats(uint32 charId, float radius, uint8 partySize = 1) -> std::vector<BotThreat>;
+
+// Every mob within radius that would aggro the bot - prey included (a bot on
+// its way somewhere, or a puller on its way out, hides from those too) - with
+// what it is: prey for the bot or not, a linker, an NM. Nearest first.
+// excludeId: leave that mob out (the puller's own target).
+struct BotDanger : BotThreat
+{
+    bool prey;  // in the bot's (party's) prey band: one it could fight
+    bool links; // links with others nearby when attacked
+    bool nm;    // a notorious monster
+};
+
+auto ScanBotDangers(uint32 charId, float radius, uint8 partySize = 1, uint32 excludeId = 0) -> std::vector<BotDanger>;
 
 // Uses the first itemId in the bot's inventory on itself (Silent Oil, Prism
 // Powder, potions...) through CPlayerController::UseItem. Returns true if the

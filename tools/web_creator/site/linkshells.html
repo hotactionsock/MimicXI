@@ -18,12 +18,17 @@
       <a class="back-link" href="bots.html">← All adventurers</a>
       <span class="eyebrow">The living world</span>
       <h1>Linkshells</h1>
-      <p class="lede">Adventurers who get on band together. Friends found linkshells, newcomers join where they have a friend, and members who stop fitting in drift away. Linkshell mates party together first. Who gets which endgame drop: <a href="loot-priorities.html">loot priorities</a>.</p>
+      <p class="lede">Two kinds, and an adventurer can be in one of each. <strong>Endgame linkshells</strong> are HNM shells for adventurers with a main job at 70+: they take applications, recruit the jobs and roles they're short of, and run the endgame - Dynamis, HNMs, KSNMs - with a loot council (<a href="loot-priorities.html">loot priorities</a>). <strong>Social linkshells</strong> are circles of friends of any level: friends found them, newcomers join where they have a friend, and members who stop fitting in drift away. Linkshell mates party together first.</p>
     </div>
   </section>
 
   <section class="bots-shell">
     <div class="container">
+      <h2 class="section-label">Endgame linkshells</h2>
+      <div id="shells-endgame" class="ls-grid" aria-live="polite">
+        <div class="bots-loading">Gathering the linkshells…</div>
+      </div>
+      <h2 class="section-label" style="margin-top:28px">Social linkshells</h2>
       <div id="shells" class="ls-grid" aria-live="polite">
         <div class="bots-loading">Gathering the linkshells…</div>
       </div>
@@ -68,13 +73,19 @@
 
       async function load() {
         const root = document.getElementById("shells");
+        const eg   = document.getElementById("shells-endgame");
         try {
           const d = await B.getJson("/api/linkshells");
           const list = d.linkshells || [];
-          root.innerHTML = list.length ? list.map(card).join("")
+          const social  = list.filter(ls => ls.kind !== "endgame");
+          const endgame = list.filter(ls => ls.kind === "endgame");
+          root.innerHTML = social.length ? social.map(card).join("")
             : `<p class="feed-empty">No linkshells yet. They form once adventurers have made a few friends.</p>`;
+          eg.innerHTML = endgame.length ? endgame.map(card).join("")
+            : `<p class="feed-empty">None yet. Once enough adventurers have a main job at 70+, an ambitious one founds the first.</p>`;
         } catch (e) {
           root.innerHTML = `<div class="bots-loading">The linkshells are unavailable right now.</div>`;
+          eg.innerHTML = "";
         }
       }
 

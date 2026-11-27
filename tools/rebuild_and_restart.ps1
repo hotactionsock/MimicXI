@@ -62,7 +62,7 @@ $cmdFile = Join-Path $env:TEMP 'mimicxi_rebuild.cmd'
 @"
 @echo off
 call "$vcvars" >nul
-"$cmake" --build "$repo\build" --target xi_map > "$buildLog" 2>&1
+"$cmake" --build "$repo\build" --target xi_map --parallel 4 > "$buildLog" 2>&1
 exit /b %ERRORLEVEL%
 "@ | Set-Content -Path $cmdFile -Encoding ASCII
 
@@ -77,15 +77,24 @@ if ($buildOk) {
 }
 
 # --- 4. Start the map server and the website again ------------------------------
-foreach ($a in $mapArgs) {
-    $params = @{ FilePath = (Join-Path $repo 'xi_map.exe'); WorkingDirectory = $repo; PassThru = $true }
-    if ($a) { $params.ArgumentList = $a }
-    $proc = Start-Process @params
-    Say "Started xi_map (pid $($proc.Id)) $a"
+# Through WMI (Win32_Process.Create), not Start-Process: started from whatever
+# ran this script (a terminal, the Claude app), they'd be part of its process
+# tree and die with it - xi_map and the website went down at 00:07 on
+# 2026-11-21 when the Claude desktop app restarted to update itself.
+function Start-Detached($commandLine, $directory) {
+    $r = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{ CommandLine = $commandLine; CurrentDirectory = $directory }
+    if ($r.ReturnValue -ne 0) { Say "WARNING: could not start '$commandLine' (WMI returned $($r.ReturnValue))" }
+    return $r.ProcessId
 }
 
-$webProc = Start-Process -FilePath 'cmd.exe' -ArgumentList '/c', ('"{0}"' -f (Join-Path $web 'run.bat')) -WorkingDirectory $web -PassThru
-Say "Started the website (run.bat, pid $($webProc.Id))"
+foreach ($a in $mapArgs) {
+    $cmdLine = '"' + (Join-Path $repo 'xi_map.exe') + '"' + $(if ($a) { ' ' + $a } else { '' })
+    $mapPid  = Start-Detached $cmdLine $repo
+    Say "Started xi_map (pid $mapPid) $a"
+}
+
+$webPid = Start-Detached ('cmd.exe /c "' + (Join-Path $web 'run.bat') + '"') $web
+Say "Started the website (run.bat, pid $webPid)"
 
 Start-Sleep -Seconds 20
 $running = @(Get-Process xi_map -ErrorAction SilentlyContinue)

@@ -58,7 +58,11 @@ local SESSION_MAX_SEC   = 8 * 60
 local SESSION_GAP_MIN   = 45 * 60   -- between sessions
 local SESSION_GAP_MAX   = 75 * 60
 local MAX_BATCH         = 12
-local BUDGET_SHARE      = 0.4       -- of what it may spend (worldbots_shop.lua budget)
+local BUDGET_SHARE      = 0.75      -- of what it may spend (worldbots_shop.lua budget) - 0.4 until 2026-11-26: AH
+                                    -- materials at era prices (a Beetle Jaw 3000) left most sessions 2-3 synths or none
+local KEEP_ABOVE        = 10        -- loot its main craft uses this many levels up is kept for it, not sold...
+local KEEP_MAX          = 24        -- ...up to this many of each
+local KEEP_RECHECK_SEC  = 30 * 60
 local SYNTH_GAP_SEC     = 16        -- the engine allows one synth per 15s
 local GUILD_TOWN_HOPS   = 4         -- go to the guild's town if it's this close
 local KIT_TOWN_HOPS     = 20        -- crafts at a town with its craft's kit vendor this close (the only Bonecraft
@@ -217,6 +221,13 @@ function craft.wantsSession(bot, charId, state, now)
 
     if craft.mainCraft(bot) == nil then
         state.nextCraftAt = now + 24 * 3600
+        return false
+    end
+
+    -- A bag with no room for what it would make: not now (its next trip to
+    -- sell loot clears it; craft.step stops a session that fills it).
+    if bot:getFreeSlotsCount(0) < 2 then
+        state.nextCraftAt = now + 20 * 60
         return false
     end
 
@@ -455,6 +466,46 @@ local function sourcesIn(bot, charId, zoneId, skills, reliable)
 end
 
 -- Everything a synth uses: the ingredients and its crystal.
+-- What a crafter keeps of its own loot (worldbots_ah.lua leaves it off the
+-- AH): ingredients of its main craft's recipes from its skill to KEEP_ABOVE
+-- levels up, while it holds fewer than KEEP_MAX. Cached a while per bot.
+craft._keeps = craft._keeps or {}
+function craft.keepsMaterial(bot, charId, itemId, held)
+    if (held or 0) >= KEEP_MAX or FindBotRecipes == nil then
+        return false
+    end
+    local now  = GetSystemTime()
+    local keep = craft._keeps[charId]
+    if keep == nil or now >= keep.at + KEEP_RECHECK_SEC then
+        keep = { at = now, ids = {} }
+        craft._keeps[charId] = keep
+        local main = craft.mainCraft(bot)
+        local skills = main and GetBotCraftSkills(charId)
+        local idx = main and craftIndex(main)
+        local skill = skills and skills[idx]
+        if skill then
+            local level = math.floor(skill.level)
+            for _, recipe in ipairs(FindBotRecipes(idx, math.max(1, level), math.min(110, level + KEEP_ABOVE)) or {}) do
+                for id in pairs(recipe.ingredients or {}) do
+                    keep.ids[id] = true
+                end
+            end
+        end
+    end
+    return keep.ids[itemId] == true
+end
+
+-- Materials cost of what it crafts, per item (char var '[WB]CraftCost_<id>').
+function craft.noteCost(bot, itemId, gil)
+    if itemId and itemId > 0 and gil > 0 then
+        bot:setCharVar('[WB]CraftCost_' .. itemId, gil)
+    end
+end
+
+function craft.costOf(bot, itemId)
+    return bot:getCharVar('[WB]CraftCost_' .. itemId)
+end
+
 local function needsOf(recipe)
     local needs = { [recipe.crystal] = 1 }
     for itemId, qty in pairs(recipe.ingredients) do
@@ -698,8 +749,34 @@ local function planSession(bot, charId, state, now, zoneId, reliable)
 
     local pick = nil
 
+    -- An order from another bot it can make (worldbots_orders.lua): first.
+    local order = xi.worldbots.orders and xi.worldbots.orders.claimFor(bot, charId, skills, now)
+    if order then
+        local recipe, cost, ok = order.recipe, 0, true
+        for itemId, qty in pairs(needsOf(recipe)) do
+            local missing = math.max(0, qty - (held[itemId] or 0))
+            if missing > 0 then
+                local src = not avoided(charId, 'items', itemId) and sources[itemId] or nil
+                if not src or (src.stock or 0) < missing then
+                    ok = false
+                    break
+                end
+                cost = cost + missing * src.price
+            end
+        end
+        if ok and cost <= money then
+            local top, topLevel = main, -1
+            for j = 1, 8 do
+                if (recipe.levels[j] or 0) > topLevel then
+                    top, topLevel = 48 + j, recipe.levels[j]
+                end
+            end
+            pick = { recipe = recipe, batch = 1, cost = cost, skillId = top, order = order }
+        end
+    end
+
     -- A recipe to skill up on: the main craft, or the sub it needs.
-    do
+    if pick == nil then
         local blocker, wideBlocker
         pick, blocker = pickRecipe(bot, charId, main, skills, held, sources, money)
         if pick == nil then
@@ -718,6 +795,18 @@ local function planSession(bot, charId, state, now, zoneId, reliable)
     -- general vendor among the sources.
 
     if pick then
+        -- What one of these costs to make, at today's prices (what it has
+        -- counted at what it would cost to buy): its listing never goes
+        -- below that (worldbots_ah.lua - craft.costOf).
+        local perSynth = 0
+        for itemId, qty in pairs(needsOf(pick.recipe)) do
+            local src = sources[itemId]
+            perSynth = perSynth + qty * (src and src.price or 0)
+        end
+        if perSynth > 0 and pick.recipe.result then
+            craft.noteCost(bot, pick.recipe.result, math.floor(perSynth / math.max(1, pick.recipe.resultQty or 1)))
+        end
+
         -- Shopping: what's missing, grouped by seller.
         -- What it owns but isn't carrying: out of the bags now, out of the
         -- Safe at its Mog House; whatever's still missing, from the sellers.
@@ -958,6 +1047,20 @@ function craft.step(bot, charId, state, now)
         return false
     end
 
+    -- No room in the bag for what it makes: stop here. The engine takes the
+    -- ingredients before it hands over the result, so a synth with a full bag
+    -- loses them for nothing (Yvette, result 792: "had no room for result,
+    -- the ingredients are already spent"). A player's client won't let them
+    -- try; a bot has to check.
+    if bot:getFreeSlotsCount(0) == 0 then
+        if c.made == 0 then
+            c.refused = 'its bag was full'
+        end
+        state.craftDone = true
+        craft.finish(bot, charId, state, now)
+        return false
+    end
+
     if StartBotSynth(charId, c.pick.recipe.id) then
         c.made        = c.made + 1
         c.nextSynthAt = now + SYNTH_GAP_SEC
@@ -1035,6 +1138,11 @@ function craft.finish(bot, charId, state, now)
     end
 
     craft.rankUp(bot, charId) -- reached a cap this session: the next rank, now
+
+    -- Made for an order: off to its customer, and paid (worldbots_orders.lua).
+    if c.pick and c.pick.order and xi.worldbots.orders then
+        pcall(xi.worldbots.orders.deliver, bot, charId, c.pick.order)
+    end
 
     if c.made > 0 and c.pick then
         local after = GetBotCraftSkills(charId)[craftIndex(c.pick.skillId)].level

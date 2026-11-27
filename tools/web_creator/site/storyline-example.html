@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Storyline Example - MimicXI</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:ital,wght@0,400;0,500;0,600;1,400&family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="styles.css">
+  <link rel="stylesheet" href="bots.css">
+  <script>window.MIMIC_API_BASE = "";</script>
+</head>
+<body data-screen-label="Storyline example">
+  <section class="bots-shell">
+    <div class="container">
+      <a class="back-link" href="bots.html">&larr; All adventurers</a>
+      <h1 class="section-label">Storyline - example</h1>
+      <p class="story-text">A preview of the profile's Storyline section for three adventurers, from today's real log. The "Today's events"
+      entries are samples written to the same instructions the nightly job gives Claude. Open "What the writer was given" to see each one's input.</p>
+      <p class="story-text"><a href="storyline-chapters-example.html">See examples of storyline chapters &rarr;</a></p>
+      <div id="ex-root"></div>
+    </div>
+  </section>
+  <script src="shell.js"></script>
+  <script src="tweaks.js"></script>
+  <script src="bots-common.js"></script>
+  <script>
+    (function () {
+      const B = window.MimicBots;
+      const BOTS = [{"charid": 174, "name": "Milli", "storyline": {"today": {"day": "2026-11-19", "text": "Milli spent the small hours in a race with Ashe, a Warrior rival who refused to fall behind: level at 47, overtaken at 48, level again, and then Ashe drew even once more at 49.\n\nIn between, Milli found time to be generous. Garethsan gained nine levels under Milli's wing, cheered Milli on to 50, and by half past two the pair were calling each other good friends. Later Milli and Athena made a habit of cheering Osiris through a string of notorious monsters.\n\nThe day ended sourly. Milli fell to Pilwiz, and Faris - another rival - laughed. \"Plenty of day left,\" was all Milli said.", "beats": 16, "ts": 1795095749, "title": "Neck and Neck with Ashe"}, "chapters": [], "moments": [{"ts": 1795055353, "text": "Milli now counts Garethsan as a good friend", "note": 4}, {"ts": 1795052893, "text": "Garethsan cheered Milli on reaching level 50", "note": 3}, {"ts": 1795050470, "text": "Milli caught up with their rival Ashe: both Warrior 48", "note": 4}, {"ts": 1795046932, "text": "Milli caught up with their rival Ashe: both Warrior 47", "note": 4}, {"ts": 1795040951, "text": "Milli took Garethsan (level 26) under their wing", "note": 4}]}, "input": "Character: Milli, currently a level 54 SAM. Personality: sociable, easygoing, careful, greedy.\n\nWho the people in today's story are to Milli:\n- Wakka: an acquaintance, 1 party together\n- Prompto: someone new\n- Osiris: an acquaintance\n- Ashe: an acquaintance (though to them, this one is a rival)\n- Faris: an acquaintance, 3 parties together\n- Zoraal: an acquaintance\n- Wedge: an acquaintance\n- Garethsan: a close friend\n- Athena: an acquaintance\n\nWhat passed between Milli and others today:\n00:08 Milli caught up with their rival Ashe: both Warrior 47\n00:40 Ashe pulled ahead of their rival Milli as a Warrior (48 to 47)\n01:07 Milli caught up with their rival Ashe: both Warrior 48\n01:45 Ashe caught up with their rival Milli: both Warrior 49\n01:48 Garethsan cheered Milli on reaching level 50\n02:24 Garethsan now counts Milli as a good friend\n02:29 Milli now counts Garethsan as a good friend\n02:29 Garethsan gained 9 levels under Milli's wing, reaching level 35\n06:30 Garethsan logged on and called 1 friend to join them\n06:32 Milli joined Osiris's party (4 members) as a damage dealer\n09:11 Milli and Zoraal cheered Athena on a lucky casket\n09:13 Milli and Athena cheered Osiris on defeating Deadly Dodo\n09:16 Milli and Athena cheered Osiris on defeating Thunderclaw Thuban\n10:18 Osiris, Milli and Athena cheered Zoraal on reaching level 50\n13:12 Wakka's party won Carapace Combatants in 13 minutes\n13:14 Faris laughed as their rival Milli fell to Pilwiz\n\nThe rest of the day (backdrop only):\n- Levels: WAR 46 -> 52, SAM 51 -> 54\n- Artifact gear received: fighters calligae, myochin sune-ate, myochin haidate\n- Fell in battle 11 times\n- Milli changed jobs to Samurai 51 / Warrior 25"}, {"charid": 44, "name": "Misaki", "storyline": {"today": {"day": "2026-11-19", "text": "For someone who usually keeps to their own company, Misaki drew quite a crowd. Onyxxi, Rosalind and Neolifestream were there through a long night of notorious monsters, cheering each one down, and Misaki returned the favour when Neolifestream reached level 50.\n\nNeolifestream had decided they were good friends by four in the morning. Careful as ever, Misaki took until half past nine to say the same.\n\nNot everyone was kind. When Misaki fell to the Demon Knight, Dracejr laughed - and a minute later Misaki had decided Dracejr was someone they could not stand. \"Noted,\" Misaki said. That afternoon Misaki tanked for Nadia's party and walked out of Dropping Like Flies a winner.", "beats": 11, "ts": 1795095749, "title": "A Loner Draws a Crowd"}, "chapters": [], "moments": [{"ts": 1795084720, "text": "Rosalind cheered Misaki on reaching level 50", "note": 3}, {"ts": 1795083942, "text": "Misaki now counts Neolifestream as a good friend", "note": 4}, {"ts": 1795083020, "text": "Misaki can't stand Dracejr", "note": 4}, {"ts": 1795080884, "text": "Rosalind and Onyxxi cheered Misaki on defeating Steelbiter Gudrud", "note": 3}, {"ts": 1795071097, "text": "Dracejr cheered Misaki on defeating Poisonhand Gnadgad", "note": 3}, {"ts": 1795043901, "text": "Misaki's party won Grove Guardians in 40 minutes", "note": 3}]}, "input": "Character: Misaki, currently a level 41 RUN. Personality: a loner, loyal, careful.\n\nWho the people in today's story are to Misaki:\n- Raubahn: an acquaintance, 2 parties together\n- Magmariver: an acquaintance, 1 party together\n- Noel: an acquaintance, 1 party together\n- Nadia: an acquaintance, 1 party together\n- Onyxxi: a rival (though to them, this one is an acquaintance)\n- Dracejr: a rival\n- Neolifestream: a friend (though to them, this one is a close friend)\n- Rosalind: a friend\n- Maechenffxi: an acquaintance, 1 party together\n\nWhat passed between Misaki and others today:\n00:25 Onyxxi, Neolifestream and Rosalind cheered Misaki on defeating Black Triple Stars\n01:41 Onyxxi and Rosalind cheered Misaki on defeating Silk Caterpillar\n01:47 Onyxxi, Dracejr, Misaki and Rosalind cheered Neolifestream on reaching level 50\n02:32 Rosalind and Onyxxi cheered Misaki on defeating Tottering Toby\n03:34 Dracejr and Onyxxi cheered Misaki on defeating Wounded Wurfel\n04:06 Neolifestream now counts Misaki as a good friend\n09:34 Misaki now counts Neolifestream as a good friend\n10:09 Dracejr laughed as their rival Misaki fell to Demon Knight\n10:10 Misaki can't stand Dracejr\n12:59 Misaki joined Nadia's party (6 members) as the tank\n13:16 Nadia's party won Dropping Like Flies in 16 minutes\n\nThe rest of the day (backdrop only):\n- Levels: RUN 36 -> 50\n- Notorious monsters defeated (8): Black Triple Stars, Silk Caterpillar, Tottering Toby, BiGho Headtaker and more\n- Fell in battle 11 times"}, {"charid": 724, "name": "Yukii", "storyline": {"today": {"day": "2026-11-19", "text": "Yukii started the day as one of four friends trading cheers: Willow, Highwind and Malboroy each reached level 30 within a few hours, and Yukii got there too.\n\nStrago spoiled the mood a little, catching Yukii up as a White Mage and then edging ahead, 37 to 36. Malboroy's party went on to lose Harem Scarem, but Yukii stayed on as the group's healer all the same.\n\nThe afternoon brought two new beginnings. Yukii took young Aureliuschan under their wing, and soon after, Firebrand brought Yukii into CrimsonFeather. \"Stick close,\" Yukii told Aureliuschan. \"I'll keep you standing.\"", "beats": 12, "ts": 1795095749, "title": "The Healer Takes a Student"}, "chapters": [], "moments": [{"ts": 1795094468, "text": "Yukii joined the linkshell CrimsonFeather at Firebrand's invitation", "note": 4}, {"ts": 1795093927, "text": "Yukii took Aureliuschan (level 8) under their wing", "note": 4}, {"ts": 1795087088, "text": "Zleila, Leon, Firebrand and Waffle cheered Yukii on reaching level 40", "note": 3}, {"ts": 1795062001, "text": "Malboroy and Highwind cheered Yukii on a lucky casket", "note": 3}, {"ts": 1795051040, "text": "Willow, Highwind and Malboroy cheered Yukii on reaching level 30", "note": 3}]}, "input": "Character: Yukii, currently a level 10 WHM. Personality: careful.\n\nWho the people in today's story are to Yukii:\n- Willow: an acquaintance, 1 party together\n- Firebrand: an acquaintance (though to them, this one is a friend), 1 party together\n- Strago: an acquaintance\n- Leon: an acquaintance, 1 party together\n- Waffle: an acquaintance\n- Malboroy: an acquaintance, 2 parties together\n- Highwind: an acquaintance (though to them, this one is a friend), 1 party together\n- Zleila: an acquaintance, 1 party together\n- Aureliuschan: a close friend\n\nWhat passed between Yukii and others today:\n00:23 Highwind and Yukii cheered Willow on reaching level 30\n00:50 Willow, Malboroy and Yukii cheered Highwind on defeating Buburimboo\n00:54 Willow, Malboroy and Yukii cheered Highwind on reaching level 30\n01:17 Willow, Highwind and Malboroy cheered Yukii on reaching level 30\n03:57 Willow, Highwind and Yukii cheered Malboroy on reaching level 30\n06:37 Strago caught up with their rival Yukii: both White Mage 36\n06:47 Yukii joined Malboroy's party (5 members) as the healer\n06:47 Yukii joined Malboroy's party (6 members) as the healer\n07:00 Strago pulled ahead of their rival Yukii as a White Mage (37 to 36)\n07:41 Malboroy's party lost Harem Scarem (everyone fell or left)\n13:12 Yukii took Aureliuschan (level 8) under their wing\n13:21 Yukii joined the linkshell CrimsonFeather at Firebrand's invitation\n\nThe rest of the day (backdrop only):\n- Levels: WHM 27 -> 41\n- Artifact gear received: blessed hammer\n- Fell in battle 5 times"}];
+      let bot;
+      // ── Storyline: Today's events, chapters, notable moments (storylines.py) ──
+      function storylineHtml() {
+        const sl = bot.storyline;
+        if (!sl) return "";
+        const when = ts => `<time data-ts="${ts}">${B.ago(ts)}</time>`;
+        const today = sl.today ? `
+              <div class="sl-today">
+                <h3 class="story-label">Today's events <span class="sl-day">${B.esc(new Date(sl.today.day + "T12:00:00").toLocaleDateString(undefined, { weekday: "long", month: "short", day: "numeric" }))}</span></h3>
+                ${sl.today.title ? `<p class="sl-title">${B.esc(sl.today.title)}</p>` : ""}
+                ${sl.today.text.split(/\n\s*\n/).map(p => `<p class="story-text">${B.esc(p)}</p>`).join("")}
+              </div>` : "";
+        const chapter = c => `
+              <details class="sl-chapter${c.ended ? " is-ended" : ""}"${c.ended ? "" : " open"}>
+                <summary>
+                  <span class="sl-chapter-title">${B.esc(c.title)}</span>
+                  <span class="sl-chapter-meta">${c.ended ? B.esc(c.outcome || "ended") : B.esc(c.stage)}${c.cast.length ? " · with " + c.cast.map(p => `<a href="bot.html?id=${p.charid}">${B.esc(p.name)}</a>`).join(", ") : ""} · ${when(c.updated)}</span>
+                </summary>
+                ${c.beats.length ? `<ol class="sl-beats">${c.beats.map(b => `<li class="sl-beat note-${b.note}">${B.esc(b.text)} ${when(b.ts)}</li>`).join("")}</ol>` : ""}
+              </details>`;
+        const moments = sl.moments.length ? `
+              <h3 class="story-label">Notable lately</h3>
+              <ul class="sl-moments">${sl.moments.map(m => `<li class="sl-beat note-${m.note}">${B.esc(m.text)} ${when(m.ts)}</li>`).join("")}</ul>` : "";
+        return `
+          <div class="profile-storyline">
+            <h2 class="section-label">Storyline</h2>
+            <div class="story-card storyline-card">
+              ${today}
+              ${sl.chapters.length ? `<h3 class="story-label">Chapters</h3><div class="sl-chapters">${sl.chapters.map(chapter).join("")}</div>` : ""}
+              ${moments}
+            </div>
+          </div>`;
+      }
+
+      document.getElementById("ex-root").innerHTML = BOTS.map(b => {
+        bot = b;
+        return `<h2 class="section-label" style="margin-top:28px"><a href="bot.html?id=${b.charid}">${B.esc(b.name)}</a></h2>` + storylineHtml()
+          + (b.input ? `<details class="sl-chapter" style="margin-top:10px"><summary><span class="sl-chapter-title">What the writer was given</span></summary><pre style="white-space:pre-wrap;font-size:0.82rem;margin:8px 0 0">${B.esc(b.input)}</pre></details>` : "");
+      }).join("");
+    })();
+  </script>
+</body>
+</html>

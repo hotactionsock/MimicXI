@@ -69,6 +69,7 @@ local MATCH_INTERVAL_SEC   = 10
 local CHECK_INTERVAL_SEC   = 60      -- leader/member housekeeping
 local FOLLOW_NEAR_YALMS    = 6       -- members idle within this of the leader
 local FOLLOW_FAR_YALMS     = 12      -- ...and walk back once further than this
+local COVER_FOLLOW_YALMS   = 30      -- further than this from the leader: Sneak / Invisible on the way to it
 local ASSIST_RANGE_YALMS   = 60      -- notice (and go help with) a fight this far away: a member under attack, or the leader's pull
 local READY_RANGE_YALMS    = 20      -- everyone this close to the leader before a pull
 local READY_HPP            = 50      -- with a healer (incl. a /DNC, a healing automaton): this healthy before a pull, and
@@ -532,6 +533,7 @@ function party.maybeSeek(bot, charId, now)
         (xi.worldbots.bcnm and xi.worldbots.bcnm.busy(charId)) or
         (xi.worldbots.endgame and xi.worldbots.endgame.busy and xi.worldbots.endgame.busy(charId)) or -- called to its linkshell's event
         (state and state.goal and state.goal.kind == 'craft') or -- off to craft (worldbots_craft.lua)
+        (state and xi.worldbots.shop.onScrollTrip(state, now)) or -- buying its spells (worldbots_shop.lua)
         (xi.worldbots.campaign and not xi.worldbots.campaign.allowsParty(bot)) or
         bot:getPartySize() > 1 or
         seekers[charId] or
@@ -819,7 +821,7 @@ local function sendToCamp(record, now)
     -- average trip there over all members.
     local camp = campForEveryone(record, leaderBot)
     if camp == nil then
-        local zones = GetBotLevelingZones(record.level, leaderBot:getZoneID(), PARTY_GOAL_HOPS, record.size, leaderBot:getID())
+        local zones = xi.worldbots.levelingZones(record.level, leaderBot:getZoneID(), PARTY_GOAL_HOPS, record.size, leaderBot:getID())
         camp = zones[1] and zones[1].zoneId or leaderBot:getZoneID()
     end
     record.zoneId = camp
@@ -1112,6 +1114,28 @@ function party.sponsorLeave(bot, charId, now)
     return 'left'
 end
 
+-- It can't get to its party without passing somewhere that keeps killing it
+-- (worldbots.lua): leave (a leader ends it), and no new party for a while.
+function party.leaveUnreachable(bot, charId, now, why)
+    local api   = xi.worldbots.internal
+    local state = api.getState(charId, now)
+    party.stopSeeking(charId)
+    if state then
+        state.noPartyUntil = now + 20 * 60
+    end
+
+    local record = partyOf(charId) or party.get(bot, charId, now)
+    if record and record.leaderId == charId then
+        party.disband(record, now, why)
+    else
+        if record then
+            xi.worldbots.log.leftParty(bot, why, math.floor((now - (record.formedAt or now)) / 60))
+            forgetParty(record)
+        end
+        LeaveBotParty(charId)
+    end
+end
+
 function party.disband(record, now, reason)
     local api     = xi.worldbots.internal
 
@@ -1384,6 +1408,13 @@ end
 -- it hasn't had the chance to show how it's going), and after that while
 -- it's going well.
 function party.holdsTogether(bot, charId, now)
+    -- A linkshell event's party holds together for the event, however little
+    -- it's earning (a placeholder camp earns next to nothing: GrandCompass's
+    -- Charybdis lost three members at 30 minutes, gone to change jobs).
+    -- (Except one still to change to the job the event gave it: that trip.)
+    if xi.worldbots.endgame and xi.worldbots.endgame.inEvent and xi.worldbots.endgame.inEvent(charId) then
+        return not (xi.worldbots.endgame.needsJob and xi.worldbots.endgame.needsJob(charId))
+    end
     local record = party.get(bot, charId, now)
     return record ~= nil and (now - (record.formedAt or now) < PARTY_GRACE_SEC or goingWell(record, now))
 end
@@ -1742,7 +1773,7 @@ local function memberStep(bot, charId, state, now, moving, record)
     end
 
     -- (A pure caster low on MP sits this one out and rests - see magic.partyRest.)
-    if fighter and xi.worldbots.magic.staysOutOfMelee(bot) then
+    if fighter and xi.worldbots.magic.staysOutOfMelee(bot, state) then
         fighter = nil
     end
 
@@ -1771,7 +1802,15 @@ local function memberStep(bot, charId, state, now, moving, record)
 
     -- Between fights: rest when low, otherwise stay near the leader.
     if not bot:isEngaged() then
+        -- (a healer: not while someone in the alliance near it needs it - up at once)
+        local healerNeeded = xi.worldbots.jobs.roleOf(bot:getMainJob()) == 'healer' and xi.worldbots.roles.allianceNeed and
+            xi.worldbots.roles.allianceNeed(bot, charId)
+        if healerNeeded and state.healing then
+            SetBotHealing(charId, false)
+            state.healing = false
+        end
         if
+            not healerNeeded and
             not state.healing and
             not moving and
             (bot:getHPP() < party.restBelowHpp(bot, charId, now) or
@@ -1806,9 +1845,26 @@ local function memberStep(bot, charId, state, now, moving, record)
             end
         end
 
+        -- The leader's out pulling: wait at camp for it to bring the mob in
+        -- (2026-11-26 - the whole party trailed the puller out into every
+        -- mob between the camp and its target).
+        if record.pulling and record.pullCamp then
+            local cx, cz = record.pullCamp.x - bot:getXPos(), record.pullCamp.z - bot:getZPos()
+            if math.sqrt(cx * cx + cz * cz) > FOLLOW_FAR_YALMS and not moving then
+                local zone = bot:getZone()
+                local spot = zone and zone:getRandomNavmeshPoint(record.pullCamp, FOLLOW_NEAR_YALMS / 2) or record.pullCamp
+                WalkBotTo(charId, spot.x, spot.y, spot.z)
+            end
+            return true
+        end
+
         local dx, dz = leader.x - bot:getXPos(), leader.z - bot:getZPos()
         local dist   = math.sqrt(dx * dx + dz * dz)
         if dist > FOLLOW_FAR_YALMS then
+            -- A long way to the leader (into camp): hidden on the way.
+            if dist > COVER_FOLLOW_YALMS and xi.worldbots.travel.cover(bot, charId, state, now) then
+                return true
+            end
             local zone   = bot:getZone()
             local target = { x = leader.x, y = leader.y, z = leader.z }
             local spot   = zone and zone:getRandomNavmeshPoint(target, FOLLOW_NEAR_YALMS / 2) or target
@@ -2022,6 +2078,7 @@ local PULL_RETURN_MAX      = 25  -- seconds to bring it home before just fightin
 local PULL_RETURN_MIN_HPP  = 40  -- puller lower than this on the way back: fight now
 local PULL_APPROACH_MIN_HPP = 50 -- puller lower than this on the way out: give up the pull and rest
 local PULL_ENGAGE_YALMS    = 25  -- engage from here (the engine allows < 30)
+local PULL_HELP_HPP        = 35  -- the party goes out to a puller lower than this (else waits at camp for it)
 
 -- The mob the party's puller is bringing in right now (members leave it alone
 -- until it reaches camp), or nil.
@@ -2043,18 +2100,33 @@ function party.startPull(bot, charId, state, target, camp, now)
         return false -- close enough to fight from camp
     end
 
-    state.pull     = { mobId = target.mobId, phase = 'approach', since = now, camp = { x = camp.x, y = camp.y, z = camp.z } }
-    record.pulling = target.mobId
+    state.pull      = { mobId = target.mobId, phase = 'approach', since = now, camp = { x = camp.x, y = camp.y, z = camp.z } }
+    record.pulling  = target.mobId
+    record.pullCamp = state.pull.camp
     return true
 end
 
 local function endPull(bot, charId, state, now)
     local record = party.get(bot, charId, now)
     if record and state.pull and record.pulling == state.pull.mobId then
-        record.pulling = nil
+        record.pulling  = nil
+        record.pullCamp = nil
     end
 
     state.pull = nil
+end
+
+-- Mobs other than the pulled one that are on the puller (adds it picked up
+-- on the way): the first, or nil.
+local function addOnPuller(charId, pulledId)
+    for _, id in ipairs(GetBotPartyAdds and GetBotPartyAdds(charId, 30) or {}) do
+        local mob = GetMobByID(id)
+        local victim = mob and mob:isEngaged() and mob:getTarget()
+        if id ~= pulledId and victim and victim:getID() == charId then
+            return mob
+        end
+    end
+    return nil
 end
 
 -- Per tick for a puller with a pull under way. True = it handled the bot.
@@ -2085,6 +2157,22 @@ function party.pullStep(bot, charId, state, now)
             return false
         end
 
+        -- Something else went for it on the way out: bring that one home
+        -- instead (the party fights at camp, not out here).
+        local add = not onMe and addOnPuller(charId, pull.mobId)
+        if add then
+            local record = party.get(bot, charId, now)
+            pull.mobId, pull.phase, pull.since = add:getID(), 'return', now
+            if record then
+                record.pulling = add:getID()
+            end
+            if bot:isEngaged() then
+                bot:disengage()
+            end
+            WalkBotTo(charId, pull.camp.x, pull.camp.y, pull.camp.z)
+            return true
+        end
+
         if onMe then
             -- Got its attention: stop swinging and bring it home.
             pull.phase, pull.since = 'return', now
@@ -2111,6 +2199,8 @@ function party.pullStep(bot, charId, state, now)
             if not bot:isEngaged() then
                 EngageBotTarget(charId, pull.mobId)
             end
+        elseif xi.worldbots.travel.cover(bot, charId, state, now, pull.mobId) then
+            -- (Sneak / Invisible against what's between it and the target)
         elseif not state.pullWalkAt or now >= state.pullWalkAt + 2 then
             state.pullWalkAt = now
             WalkBotTo(charId, mobPos.x, mobPos.y, mobPos.z)
@@ -2212,7 +2302,7 @@ function party.assistStep(bot, charId, state, now)
     state.nextAssistCheckAt = now + ASSIST_CHECK_SEC
 
     -- A pure caster low on MP rests rather than joining the melee.
-    if xi.worldbots.magic.staysOutOfMelee(bot) then
+    if xi.worldbots.magic.staysOutOfMelee(bot, state) then
         return false
     end
 
@@ -2229,10 +2319,20 @@ function party.assistStep(bot, charId, state, now)
         end
     end
 
-    -- The puller is bringing that one to camp: wait for it here.
+    -- The puller is bringing that one to camp: wait for it here - and
+    -- anything else that went for the puller on the way (it brings those in
+    -- too), unless the puller is in real trouble.
     local record = party.get(bot, charId, now)
     if record and record.pulling == threat.mobId then
         return false
+    end
+    if record and record.pulling and record.leaderId ~= charId then
+        local mob    = GetMobByID(threat.mobId)
+        local victim = mob and mob:isEngaged() and mob:getTarget()
+        local puller = GetPlayerByID(record.leaderId)
+        if victim and victim:getID() == record.leaderId and puller and puller:getHPP() >= PULL_HELP_HPP then
+            return false
+        end
     end
 
     -- Already on a mob that's attacking one of us: carry on (no ping-pong).
@@ -2319,6 +2419,13 @@ function party.step(bot, charId, state, now, moving)
     -- Crafting in town (worldbots_craft.lua): the session runs as its goal
     -- and hands the party goal back when it's over.
     if state.goal and state.goal.kind == 'craft' then
+        return false
+    end
+
+    -- Buying its spells (worldbots_shop.lua): a member finishes the trip,
+    -- then catches the party up ("brb, spells") - not called straight back
+    -- before it reaches the counter. Not a leader: the party needs it.
+    if record.leaderId ~= charId and not bot:isEngaged() and xi.worldbots.shop.onScrollTrip(state, now) then
         return false
     end
 

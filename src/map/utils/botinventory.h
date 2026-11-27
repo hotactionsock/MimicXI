@@ -88,6 +88,12 @@ auto TossBotJunk(uint32 charId, uint32 maxValue, uint8 wantFree) -> uint8;
 // Total vendor value of the bot's sellable loot.
 auto GetBotSellableValue(uint32 charId) -> uint32;
 
+// Gear in its inventory it has no use for - not worn, not one it keeps
+// (isKeeper), and wearable by none of the jobs it has levelled to 10+ - that
+// can change hands (not Rare/Ex, not augmented): what it may give its
+// linkshell's bank (worldbots_lsbank.lua). { itemId, inventory slot }.
+auto GetBotSurplusGear(uint32 charId) -> std::vector<std::pair<uint16, uint8>>;
+
 struct BotSaleResult
 {
     uint8  sold{};
@@ -140,6 +146,7 @@ auto PlanBotGear(uint32 charId, const std::vector<std::pair<std::string, BotGear
 // Puts on a planned set's armour (weapons untouched). Items that have moved or
 // gone since planning are skipped. Returns the number of slots changed.
 auto EquipBotGearSet(uint32 charId, const std::string& name) -> uint8;
+auto GetBotGearSetItems(uint32 charId, const std::string& name) -> std::vector<std::pair<uint8, uint16>>;
 
 // Drops a bot's gear plans (despawn).
 void ForgetBotGear(uint32 charId);

@@ -25,11 +25,13 @@
 
 #include <map/entities/base_entity.h>
 #include <map/entities/battle_entity.h>
+#include <map/entities/char_entity.h>
 #include <map/entities/mob_entity.h>
 
 #include <map/lua/luautils.h>
 
 #include <map/navmesh/navmesh.h>
+#include <map/utils/botutils.h>
 #include <map/zone.h>
 
 namespace pathfind
@@ -48,6 +50,16 @@ auto EntityPathOwner::position() -> position_t&
 auto EntityPathOwner::position() const -> const position_t&
 {
     return entity_->loc.p;
+}
+
+auto EntityPathOwner::wallClearance() const -> float
+{
+    // A world bot: corridors walked down the middle, as a player would, not
+    // skimming the walls round every corner (the shortest path's habit).
+    constexpr float kBotWallClearance = 2.0f;
+
+    const auto* PChar = dynamic_cast<const CCharEntity*>(entity_);
+    return botutils::IsBotEntity(PChar) ? kBotWallClearance : 0.0f;
 }
 
 auto EntityPathOwner::navMesh() -> NavMesh&

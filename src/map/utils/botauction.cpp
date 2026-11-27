@@ -418,11 +418,14 @@ auto GetBotAuctionMarket(uint32 charId, uint16 itemId, bool stack) -> BotAuction
         }
     }
 
+    // Real sales only (2026-11-26): the seeded history is dated in the
+    // future (2099), so "the last 25 sales" were always those - the market
+    // could never move. It's kept apart as a fallback (seedMedian).
     {
         std::vector<uint32> prices;
         const auto rset = db::preparedStmt("SELECT sale, sell_date FROM auction_house WHERE itemid = ? AND stack = ? AND sale > 0 AND sell_date >= ? "
-                                           "ORDER BY sell_date DESC LIMIT 25",
-                                           itemId, stack, now - kMonthSec);
+                                           "AND sell_date <= ? ORDER BY sell_date DESC LIMIT 25",
+                                           itemId, stack, now - kMonthSec, now);
         FOR_DB_MULTIPLE_RESULTS(rset)
         {
             prices.push_back(rset->get<uint32>("sale"));
@@ -434,6 +437,22 @@ auto GetBotAuctionMarket(uint32 charId, uint16 itemId, bool stack) -> BotAuction
             std::sort(prices.begin(), prices.end());
             market.median       = prices[prices.size() / 2];
             market.historyCount = static_cast<uint32>(prices.size());
+        }
+    }
+
+    {
+        std::vector<uint32> seeded;
+        const auto rset = db::preparedStmt("SELECT sale FROM auction_house WHERE itemid = ? AND stack = ? AND sale > 0 AND sell_date > ? LIMIT 25",
+                                           itemId, stack, now);
+        FOR_DB_MULTIPLE_RESULTS(rset)
+        {
+            seeded.push_back(rset->get<uint32>("sale"));
+        }
+
+        if (!seeded.empty())
+        {
+            std::sort(seeded.begin(), seeded.end());
+            market.seedMedian = seeded[seeded.size() / 2];
         }
     }
 

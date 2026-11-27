@@ -390,7 +390,16 @@ auto CPathFind::FindPathInternal(const position_t& start, const position_t& end)
     }
 
     const pathfind::NavPathBuilder builder{ navMesh() };
-    auto                           built = builder.findPath(start, end);
+    const float                    clearance = owner_->wallClearance();
+    if (clearance > 0.0f)
+    {
+        navMesh().setWallClearance(clearance);
+    }
+    auto built = builder.findPath(start, end);
+    if (clearance > 0.0f)
+    {
+        navMesh().setWallClearance(0.0f);
+    }
 
     if (!built)
     {

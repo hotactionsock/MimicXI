@@ -73,6 +73,7 @@
 #include "utils/botjobs.h"
 #include "utils/botlog.h"
 #include "utils/botmemory.h"
+#include "utils/botstory.h"
 #include "utils/botnm.h"
 #include "utils/botparty.h"
 #include "utils/botutils.h"
@@ -415,6 +416,7 @@ void init(IPP mapIPP, bool isRunningInCI)
     lua.set_function("SetBotAuctionPrice", &luautils::SetBotAuctionPrice);
     lua.set_function("ClearBotAuctionPrice", &luautils::ClearBotAuctionPrice);
     lua.set_function("GetBotSellableValue", &luautils::GetBotSellableValue);
+    lua.set_function("GetBotSurplusGear", &luautils::GetBotSurplusGear);
     lua.set_function("SellBotItems", &luautils::SellBotItems);
     lua.set_function("GetBotVendors", &luautils::GetBotVendors);
     lua.set_function("UseBotWeaponSkill", &luautils::UseBotWeaponSkill);
@@ -435,6 +437,7 @@ void init(IPP mapIPP, bool isRunningInCI)
     lua.set_function("SetBotTrickAttack", &luautils::SetBotTrickAttack);
     lua.set_function("IsBotCasting", &luautils::IsBotCasting);
     lua.set_function("ScanBotThreats", &luautils::ScanBotThreats);
+    lua.set_function("ScanBotDangers", &luautils::ScanBotDangers);
     lua.set_function("UseBotItem", &luautils::UseBotItem);
     lua.set_function("BotHasItem", &luautils::BotHasItem);
     lua.set_function("StopBot", &luautils::StopBot);
@@ -447,6 +450,7 @@ void init(IPP mapIPP, bool isRunningInCI)
     lua.set_function("GetBotPopulation", &luautils::GetBotPopulation);
     lua.set_function("PlanBotGear", &luautils::PlanBotGear);
     lua.set_function("EquipBotGearSet", &luautils::EquipBotGearSet);
+    lua.set_function("GetBotGearSetItems", &luautils::GetBotGearSetItems);
     lua.set_function("GetBotJobInfo", &luautils::GetBotJobInfo);
     lua.set_function("UnlockBotJob", &luautils::UnlockBotJob);
     lua.set_function("GetBotMerits", &luautils::GetBotMerits);
@@ -466,6 +470,15 @@ void init(IPP mapIPP, bool isRunningInCI)
     lua.set_function("GetBotShops", &luautils::GetBotShops);
     lua.set_function("GetBotMemory", &luautils::GetBotMemory);
     lua.set_function("RecordBotDeath", &luautils::RecordBotDeath);
+    lua.set_function("RememberBotStory", &luautils::RememberBotStory);
+    lua.set_function("GetBotStoryMemories", &luautils::GetBotStoryMemories);
+    lua.set_function("GetBotStoryRememberedBy", &luautils::GetBotStoryRememberedBy);
+    lua.set_function("DecayBotStoryMemories", &luautils::DecayBotStoryMemories);
+    lua.set_function("SetBotDesire", &luautils::SetBotDesire);
+    lua.set_function("GetBotDesires", &luautils::GetBotDesires);
+    lua.set_function("StartBotThread", &luautils::StartBotThread);
+    lua.set_function("UpdateBotThread", &luautils::UpdateBotThread);
+    lua.set_function("GetBotThreads", &luautils::GetBotThreads);
     lua.set_function("RecordBotSuccess", &luautils::RecordBotSuccess);
     lua.set_function("GetBotNMTargets", &luautils::GetBotNMTargets);
     lua.set_function("GetBotNMTarget", &luautils::GetBotNMTarget);
@@ -502,6 +515,8 @@ void init(IPP mapIPP, bool isRunningInCI)
     lua.set_function("SetBotLevelSync", &luautils::SetBotLevelSync);
     lua.set_function("CreateBotLinkshell", &luautils::CreateBotLinkshell);
     lua.set_function("EnsureBotLinkpearl", &luautils::EnsureBotLinkpearl);
+    lua.set_function("CreateBotLinkshellIn", &luautils::CreateBotLinkshellIn);
+    lua.set_function("EnsureBotLinkpearlIn", &luautils::EnsureBotLinkpearlIn);
     lua.set_function("RemoveBotLinkshellItems", &luautils::RemoveBotLinkshellItems);
     lua.set_function("BreakBotLinkshell", &luautils::BreakBotLinkshell);
     lua.set_function("GetBotTrueLevel", &luautils::GetBotTrueLevel);
@@ -3246,6 +3261,7 @@ sol::table GetBotAuctionMarket(uint32 charId, uint16 itemId, bool stack)
     table["sales7d"]      = m.sales7d;
     table["median"]       = m.median;
     table["historyCount"] = m.historyCount;
+    table["seedMedian"]   = m.seedMedian;
     table["vendorPrice"]  = m.vendorPrice;
     return table;
 }
@@ -3544,6 +3560,18 @@ void ClearBotAuctionPrice(uint16 itemId)
     botutils::ClearBotAuctionPrice(itemId);
 }
 
+// { { itemId, slot } }: gear it can give its linkshell's bank (botinventory.h).
+sol::table GetBotSurplusGear(uint32 charId)
+{
+    TracyZoneScoped;
+    auto table = lua.create_table();
+    for (const auto& [itemId, slot] : botutils::GetBotSurplusGear(charId))
+    {
+        table.add(lua.create_table_with("itemId", itemId, "slot", slot));
+    }
+    return table;
+}
+
 uint32 GetBotSellableValue(uint32 charId)
 {
     TracyZoneScoped;
@@ -3821,6 +3849,35 @@ sol::table ScanBotThreats(uint32 charId, float radius, sol::optional<uint8> part
     return table;
 }
 
+// ScanBotThreats plus prey: every mob around that would aggro the bot, with
+// { ..., prey, links, nm } - see botutils::ScanBotDangers.
+sol::table ScanBotDangers(uint32 charId, float radius, sol::optional<uint8> partySize, sol::optional<uint32> excludeId)
+{
+    TracyZoneScoped;
+
+    auto table = lua.create_table();
+    for (const auto& danger : botutils::ScanBotDangers(charId, radius, partySize.value_or(1), excludeId.value_or(0)))
+    {
+        auto row             = lua.create_table();
+        row["mobId"]         = danger.mobId;
+        row["x"]             = danger.pos.x;
+        row["y"]             = danger.pos.y;
+        row["z"]             = danger.pos.z;
+        row["distance"]      = danger.distance;
+        row["sight"]         = danger.sight;
+        row["sound"]         = danger.sound;
+        row["trueDetection"] = danger.trueDetection;
+        row["sightRange"]    = danger.sightRange;
+        row["soundRange"]    = danger.soundRange;
+        row["prey"]          = danger.prey;
+        row["links"]         = danger.links;
+        row["nm"]            = danger.nm;
+        table.add(row);
+    }
+
+    return table;
+}
+
 bool UseBotItem(uint32 charId, uint16 itemId)
 {
     TracyZoneScoped;
@@ -3953,6 +4010,16 @@ uint8 PlanBotGear(uint32 charId, sol::table sets, std::string const& weaponSet)
     }
 
     return botutils::PlanBotGear(charId, parsed, weaponSet);
+}
+
+sol::table GetBotGearSetItems(uint32 charId, std::string const& name)
+{
+    auto table = lua.create_table();
+    for (const auto& [slot, itemId] : botutils::GetBotGearSetItems(charId, name))
+    {
+        table[slot] = itemId;
+    }
+    return table;
 }
 
 uint8 EquipBotGearSet(uint32 charId, std::string const& name)
@@ -4399,6 +4466,94 @@ sol::table GetBotMemory(uint32 charId, uint8 kind, uint32 ref)
     return t;
 }
 
+// ---- Storylines (botstory.h, scripts/globals/worldbots_story.lua) ------------
+
+auto RememberBotStory(uint32 charId, uint8 kind, uint32 ref, std::string const& tag, float delta) -> float
+{
+    TracyZoneScoped;
+    return botutils::RememberBotStory(charId, kind, ref, tag, delta, 0);
+}
+
+auto GetBotStoryMemories(uint32 charId, uint8 kind, uint32 ref) -> sol::table
+{
+    TracyZoneScoped;
+    auto out = lua.create_table();
+    for (const auto& m : botutils::GetBotStoryMemories(charId, kind, ref))
+    {
+        out.add(lua.create_table_with("kind", m.kind, "ref", m.ref, "tag", m.tag, "weight", m.weight, "ts", m.ts));
+    }
+    return out;
+}
+
+auto GetBotStoryRememberedBy(uint8 kind, uint32 ref, std::string const& tag) -> sol::table
+{
+    TracyZoneScoped;
+    auto out = lua.create_table();
+    for (const auto& [charId, weight] : botutils::GetBotStoryRememberedBy(kind, ref, tag))
+    {
+        out.add(lua.create_table_with("charId", charId, "weight", weight));
+    }
+    return out;
+}
+
+void DecayBotStoryMemories(float factor, float minWeight)
+{
+    TracyZoneScoped;
+    botutils::DecayBotStoryMemories(factor, minWeight);
+}
+
+void SetBotDesire(uint32 charId, std::string const& kind, std::string const& target, float strength)
+{
+    TracyZoneScoped;
+    botutils::SetBotDesire(charId, kind, target, strength);
+}
+
+auto GetBotDesires(uint32 charId) -> sol::table
+{
+    TracyZoneScoped;
+    auto out = lua.create_table();
+    for (const auto& d : botutils::GetBotDesires(charId))
+    {
+        out.add(lua.create_table_with("kind", d.kind, "target", d.target, "strength", d.strength, "since", d.since));
+    }
+    return out;
+}
+
+auto StartBotThread(std::string const& kind, uint32 owner, std::string const& cast, std::string const& stage, std::string const& title, std::string const& data) -> uint32
+{
+    TracyZoneScoped;
+    return botutils::StartBotThread(kind, owner, cast, stage, title, data);
+}
+
+void UpdateBotThread(uint32 id, std::string const& stage, std::string const& title, std::string const& data, uint32 ended, std::string const& outcome)
+{
+    TracyZoneScoped;
+    botutils::UpdateBotThread(id, stage, title, data, ended, outcome);
+}
+
+auto GetBotThreads(uint32 charId, bool openOnly, uint16 limit) -> sol::table
+{
+    TracyZoneScoped;
+    auto out = lua.create_table();
+    for (const auto& t : botutils::GetBotThreads(charId, openOnly, limit))
+    {
+        auto row       = lua.create_table();
+        row["id"]      = t.id;
+        row["kind"]    = t.kind;
+        row["owner"]   = t.owner;
+        row["cast"]    = t.cast;
+        row["stage"]   = t.stage;
+        row["title"]   = t.title;
+        row["data"]    = t.data;
+        row["started"] = t.started;
+        row["updated"] = t.updated;
+        row["ended"]   = t.ended;
+        row["outcome"] = t.outcome;
+        out.add(row);
+    }
+    return out;
+}
+
 void RecordBotDeath(uint32 charId, uint8 kind, uint32 ref, uint8 level)
 {
     TracyZoneScoped;
@@ -4686,6 +4841,20 @@ uint32 CreateBotLinkshell(uint32 leaderId, std::string const& name, uint16 color
 {
     TracyZoneScoped;
     return botutils::CreateBotLinkshell(leaderId, name, color);
+}
+
+// The same, in a chosen linkshell slot (1 or 2): endgame shells in 1, social
+// ones in 2 (worldbots_linkshell.lua).
+uint32 CreateBotLinkshellIn(uint32 leaderId, std::string const& name, uint16 color, uint8 lsNum)
+{
+    TracyZoneScoped;
+    return botutils::CreateBotLinkshell(leaderId, name, color, lsNum == 2 ? 2 : 1);
+}
+
+bool EnsureBotLinkpearlIn(uint32 charId, uint32 lsid, uint8 lsNum)
+{
+    TracyZoneScoped;
+    return botutils::EnsureBotLinkpearl(charId, lsid, lsNum == 2 ? 2 : 1);
 }
 
 bool EnsureBotLinkpearl(uint32 charId, uint32 lsid)

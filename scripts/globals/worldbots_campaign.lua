@@ -88,6 +88,8 @@ campaign.NM    = 3
 campaign.ZONE  = 4
 campaign.TREASURE = 5
 campaign.FARM     = 6
+campaign.STORY    = 7 -- (asked for 2026-11-26: the sponsor picks which story - nation / Zilart / CoP / ToAU / quests)
+local STORY_MAX   = 10
 local FARM_LEVEL_OVER = 3 -- a farm (or wish) waits until the monster is at most this far above it
 campaign.CASKET_ZONE_BIAS = 0.15 -- a treasure hunt rates zones without caskets this much as much
 
@@ -103,8 +105,40 @@ local DROP_GRADE   = { [1] = 1, [2] = 2, [4] = 3 }
 campaign.SPONSOR = 1
 campaign.VOTE    = 2
 campaign.GM      = 3
+campaign.SELF    = 4 -- its own upgrade plan (the website's upgrade planner: WB_A<i>_ITEM/_MOB)
 
-local KIND_NAMES = { 'level', 'craft', 'nm', 'zone', 'treasure', 'farm' }
+-- Its own upgrades (asked for 2026-11-25: "bots should look at WS/Idle/TP sets
+-- and plan to upgrade their sets - easiest first"): the website's upgrade
+-- planner (tools/web_creator/upgrade_planner.py) leaves up to SELF_MAX
+-- farm targets (WB_A<i>_ITEM/_MOB) - taken on one at a time when it has
+-- nothing its sponsor asked for, isn't in a party or an event, and hasn't done
+-- one for SELF_REST_SEC; each for SELF_CAP_SEC of play at most.
+local SELF_MAX       = 3
+local SELF_CAP_SEC   = 2 * 60 * 60
+local SELF_REST_SEC  = 3 * 60 * 60
+local SELF_MIN_LEVEL = 30
+
+-- The Sky's prep (asked for 2026-11-25: "loosen farm, ask them to bring
+-- more party members for pop item farms" - "for all 4 sky gods"): what a
+-- member after a God's drops goes and gets for its linkshell, with free 75s
+-- from it along (SKY_PARTY_MAX in all; SKY_PARTY_MIN before it starts):
+--   Byakko  Chunk of Diorite - a farm, the Aura Statues (Lv 81-84; for Ullikummi)
+--   Genbu   Ro'Maeve Spring Water - a farm, the Aura Pots (for the Ollas)
+--   Seiryu  Gem of the East - an NM hunt: Steam Cleaner, brought up by
+--           killing the Detectors (its placeholders: endgame.NMS phIds)
+--   Suzaku  Gem of the South - an NM hunt: Brigandish Blade, popped with a
+--           Curtana it picks up first (worldbots_nm.lua 'fetch')
+-- (Mother Globe and Faust, the other two stones, are on timers: the
+-- linkshell's events.) Monsters up to SKY_FARM_OVER above it, with its
+-- party; done when anyone in the party has the item; the party let go then.
+local SKY_FARM_ITEMS  = { [2388] = 'Chunk of Diorite', [1195] = "Ro'Maeve Spring Water", [1418] = 'Gem of the East', [1420] = 'Gem of the South' }
+local SKY_FARM_OVER   = 9 -- (Aura Statues: 81-84)
+local SKY_PARTY_MIN   = 3
+local SKY_PARTY_MAX   = 6
+local SKY_MIN_LEVEL   = 75
+local SKY_RECRUIT_SEC = 120
+
+local KIND_NAMES = { 'level', 'craft', 'nm', 'zone', 'treasure', 'farm', 'story' }
 
 local CRAFTS =
 {
@@ -170,7 +204,7 @@ end
 -- The bot's campaign, or nil.
 function campaign.get(bot)
     local kind = bot:getCharVar('WB_C_KIND')
-    if kind < 1 or kind > 6 then
+    if kind < 1 or kind > 7 then
         return nil
     end
 
@@ -210,6 +244,9 @@ function campaign.describe(c)
         return string.format('beat %d notorious monster%s', c.b, c.b == 1 and '' or 's')
     elseif c.kind == campaign.TREASURE then
         return string.format('open %d %s%s', c.b, GRADE_TEXT[c.a] or 'treasure casket', c.b == 1 and '' or 's')
+    elseif c.kind == campaign.STORY then
+        local Q = xi.worldbots.quests
+        return string.format('complete %d %s', c.b, Q and Q.CATEGORY_TEXT[c.a] or 'missions')
     elseif c.kind == campaign.FARM then
         local item = c.item > 0 and GetReadOnlyItem(c.item)
         local itemText = item and xi.worldbots.log.humanName(item:getName()) or 'an item'
@@ -231,7 +268,7 @@ function campaign.progress(bot, c)
         local s = skills[c.a - 48]
         local level = s and math.floor(s.level) or 0
         return level, c.b, level >= c.b
-    elseif c.kind == campaign.NM or c.kind == campaign.TREASURE or c.kind == campaign.FARM then
+    elseif c.kind == campaign.NM or c.kind == campaign.TREASURE or c.kind == campaign.FARM or c.kind == campaign.STORY then
         return c.prog, c.b, c.prog >= c.b
     else
         return math.floor(c.prog / 3600), c.b, c.prog >= c.b * 3600
@@ -341,9 +378,31 @@ function campaign.validate(bot, kindName, arg1, arg2, arg3)
             return nil, 'no such item: ' .. tostring(arg3)
         end
         return campaign.FARM, mobId, count, itemId
+    elseif kindName == 'story' then
+        -- story <nation|zilart|cop|toau|quests> <count>
+        local Q = xi.worldbots.quests
+        local cat = nil
+        for i, key in ipairs(Q and Q.CATEGORIES or {}) do
+            if key == string.lower(tostring(arg1)) or tostring(i) == tostring(arg1) then
+                cat = i
+            end
+        end
+        if cat == nil then
+            return nil, 'the story is nation, zilart, cop, toau or quests'
+        end
+        local count = tonumber(arg2)
+        count = count and math.floor(count)
+        if count == nil or count < 1 or count > STORY_MAX then
+            return nil, string.format('the count must be 1..%d', STORY_MAX)
+        end
+        local why = bot and Q.storyBlocked(bot, Q.CATEGORIES[cat])
+        if why then
+            return nil, why
+        end
+        return campaign.STORY, cat, count
     end
 
-    return nil, 'campaigns are: level <job> <level>, craft <craft> <level>, nm <count> [mobid], zone <zoneid> <hours>, treasure <count> [any|locked|gold], farm <count> <mobid> <itemid>'
+    return nil, 'campaigns are: level <job> <level>, craft <craft> <level>, nm <count> [mobid], zone <zoneid> <hours>, treasure <count> [any|locked|gold], farm <count> <mobid> <itemid>, story <nation|zilart|cop|toau|quests> <count>'
 end
 
 -- Who to credit in the public log - a role, never an account name (the
@@ -430,6 +489,10 @@ function campaign.finish(bot, outcome, byName, noAdvance)
     elseif outcome == 'expired' then
         local current, target = campaign.progress(bot, c)
         message = string.format('%s ran out of time on their campaign to %s (%d of %d)', bot:getName(), text, current, target)
+    elseif outcome == 'blocked' then
+        -- (a story campaign that can't go on: byName carries why)
+        local current, target = campaign.progress(bot, c)
+        message = string.format('%s stopped their campaign to %s at %d of %d - %s', bot:getName(), text, current, target, tostring(byName))
     else
         message = string.format('%s\'s campaign to %s was called off%s', bot:getName(), text, credit(byName) and (' by ' .. credit(byName)) or '')
     end
@@ -437,6 +500,15 @@ function campaign.finish(bot, outcome, byName, noAdvance)
     xi.worldbots.log.event(bot, outcome == 'done' and xi.worldbots.log.MILESTONE or xi.worldbots.log.NOTABLE, 'campaign', outcome, message,
         { kind = KIND_NAMES[c.kind], a = c.a, b = c.b, hours = math.floor(c.time / 3600) })
     clearVars(bot)
+
+    -- A Sky farm's helpers: thanked and let go.
+    if campaign.isSkyFarm(c) and bot:getPartySize() > 1 and xi.worldbots.party.isLeader(bot, bot:getID(), GetSystemTime()) then
+        for _, m in ipairs(GetBotParty(bot:getID()) or {}) do
+            if m.isBot and m.charId ~= bot:getID() then
+                LeaveBotParty(m.charId)
+            end
+        end
+    end
 
     -- A wish it ran out of time on goes to the back of the list (the next
     -- one gets a turn).
@@ -461,7 +533,7 @@ function campaign.queue(bot)
     local list = {}
     for i = 1, QUEUE_MAX do
         local kind = bot:getCharVar('WB_CQ' .. i .. '_KIND')
-        if kind >= 1 and kind <= 6 then
+        if kind >= 1 and kind <= 7 then
             table.insert(list, { kind = kind, a = bot:getCharVar('WB_CQ' .. i .. '_A'), b = bot:getCharVar('WB_CQ' .. i .. '_B'),
                                  item = bot:getCharVar('WB_CQ' .. i .. '_ITEM'), src = bot:getCharVar('WB_CQ' .. i .. '_SRC') })
         end
@@ -610,6 +682,43 @@ function campaign.advance(bot)
         end
     end
 
+    return campaign.selfUpgrade(bot)
+end
+
+-- Its own upgrade plan's next farm target (see SELF_MAX): nothing its sponsor
+-- asked for is waiting (the caller has checked), so if it's free - not in a
+-- party or an event, rested since the last one - the first it can take on.
+function campaign.selfUpgrade(bot)
+    local now = GetSystemTime()
+    if
+        bot:getMainLvl() < SELF_MIN_LEVEL or
+        bot:getPartySize() > 1 or
+        now < bot:getCharVar('WB_A_NEXT') or
+        -- (endgame access comes first: its next rank / Zilart / Promathia mission - worldbots_quests.lua)
+        (xi.worldbots.quests and select(2, xi.worldbots.quests.access(bot)) ~= nil) or
+        (xi.worldbots.endgame and xi.worldbots.endgame.busy and xi.worldbots.endgame.busy(bot:getID()))
+    then
+        return false
+    end
+
+    for i = 1, SELF_MAX do
+        local item, mobId = bot:getCharVar('WB_A' .. i .. '_ITEM'), bot:getCharVar('WB_A' .. i .. '_MOB')
+        local mob = item > 0 and GetMobByID(mobId)
+        if mob and bot:getItemCount(item) == 0 and not (SKY_FARM_ITEMS[item] and campaign.shellHolds(bot, item)) and
+           not (xi.worldbots.quests and not xi.worldbots.quests.mayEnter(bot, mob:getZoneID())) then
+            local kind = wishKind(mobId) == 'nm' and 'nm' or 'farm'
+            local over = SKY_FARM_ITEMS[item] and bot:getMainLvl() >= SKY_MIN_LEVEL and SKY_FARM_OVER or FARM_LEVEL_OVER
+            local ok = kind == 'nm' and campaign.validate(bot, 'nm', 1, mobId, item) or
+                (kind == 'farm' and mob:getMainLvl() <= bot:getMainLvl() + over)
+            if ok then
+                bot:setCharVar('WB_A' .. i .. '_ITEM', 0) -- (one go each: the planner hands it back if still worth it)
+                bot:setCharVar('WB_A_NEXT', now + SELF_REST_SEC)
+                campaign.start(bot, kind == 'nm' and campaign.NM or campaign.FARM, mobId, 1, campaign.SELF, nil, item, true)
+                return true
+            end
+        end
+    end
+
     return false
 end
 
@@ -622,7 +731,118 @@ end
 -- drag it off to the leader's camp), crafting sessions only for a crafting one.
 function campaign.allowsParty(bot)
     local c = campaign.get(bot)
-    return c == nil or c.kind == campaign.LEVEL or c.kind == campaign.TREASURE
+    return c == nil or c.kind == campaign.LEVEL or c.kind == campaign.TREASURE or campaign.isSkyFarm(c)
+end
+
+-- A farm or hunt for one of the Sky's pop items (SKY_FARM_ITEMS)?
+function campaign.isSkyFarm(c)
+    return c ~= nil and (c.kind == campaign.FARM or c.kind == campaign.NM) and SKY_FARM_ITEMS[c.item] ~= nil
+end
+
+-- Does anyone in its party (it too) hold the item?
+local function partyHolds(bot, itemId)
+    if bot:getItemCount(itemId) > 0 then
+        return true
+    end
+    for _, m in ipairs(GetBotParty(bot:getID()) or {}) do
+        local b = m.isBot and GetPlayerByID(m.charId)
+        if b and b:getItemCount(itemId) > 0 then
+            return true
+        end
+    end
+    return false
+end
+
+-- Its endgame linkshell has one already (no need to get another)?
+function campaign.shellHolds(bot, itemId)
+    local lsId = xi.worldbots.linkshell.endgameOf(bot:getID())
+    local info = lsId > 0 and xi.worldbots.linkshell.endgameInfo(lsId)
+    for _, id in ipairs(info and info.members or {}) do
+        local b = GetPlayerByID(id)
+        if b and b:getItemCount(itemId) > 0 then
+            return true
+        end
+    end
+    return false
+end
+
+-- The Sky NM entry (worldbots_endgame.lua) for a mob, if it is one.
+local function skyDefFor(mobId)
+    for _, def in ipairs(xi.worldbots.endgame and xi.worldbots.endgame.NMS or {}) do
+        if def.sky then
+            local ok, id = pcall(function() return def.mobId or zones[xi.zone[def.zone]].mob[def.mob] end)
+            if ok and id == mobId then
+                return def
+            end
+        end
+    end
+    return nil
+end
+
+-- How far above it a farm's monster may be: a Sky farm with its party, more.
+local function farmOver(bot, c)
+    if campaign.isSkyFarm(c) and bot:getPartySize() >= SKY_PARTY_MIN then
+        return SKY_FARM_OVER
+    end
+    return FARM_LEVEL_OVER + 2
+end
+
+-- Free 75s from its endgame linkshell asked along for a Sky farm (while it's
+-- on its own; every SKY_RECRUIT_SEC at most): no campaign of their own, not
+-- in a party, an event or a battlefield, not hired, crafting or banned.
+local function recruitSkyParty(bot, charId, state, now, c)
+    if now < (state.skyRecruitAt or 0) or bot:getPartySize() > 1 then
+        return
+    end
+    state.skyRecruitAt = now + SKY_RECRUIT_SEC
+    local lsId = xi.worldbots.linkshell.endgameOf(charId)
+    local info = lsId > 0 and xi.worldbots.linkshell.endgameInfo(lsId)
+    if not info then
+        return
+    end
+
+    local picked, names = {}, {}
+    local farmMob  = GetMobByID(c.a)
+    local farmZone = farmMob and farmMob:getZoneID()
+    for _, id in ipairs(info.members or {}) do
+        if #picked + 1 >= SKY_PARTY_MAX then
+            break
+        end
+        local m  = id ~= charId and IsBotCharacter(id) and GetPlayerByID(id)
+        local st = m and xi.worldbots.internal.getState(id, now)
+        if
+            st and not m:isDead() and m:getMainLvl() >= SKY_MIN_LEVEL and m:getPartySize() <= 1 and
+            campaign.get(m) == nil and not campaign.bans(charId, id) and
+            not (farmZone and xi.worldbots.quests and not xi.worldbots.quests.mayEnter(m, farmZone)) and
+            not (xi.worldbots.endgame and xi.worldbots.endgame.busy and xi.worldbots.endgame.busy(id)) and
+            not (xi.worldbots.bcnm and xi.worldbots.bcnm.busy(id)) and
+            not xi.worldbots.hire.isHired(st) and not (st.goal and st.goal.kind == 'craft') and
+            now >= (st.noPartyUntil or 0)
+        then
+            table.insert(picked, id)
+            table.insert(names, m:getName())
+        end
+    end
+    if #picked + 1 < SKY_PARTY_MIN then
+        return -- (not enough of them free: on its own for now - asked again later)
+    end
+
+    xi.worldbots.party.stopSeeking(charId)
+    FormBotParty(charId, picked)
+    local ids = { charId }
+    for _, id in ipairs(picked) do
+        table.insert(ids, id)
+        local st = xi.worldbots.internal.getState(id, now)
+        if st then
+            st.goal, st.nextGoalCheckAt = nil, nil -- (re-plan: with the party now)
+        end
+    end
+    if xi.worldbots.party.refreshFromEngine then
+        xi.worldbots.party.refreshFromEngine(ids, now)
+    end
+    xi.worldbots.log.event(bot, xi.worldbots.log.NOTABLE, 'campaign', 'sky_party',
+        string.format('%s asked %s from %s to help farm %s', bot:getName(), table.concat(names, ', '), info.name, SKY_FARM_ITEMS[c.item]),
+        { item_id = c.item, members = #picked, ls = lsId })
 end
 
 -- Free to go and mentor someone (worldbots_mentor.lua, and a capped bot's
@@ -741,6 +961,11 @@ function campaign.enforceFocus(bot, charId, now)
     if xi.worldbots.endgame and xi.worldbots.endgame.eventOf and xi.worldbots.endgame.eventOf(charId) then
         return
     end
+    -- In a battlefield run (a story campaign's mission battlefield, with its
+    -- party): that party is the run's.
+    if xi.worldbots.bcnm and xi.worldbots.bcnm.busy(charId) then
+        return
+    end
 
     local party = xi.worldbots.party
     party.stopSeeking(charId)
@@ -807,6 +1032,9 @@ function campaign.tick(bot, charId, state, now)
     -- so selling one doesn't undo the progress).
     if (c.kind == campaign.NM or c.kind == campaign.FARM) and c.item > 0 then
         local gained = math.max(0, bot:getItemCount(c.item) - c.item0)
+        if campaign.isSkyFarm(c) and gained == 0 and partyHolds(bot, c.item) then
+            gained = 1 -- (a Sky item: whoever in the party won it - it's the linkshell's)
+        end
         if gained > c.prog then
             c.prog = gained
             bot:setCharVar('WB_C_PROG', c.prog)
@@ -816,8 +1044,18 @@ function campaign.tick(bot, charId, state, now)
     local _, _, done = campaign.progress(bot, c)
     if done then
         campaign.finish(bot, 'done')
-    elseif c.time >= CAP_ONLINE_SEC then
+    elseif c.time >= (c.src == campaign.SELF and SELF_CAP_SEC or CAP_ONLINE_SEC) then
         campaign.finish(bot, 'expired')
+    end
+end
+
+-- A quest or mission completed (worldbots_quests.lua finish): one more for a
+-- story campaign in that category.
+function campaign.onStoryDone(bot, cat)
+    local c = campaign.get(bot)
+    local Q = xi.worldbots.quests
+    if c and c.kind == campaign.STORY and Q and Q.CATEGORIES[c.a] == cat then
+        bot:setCharVar('WB_C_PROG', c.prog + 1)
     end
 end
 
@@ -940,7 +1178,22 @@ function campaign.pickGoal(bot, charId, state, zoneId)
 
         return levelGoal(bot, charId, state, zoneId)
     elseif c.kind == campaign.NM then
-        if c.a > 0 then
+        if c.a > 0 and campaign.isSkyFarm(c) then
+            recruitSkyParty(bot, charId, state, now, c)
+            if bot:getPartySize() < SKY_PARTY_MIN then
+                return levelGoal(bot, charId, state, zoneId) -- (waiting for helpers)
+            end
+            local def, opts = skyDefFor(c.a), { endgame = true }
+            if def and def.phIds then
+                opts.phs = {}
+                for _, off in ipairs(def.phIds) do
+                    table.insert(opts.phs, c.a + off)
+                end
+            end
+            if xi.worldbots.nm.campChosen(bot, charId, state, now, c.a, true, opts) then
+                return true
+            end
+        elseif c.a > 0 then
             if xi.worldbots.nm.campChosen(bot, charId, state, now, c.a, true) then
                 return true
             end
@@ -952,11 +1205,28 @@ function campaign.pickGoal(bot, charId, state, zoneId)
     elseif c.kind == campaign.TREASURE then
         -- Levelling (limit points at 75), in a casket zone (campaign.zoneFactor).
         return levelGoal(bot, charId, state, zoneId)
+    elseif c.kind == campaign.STORY then
+        -- Its next trip in that story, no waiting between them; none open
+        -- yet (its level, usually): EXP meanwhile. Blocked for good: done.
+        local Q = xi.worldbots.quests
+        local cat = Q and Q.CATEGORIES[c.a]
+        if cat and bot:getPartySize() <= 1 and Q.consider(bot, charId, state, zoneId, now, cat) then
+            return true
+        end
+        local blocked = cat and not state.questTrip and Q.storyBlocked(bot, cat)
+        if blocked then
+            campaign.finish(bot, 'blocked', blocked)
+            return nil
+        end
+        return levelGoal(bot, charId, state, zoneId)
     elseif c.kind == campaign.FARM then
         -- In the monster's zone, camped by one of them (campaign.farmTarget
         -- picks them out). Too far above it for now: level meanwhile.
+        if campaign.isSkyFarm(c) then
+            recruitSkyParty(bot, charId, state, now, c)
+        end
         local mob = GetMobByID(c.a)
-        if mob == nil or mob:getMainLvl() > bot:getMainLvl() + FARM_LEVEL_OVER + 2 then
+        if mob == nil or mob:getMainLvl() > bot:getMainLvl() + farmOver(bot, c) then
             return levelGoal(bot, charId, state, zoneId)
         end
         if not levelGoal(bot, charId, state, zoneId, mob:getZoneID()) then
@@ -978,13 +1248,14 @@ function campaign.farmTarget(bot, charId, state)
     if farm == nil or bot:getZoneID() ~= farm.zoneId then
         return nil
     end
+    local over = farmOver(bot, campaign.get(bot))
     local zone = bot:getZone()
     local list = zone and zone:queryEntitiesByName(farm.name) or {}
     local best, bestDist = nil, math.huge
     local x, y, z = bot:getXPos(), bot:getYPos(), bot:getZPos()
     for _, mob in ipairs(list) do
         if mob:isMob() and mob:isSpawned() and not mob:isDead() and not mob:isEngaged() and
-           mob:getMainLvl() <= bot:getMainLvl() + FARM_LEVEL_OVER + 2 then
+           mob:getMainLvl() <= bot:getMainLvl() + over then
             local dx, dy, dz = mob:getXPos() - x, mob:getYPos() - y, mob:getZPos() - z
             local d = math.sqrt(dx * dx + dy * dy + dz * dz)
             if d < bestDist then

@@ -54,6 +54,11 @@ xi.worldbots.ah = xi.worldbots.ah or {}
 
 local ah = xi.worldbots.ah
 
+-- (the crafters' order board - loaded here too, so it's there before a restart)
+if xi.worldbots.orders == nil or xi.worldbots.orders.visit == nil then
+    pcall(require, 'scripts/globals/worldbots_orders')
+end
+
 local AH_MIN_LEVEL       = 10
 local VISIT_MIN_SEC      = 60 * 60      -- between AH trips
 local VISIT_MAX_SEC      = 2 * 60 * 60
@@ -96,6 +101,19 @@ local COMMODITY_CAP_STACK  = 20
 local COMMODITY_BOT_CAP    = 18
 local COMMODITY_PER_BOT    = 3
 local CRAFTER_KEEPS_STACKS = 2
+
+-- Supply and demand (2026-11-26: "bots should also be able to dictate the
+-- economy... items should fluctuate as need and demand dictate including
+-- materials"): the going rate is moved by how fast an item sells against how
+-- much is up - (sales this week + 1) / (listed + 1), to the DEMAND_EXPONENT -
+-- within [DEMAND_MIN, DEMAND_MAX]; each recent time it failed to sell takes a
+-- little more off; it only undercuts when someone else is selling it too;
+-- and crafted goods never go below what they cost to make, plus a margin.
+local DEMAND_EXPONENT    = 0.25
+local DEMAND_MIN         = 0.75
+local DEMAND_MAX         = 1.4
+local FAIL_DISCOUNT      = 0.92         -- x this per recent fail
+local CRAFT_MARGIN       = 1.15         -- crafted: at least materials x this
 
 -- Failing to sell
 local GIVE_UP_FAILS      = 3
@@ -151,6 +169,11 @@ local function referencePrice(market, start, stack)
         return estimate, true
     end
 
+    -- (the seeded history - sql/auction_house.sql - is a better start than
+    -- the estimate, until real sales say otherwise)
+    if (market.seedMedian or 0) > 0 then
+        estimate = market.seedMedian
+    end
     estimate = math.max(estimate, stack and MIN_STACK_PRICE or MIN_SINGLE_PRICE)
     if market.historyCount >= HISTORY_TRUSTED then
         return market.median, false
@@ -168,13 +191,27 @@ local function priceBand(market, reference, stack)
     return floor, ceiling
 end
 
--- What to ask: the going rate, or a small undercut of the cheapest listing -
--- within the band. nil = the market is below its floor right now; wait.
-local function askingPrice(market, reference, stack)
-    local floor, ceiling = priceBand(market, reference, stack)
-    local target = reference
+-- The going rate moved by supply and demand (see DEMAND_*), and down a
+-- little for each recent fail.
+local function demandFactor(market)
+    local ratio = (market.sales7d + 1) / (market.listings + 1)
+    return math.max(DEMAND_MIN, math.min(DEMAND_MAX, ratio ^ DEMAND_EXPONENT))
+end
 
-    if market.lowest > 0 and not market.lowestIsMine then
+-- What to ask: the going rate as demand moves it - undercutting the cheapest
+-- listing only when others are selling it too - within the band; never below
+-- costFloor (a crafted item's materials). nil = the market is below its floor
+-- right now; wait.
+local function askingPrice(market, reference, stack, failCount, costFloor)
+    local moved = math.floor(reference * demandFactor(market) * FAIL_DISCOUNT ^ math.min(failCount or 0, 4))
+    local floor, ceiling = priceBand(market, moved, stack)
+    if costFloor and costFloor > floor then
+        floor   = costFloor
+        ceiling = math.max(ceiling, floor)
+    end
+    local target = moved
+
+    if market.lowest > 0 and not market.lowestIsMine and market.listings > 0 then
         local undercut = math.max(1, math.floor(market.lowest * math.randomFloat(UNDERCUT_MIN, UNDERCUT_MAX)))
         target = math.min(target, market.lowest - undercut)
     end
@@ -236,6 +273,58 @@ local function vendorStock()
 end
 
 -- Should the bot plan an AH trip now?
+-- Its sponsor's buy orders (the gear planner's "Prioritise": sponsors.py
+-- 'buy'): up to BUY_ORDERS pieces, each with the most it may pay -
+-- WB_S_BUY<n>_ITEM / WB_S_BUY<n>_MAX. Bought at its next Auction House visit
+-- when one is listed at or under that and it can afford it; an order it can
+-- afford sends it there (at most every BUY_TRIP_SEC).
+local BUY_ORDERS   = 3
+local BUY_TRIP_SEC = 10 * 60
+
+-- Its sponsor's orders first (WB_S_BUY), then its own upgrade plan's
+-- (WB_A_BUY: tools/web_creator/upgrade_planner.py - same shape).
+local function buyOrders(bot)
+    local out = {}
+    for _, prefix in ipairs({ 'WB_S_BUY', 'WB_A_BUY' }) do
+        for n = 1, BUY_ORDERS do
+            local itemId = bot:getCharVar(prefix .. n .. '_ITEM')
+            if itemId > 0 then
+                table.insert(out, { n = n, prefix = prefix, own = prefix == 'WB_A_BUY', itemId = itemId,
+                                    max = bot:getCharVar(prefix .. n .. '_MAX') })
+            end
+        end
+    end
+    return out
+end
+
+local function fillBuyOrders(bot, charId)
+    local got = nil
+    for _, order in ipairs(buyOrders(bot)) do
+        if bot:hasItem(order.itemId) then
+            bot:setCharVar(order.prefix .. order.n .. '_ITEM', 0) -- (got it some other way)
+            bot:setCharVar(order.prefix .. order.n .. '_MAX', 0)
+        else
+            -- (its own orders: only out of what it can spare - shop.budget keeps a reserve)
+            local purse = order.own and xi.worldbots.shop.budget(bot) or bot:getGil()
+            local limit = math.min(order.max > 0 and order.max or purse, purse)
+            local paid  = limit > 0 and BuyBotAuctionItem(charId, order.itemId, false, limit) or 0
+            if paid > 0 then
+                bot:setCharVar(order.prefix .. order.n .. '_ITEM', 0)
+                bot:setCharVar(order.prefix .. order.n .. '_MAX', 0)
+                local name = GetItemByID(order.itemId) and GetItemByID(order.itemId):getName() or tostring(order.itemId)
+                name = string.gsub(name, '_', ' ')
+                xi.worldbots.log.event(bot, xi.worldbots.log.NOTABLE, 'item', order.own and 'upgrade_buy' or 'sponsor_buy',
+                    order.own and string.format('%s bought %s on the auction house for %d gil - an upgrade it had its eye on', bot:getName(), name, paid)
+                        or string.format('%s bought %s on the auction house for %d gil, as its sponsor asked', bot:getName(), name, paid),
+                    { item_id = order.itemId, price = paid })
+                ManageBotInventory(charId) -- wear it now
+                got = name
+            end
+        end
+    end
+    return got
+end
+
 function ah.wantsTrip(bot, charId, state, now)
     if
         not enabled() or
@@ -251,6 +340,16 @@ function ah.wantsTrip(bot, charId, state, now)
     if bazaar and bazaar.wantsTrip and now >= (state.bazaarTripAt or 0) and bazaar.wantsTrip(bot, charId) then
         state.bazaarTripAt = now + 600
         return true
+    end
+
+    -- A buy order it can afford: go and see if it's listed.
+    if now >= (state.buyOrderTripAt or 0) then
+        for _, order in ipairs(buyOrders(bot)) do
+            if not bot:hasItem(order.itemId) and bot:getGil() > 0 then
+                state.buyOrderTripAt = now + BUY_TRIP_SEC
+                return true
+            end
+        end
     end
 
     if state.nextAHAt == nil then
@@ -386,6 +485,27 @@ local function list(bot, charId, now, freeSlots, onlyJunk)
         exclude[hunt.item] = true
     end
 
+    -- Made for someone's order (worldbots_orders.lua): not for sale.
+    if xi.worldbots.orders then
+        for _, o in ipairs(xi.worldbots.orders.list()) do
+            if o.claimedBy == charId then
+                exclude[o.itemId] = true
+            end
+        end
+    end
+
+    -- A crafter's own materials (2026-11-26): loot its main craft will use
+    -- soon stays in its bag (worldbots_craft.lua keepsMaterial).
+    local C = xi.worldbots.craft
+    if C and C.keepsMaterial and C.mainCraft(bot) then
+        local counts = GetBotInventoryCounts(charId)
+        for _, c in ipairs(GetBotAuctionCandidates(charId)) do
+            if not c.junk and C.keepsMaterial(bot, charId, c.itemId, counts[c.itemId]) then
+                exclude[c.itemId] = true
+            end
+        end
+    end
+
     for _, c in ipairs(GetBotAuctionCandidates(charId)) do
         if onlyJunk and not c.junk then
             goto continue
@@ -418,7 +538,12 @@ local function list(bot, charId, now, freeSlots, onlyJunk)
             elseif
                 withinSupply(bot, charId, c, market)
             then
-                local price = c.scroll and scrollPrice(market, c, reference) or (not c.scroll and askingPrice(market, reference, c.stack))
+                -- (what it crafted: never below its materials, plus a margin)
+                local made = xi.worldbots.craft and xi.worldbots.craft.isMade(charId, c.itemId) and xi.worldbots.craft.costOf and
+                    xi.worldbots.craft.costOf(bot, c.itemId) or 0
+                local costFloor = made > 0 and math.floor(made * (c.stack and (c.quantity or 1) or 1) * CRAFT_MARGIN) or nil
+                local price = c.scroll and scrollPrice(market, c, reference) or
+                    (not c.scroll and askingPrice(market, reference, c.stack, failCount, costFloor))
                 -- Its sponsor's junk: the AH only if it nets more than a vendor pays.
                 if c.junk and (not price or price - auctionFee(price, c.stack) <= c.vendorPrice) then
                     junkToVendor(bot, charId, c, 'a vendor pays more')
@@ -710,6 +835,10 @@ local function buy(bot, charId, state)
     local cards      = ah.buyCards(bot, charId, state)
     local jugs       = ah.buyJugs(bot, charId, state)
     local _, name    = ah.buyUpgrades(bot, charId, state)
+    -- Nothing here for it: an order with the crafters (worldbots_orders.lua).
+    if xi.worldbots.orders then
+        pcall(xi.worldbots.orders.visit, bot, charId, GetSystemTime())
+    end
     return name or ranged or instrument or cards or jugs
 end
 
@@ -722,7 +851,8 @@ function ah.visit(bot, charId, state, now)
     local deliveries = collect(bot, charId, now)
     local active     = review(charId, now)
     local listed     = list(bot, charId, now, MAX_LISTINGS - active)
-    local bought     = buy(bot, charId, state)
+    local ordered    = fillBuyOrders(bot, charId) -- its sponsor's orders first
+    local bought     = buy(bot, charId, state) or ordered
 
     -- The augmented bazaar, at the same counter (worldbots_bazaar.lua).
     if xi.worldbots.bazaar and xi.worldbots.bazaar.visit then
@@ -801,7 +931,7 @@ function ah.explain(bot, charId, now)
             elseif market.botListings >= BOT_SHARE_CAP then
                 why = string.format('skip: other bots list %d', market.botListings)
             else
-                local price = c.scroll and scrollPrice(market, c, reference) or (not c.scroll and askingPrice(market, reference, c.stack))
+                local price = c.scroll and scrollPrice(market, c, reference) or (not c.scroll and askingPrice(market, reference, c.stack, failCount))
                 local shopPrice = c.scroll and xi.worldbots.shop.knownShopPrice(c.itemId) or nil
                 if price and shopPrice then
                     why = string.format('LIST at %d gil (scroll: vendors sell it for %d, fee %d)', price, shopPrice, auctionFee(price, c.stack))

@@ -105,11 +105,13 @@ def _facts(cur, charid=None):
         if cid in out:
             out[cid]['friends'], out[cid]['rivals'] = int(friends or 0), int(rivals or 0)
 
-    cur.execute("SELECT name, value FROM server_variables WHERE (name LIKE 'WB\\_LSM\\_%' OR name LIKE 'WB\\_LSO\\_%') AND value > 0")
+    # Either linkshell counts: social (WB_LSM_/WB_LSO_) or endgame (WB_LSE_/WB_LSEO_).
+    cur.execute("SELECT name, value FROM server_variables WHERE (name LIKE 'WB\\_LSM\\_%' OR name LIKE 'WB\\_LSO\\_%' "
+                "OR name LIKE 'WB\\_LSE\\_%' OR name LIKE 'WB\\_LSEO\\_%') AND value > 0")
     for name, value in cur.fetchall():
         cid = int(name.rsplit('_', 1)[1]) if name.rsplit('_', 1)[1].isdigit() else 0
         if cid in out:
-            out[cid]['ls_officer' if name.startswith('WB_LSO_') else 'ls_member'] = True
+            out[cid]['ls_officer' if name.startswith(('WB_LSO_', 'WB_LSEO_')) else 'ls_member'] = True
     return out
 
 

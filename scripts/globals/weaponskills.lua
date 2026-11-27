@@ -1005,6 +1005,10 @@ xi.weaponskills.takeWeaponskillDamage = function(defender, attacker, wsParams, p
     end
 
     finaldmg = defender:takeWeaponskillDamage(attacker, finaldmg, attack.type, attack.damageType, attack.slot, primaryMsg, wsResults.tpHitsLanded * attackerTPMult, extraHitsTP, targetTPMult)
+    -- (MimicXI: a world bot's best weapon skill hit - worldbots_log.lua, the website's fun facts)
+    if finaldmg > 0 and xi.worldbots and xi.worldbots.log and xi.worldbots.log.wsHit and attacker:isPC() then
+        pcall(xi.worldbots.log.wsHit, attacker, defender, wsResults.wsID, finaldmg)
+    end
     if wsResults.tpHitsLanded + wsResults.extraHitsLanded > 0 then
         action:recordDamage(defender, attack.type, math.abs(finaldmg), wsResults.criticalHit)
     end

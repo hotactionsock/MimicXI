@@ -395,6 +395,13 @@ auto DetourNavMesh::findPath(const position_t& start, const position_t& end) -> 
 
     // TODO: Detect local minima and re-try pathing with a larger buffer.
 
+    // Corners away from the walls where there's room (world bots: the middle of
+    // a corridor, not skimming its walls round every bend).
+    if (wallClearance_ > 0.0f && straightPathCount > 2)
+    {
+        keepClearOfWalls(straightPathCount, filter);
+    }
+
     // Skip index 0 (the start position - we're already there)
     std::vector<pathpoint_t> outPoints;
     outPoints.reserve(straightPathCount - 1);
@@ -408,6 +415,92 @@ auto DetourNavMesh::findPath(const position_t& start, const position_t& end) -> 
     }
 
     return PathResult{ std::move(outPoints), isPartial };
+}
+
+auto DetourNavMesh::setWallClearance(float yalms) -> void
+{
+    wallClearance_ = std::max(0.0f, yalms);
+}
+
+auto DetourNavMesh::keepClearOfWalls(int32 count, const dtQueryFilter& filter) -> void
+{
+    constexpr float kPickExt[3] = { 1.0f, 2.0f, 1.0f };
+    constexpr int   kMaxVisited = 64;
+
+    std::array<dtPolyRef, kMaxVisited> visited{};
+
+    // Can a straight walk go from a (on poly aRef) to b without leaving the mesh?
+    const auto clear = [&](dtPolyRef aRef, const float* a, const float* b) -> bool
+    {
+        float t = 0.0f;
+        float n[3]{};
+        int   nv = 0;
+
+        const dtStatus st = navMeshQuery_.raycast(aRef, a, b, &filter, &t, n, visited.data(), &nv, kMaxVisited);
+        return dtStatusSucceed(st) && t >= 1.0f; // (FLT_MAX: it reached b)
+    };
+
+    float* pts   = navMeshQueryStraightPathFloatData_.data();
+    auto&  flags = navMeshQueryStraightPathFlagData_;
+    auto&  polys = navMeshQueryStraightPathPolyData_;
+
+    for (int32 i = 1; i < count - 1; ++i)
+    {
+        // Never an off-mesh link's ends (a drop or a jump: they're exact).
+        if ((flags[i] & DT_STRAIGHTPATH_OFFMESH_CONNECTION) || (flags[i - 1] & DT_STRAIGHTPATH_OFFMESH_CONNECTION))
+        {
+            continue;
+        }
+
+        float*    p   = &pts[i * 3];
+        dtPolyRef ref = polys[i];
+        if (ref == 0 || !navMesh_->isValidPolyRef(ref))
+        {
+            continue;
+        }
+
+        float hitDist = 0.0f;
+        float hitPos[3]{};
+        float hitNormal[3]{};
+        if (dtStatusFailed(navMeshQuery_.findDistanceToWall(ref, p, wallClearance_ * 1.5f, &filter, &hitDist, hitPos, hitNormal)) ||
+            hitDist >= wallClearance_)
+        {
+            continue;
+        }
+
+        // Out along the wall's normal (it points from the wall to the corner).
+        const float push    = wallClearance_ - hitDist;
+        const float want[3] = { p[0] + hitNormal[0] * push, p[1], p[2] + hitNormal[2] * push };
+
+        dtPolyRef candRef = 0;
+        float     cand[3]{};
+        if (dtStatusFailed(navMeshQuery_.findNearestPoly(want, kPickExt, &filter, &candRef, cand)) || candRef == 0)
+        {
+            continue;
+        }
+
+        // Only if it really is roomier there (not pressed against the opposite
+        // wall of a narrow passage), and both legs to it still walk clear.
+        float candDist = 0.0f;
+        if (dtStatusFailed(navMeshQuery_.findDistanceToWall(candRef, cand, wallClearance_ * 1.5f, &filter, &candDist, hitPos, hitNormal)) ||
+            candDist <= hitDist + 0.1f)
+        {
+            continue;
+        }
+
+        const float*    prev = &pts[(i - 1) * 3];
+        const float*    next = &pts[(i + 1) * 3];
+        const dtPolyRef pRef = polys[i - 1];
+        if (pRef == 0 || !clear(pRef, prev, cand) || !clear(candRef, cand, next))
+        {
+            continue;
+        }
+
+        p[0]     = cand[0];
+        p[1]     = cand[1];
+        p[2]     = cand[2];
+        polys[i] = candRef;
+    }
 }
 
 auto DetourNavMesh::findRoute(const position_t& start, const position_t& end) const -> Maybe<std::vector<position_t>>

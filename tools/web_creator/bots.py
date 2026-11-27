@@ -30,6 +30,7 @@ and achievements (ACHIEVEMENTS) worked out from the whole log.
 import datetime
 import json
 import re
+import threading
 import time
 
 from flask import Blueprint, abort, jsonify, redirect, request
@@ -339,18 +340,51 @@ def _bot_profiles(cur, charid=None):
     return profiles
 
 
+LATEST_WINDOW_SEC = 6 * 3600  # the list's status lines come from this much of the log...
+LATEST_CACHE_SEC  = 30        # ...worked out at most this often, by one request at a time
+_latest_cache = {'at': 0.0, 'data': None}
+_latest_lock  = threading.Lock()
+
+
 def _latest_events_by_bot(cur, per_bot=12):
-    """Each bot's latest few events, for status lines in the list view."""
-    cur.execute(
-        'SELECT id, charid, ts, zone_id, category, event, message, data FROM ('
-        '  SELECT l.*, ROW_NUMBER() OVER (PARTITION BY charid ORDER BY id DESC) AS rn FROM world_bot_log l'
-        ') t WHERE rn <= ? ORDER BY charid, id DESC',
-        (per_bot,),
-    )
-    result = {}
-    for r in cur.fetchall():
-        result.setdefault(r[1], []).append(_event_row(r))
-    return result
+    """Each bot's latest few events (from the last LATEST_WINDOW_SEC - a bot
+    with nothing since is offline), for status lines in the list view.
+
+    Ranking the whole log (5 million rows) took minutes a time, and every
+    refresh of the list started another: they piled up and slowed the database
+    for everyone, the map server included (2026-11-19). Now a window on the
+    ts index, cached, one at a time."""
+    now = time.time()
+    if _latest_cache['data'] is not None and now - _latest_cache['at'] < LATEST_CACHE_SEC:
+        return _latest_cache['data']
+    if not _latest_lock.acquire(blocking=_latest_cache['data'] is None):
+        return _latest_cache['data']  # (someone's working it out: the last one will do)
+    try:
+        if _latest_cache['data'] is not None and time.time() - _latest_cache['at'] < LATEST_CACHE_SEC:
+            return _latest_cache['data']
+        # Which rows: ranked on (id, charid) alone - then those rows, by id.
+        # (Ranking whole rows, their data text and all, took 37 seconds.)
+        cur.execute(
+            'SELECT id FROM ('
+            '  SELECT l.id, ROW_NUMBER() OVER (PARTITION BY l.charid ORDER BY l.id DESC) AS rn FROM world_bot_log l'
+            '  WHERE l.ts > ?'
+            ') t WHERE rn <= ?',
+            (int(now) - LATEST_WINDOW_SEC, per_bot),
+        )
+        ids = [r[0] for r in cur.fetchall()]
+        result = {}
+        for i in range(0, len(ids), 2000):
+            chunk = ids[i:i + 2000]
+            cur.execute('SELECT id, charid, ts, zone_id, category, event, message, data FROM world_bot_log WHERE id IN (%s) '
+                        'ORDER BY charid, id DESC' % ','.join('?' * len(chunk)), chunk)
+            for r in cur.fetchall():
+                result.setdefault(r[1], []).append(_event_row(r))
+        for rows in result.values():
+            rows.sort(key=lambda e: -e['id'])
+        _latest_cache['data'], _latest_cache['at'] = result, time.time()
+        return result
+    finally:
+        _latest_lock.release()
 
 
 def _job_levels(cur, charid):
@@ -1063,6 +1097,7 @@ def _relations(cur, charid):
         'friends':     friends,
         'rivals':      rivals,
         'linkshell':   linkshells.linkshell_of(cur, charid),
+        'endgame_linkshell': linkshells.linkshell_of(cur, charid, 'endgame'),
         'feuds':       _feuds(cur, charid),
     }
 
@@ -1138,6 +1173,8 @@ def _one_bot(cur, charid):
     bot['relations'] = _relations(cur, charid)
     import hall_of_fame  # (imports db only, but keep it lazy like linkshells)
     bot['hall'] = hall_of_fame.honours_of(cur, charid)
+    import storylines
+    bot['storyline'] = None if tester else storylines.storyline_of(cur, charid)
     return bot
 
 

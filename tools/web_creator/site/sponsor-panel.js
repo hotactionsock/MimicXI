@@ -36,7 +36,7 @@
     return ts ? new Date(ts * 1000).toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" }) : "";
   }
 
-  const SOURCE_LABELS = { sponsor: "Chosen by its sponsor", vote: "Chosen by a public vote", gm: "Set by a game master" };
+  const SOURCE_LABELS = { sponsor: "Chosen by its sponsor", vote: "Chosen by a public vote", gm: "Set by a game master", self: "Its own idea - a gear upgrade it wants" };
   const STATUS_LABELS = { pending: "waiting", running: "running", done: "done", failed: "failed", saved: "saved" };
 
   function mount(el, charid) {
@@ -402,7 +402,7 @@
           <details class="sponsor-group" data-group="campaign"${groupOpen("campaign")}>
             <summary class="sponsor-h">Campaign <span class="console-meta">its big goal until done, or ${L.cap_hours || 48}h online</span></summary>
             <div class="sponsor-row">
-              ${selectHtml("sp-kind", [["level", "Level a job"], ["craft", "Raise a craft"], ["nm", "Hunt notorious monsters"], ["zone", "Train in a zone"], ["treasure", "Hunt for treasure"]])}
+              ${selectHtml("sp-kind", [["level", "Level a job"], ["craft", "Raise a craft"], ["nm", "Hunt notorious monsters"], ["zone", "Train in a zone"], ["treasure", "Hunt for treasure"], ["story", "Work on its story"]])}
               <span class="sp-fields" data-kind="level">${selectHtml("sp-level-job", jobs)} to level <input id="sp-level-to" class="sponsor-num" type="number" min="2" max="${L.job_level || 75}" value="30"></span>
               <span class="sp-fields" data-kind="craft" hidden>${selectHtml("sp-craft", o.crafts.map(c => [c.id, c.name]))} to <input id="sp-craft-to" class="sponsor-num" type="number" min="1" max="${L.craft_level || 30}" value="10"></span>
               <span class="sp-fields" data-kind="nm" hidden>
@@ -416,6 +416,9 @@
               <span class="sp-fields" data-kind="treasure" hidden>open <input id="sp-tr-count" class="sponsor-num" type="number" min="1" max="${L.caskets || 30}" value="5">
                 ${selectHtml("sp-tr-grade", [["any", "caskets (any)"], ["locked", "locked caskets (brown or Gold)"], ["gold", "Gold caskets"]])}
                 <span class="console-meta">grinding monsters at its level where caskets drop - limit points too at 75. A THF in the party finds far more Gold.</span></span>
+              <span class="sp-fields" data-kind="story" hidden>complete <input id="sp-story-count" class="sponsor-num" type="number" min="1" max="${L.story || 10}" value="3">
+                ${selectHtml("sp-story", (o.stories || []).map(st => [st.id, st.rank > 1 ? `${st.name} (nation rank ${st.rank}+)` : st.name]))}
+                <span class="console-meta">one after another, no breaks between them - levelling meanwhile when the next one needs more levels. Mission battlefields are fought with a party.</span></span>
               <button type="button" class="btn btn-primary" data-act="campaign">${data.campaign ? "Start now" : "Start"}</button>
               <button type="button" class="btn btn-ghost" data-act="queue" title="Start it when the current campaign ends (up to 3 queued)">Queue</button>
               ${nmPick ? `<button type="button" class="btn btn-ghost" data-act="wish" title="Hunt for it in turn whenever it has no campaign">Add to wishlist</button>` : ""}
@@ -592,6 +595,7 @@
           ? { action: act, kind, count: value("sp-nm-count"), nm: nmPick.nm.id, item: nmPick.item_id }
           : { action: act, kind, count: value("sp-nm-count"), nm: 0 };
         if (kind === "treasure") return { action: act, kind, count: value("sp-tr-count"), grade: value("sp-tr-grade") };
+        if (kind === "story") return { action: act, kind, count: value("sp-story-count"), story: value("sp-story") };
         return { action: act, kind, zone: value("sp-zone"), hours: value("sp-zone-hours") };
       }
       if (act === "job") return { action: act, main: value("sp-main"), sub: value("sp-sub") };

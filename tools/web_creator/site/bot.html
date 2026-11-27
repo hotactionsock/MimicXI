@@ -106,12 +106,26 @@
         const missionRows = missions.map(m => `
           <li class="prog-row">
             <span class="prog-name">${B.esc(m.storyline)}</span>
-            <span class="prog-meta">${m.current ? `on "${B.esc(m.current)}"` : "between missions"} · ${m.completed} done</span>
+            <span class="prog-meta">${m.current ? `on "${B.esc(m.current)}"` : "between missions"} · ${m.total ? `${m.completed} of ${m.total}` : `${m.completed} done`}</span>
+            ${m.total ? `<span class="job-track prog-track" title="${m.completed} of ${m.total} missions"><span class="job-fill" style="width:${Math.min(100, Math.round(100 * m.completed / m.total))}%"></span></span>` : ""}
+          </li>`).join("");
+        const recentRows = (p.recent || []).map(r => `
+          <li class="prog-row">
+            <span class="prog-meta">${B.esc(r.text)}</span>
+            <span class="console-meta">${B.ago ? B.esc(B.ago(r.ts)) : ""}</span>
           </li>`).join("");
         const questRows = quests.map(q => `
           <li class="prog-row">
             <span class="prog-name">${B.esc(q.area)}</span>
             <span class="prog-meta">${q.completed} completed${q.in_progress.length ? ` · on ${q.in_progress.slice(0, 3).map(n => `"${B.esc(n)}"`).join(", ")}${q.in_progress.length > 3 ? ` +${q.in_progress.length - 3}` : ""}` : ""}</span>
+          </li>`).join("");
+        const fame    = (p.fame || []).filter(f => f.level > 1);
+        const titles  = p.titles || {};
+        const fameRows = fame.map(f => `
+          <li class="prog-row">
+            <span class="prog-name">${B.esc(f.area)}</span>
+            <span class="prog-meta">fame ${f.level} of 9</span>
+            <span class="job-track prog-track" title="Fame ${f.level} of 9"><span class="job-fill" style="width:${Math.round(100 * f.level / 9)}%"></span></span>
           </li>`).join("");
         const craftRows = crafts.map(c => `
           <div class="job-bar" title="${B.esc(c.craft)} ${c.level} (${B.esc(c.rank)})">
@@ -134,6 +148,15 @@
                 <h3 class="story-label">Quests${p.quests_completed ? ` · ${p.quests_completed} completed` : ""}</h3>
                 ${questRows ? `<ul class="prog-list">${questRows}</ul>` : `<p class="prog-empty">None yet.</p>`}
               </div>
+              ${(fameRows || titles.count) ? `<div class="prog-card">
+                <h3 class="story-label">Fame & titles${titles.count ? ` · ${titles.count} title${titles.count === 1 ? "" : "s"}` : ""}</h3>
+                ${titles.current ? `<p class="prog-meta">Known as <strong>${B.esc(titles.current)}</strong></p>` : ""}
+                ${fameRows ? `<ul class="prog-list">${fameRows}</ul>` : `<p class="prog-empty">No fame yet - quests raise it.</p>`}
+              </div>` : ""}
+              ${recentRows ? `<div class="prog-card">
+                <h3 class="story-label">Recent</h3>
+                <ul class="prog-list">${recentRows}</ul>
+              </div>` : ""}
               <div class="prog-card">
                 <h3 class="story-label">Crafts</h3>
                 ${craftRows ? `<div class="craft-bars">${craftRows}</div>` : `<p class="prog-empty">None yet.</p>`}
@@ -157,6 +180,39 @@
             <div class="story-card">${body}
             </div>
           </div>` : "";
+      }
+
+      // ── Storyline: Today's events, chapters, notable moments (storylines.py) ──
+      function storylineHtml() {
+        const sl = bot.storyline;
+        if (!sl) return "";
+        const when = ts => `<time data-ts="${ts}">${B.ago(ts)}</time>`;
+        const today = sl.today ? `
+              <div class="sl-today">
+                <h3 class="story-label">Today's events <span class="sl-day">${B.esc(new Date(sl.today.day + "T12:00:00").toLocaleDateString(undefined, { weekday: "long", month: "short", day: "numeric" }))}</span></h3>
+                ${sl.today.title ? `<p class="sl-title">${B.esc(sl.today.title)}</p>` : ""}
+                ${sl.today.text.split(/\n\s*\n/).map(p => `<p class="story-text">${B.esc(p)}</p>`).join("")}
+              </div>` : "";
+        const chapter = c => `
+              <details class="sl-chapter${c.ended ? " is-ended" : ""}"${c.ended ? "" : " open"}>
+                <summary>
+                  <span class="sl-chapter-title">${B.esc(c.title)}</span>
+                  <span class="sl-chapter-meta">${c.ended ? B.esc(c.outcome || "ended") : B.esc(c.stage)}${c.cast.length ? " · with " + c.cast.map(p => `<a href="bot.html?id=${p.charid}">${B.esc(p.name)}</a>`).join(", ") : ""} · ${when(c.updated)}</span>
+                </summary>
+                ${c.beats.length ? `<ol class="sl-beats">${c.beats.map(b => `<li class="sl-beat note-${b.note}">${B.esc(b.text)} ${when(b.ts)}</li>`).join("")}</ol>` : ""}
+              </details>`;
+        const moments = sl.moments.length ? `
+              <h3 class="story-label">Notable lately</h3>
+              <ul class="sl-moments">${sl.moments.map(m => `<li class="sl-beat note-${m.note}">${B.esc(m.text)} ${when(m.ts)}</li>`).join("")}</ul>` : "";
+        return `
+          <div class="profile-storyline">
+            <h2 class="section-label">Storyline</h2>
+            <div class="story-card storyline-card">
+              ${today}
+              ${sl.chapters.length ? `<h3 class="story-label">Chapters</h3><div class="sl-chapters">${sl.chapters.map(chapter).join("")}</div>` : ""}
+              ${moments}
+            </div>
+          </div>`;
       }
 
       // ── Personality, friends and rivals (bots.py _relations) ─────────────
@@ -228,6 +284,7 @@
         const career = bot.career && bot.career !== bot.main_job
           ? `<div><dt>Goal</dt><dd>${B.esc(bot.career)} to 75</dd></div>` : "";
         const ls     = (bot.relations || {}).linkshell;
+        const egls   = (bot.relations || {}).endgame_linkshell;
         const st     = bot.stats || {};
         const stat   = (num, label) => `<div class="stat"><div class="num">${num}</div><div class="label">${label}</div></div>`;
         // Every character starts with the six basic jobs at level 1 - only show
@@ -271,6 +328,7 @@
                 ${bot.race_name ? `<div><dt>Race</dt><dd>${B.esc(bot.race_name)}</dd></div>` : ""}
                 ${bot.nation ? `<div><dt>Nation</dt><dd>${B.nationChip(bot.nation)}</dd></div>` : ""}
                 <div><dt>Location</dt><dd>${B.esc(bot.zone)}</dd></div>
+                ${egls ? `<div><dt>Endgame LS</dt><dd><a href="linkshell.html?id=${egls.id}"${egls.color ? ` style="color:${B.esc(egls.color)}"` : ""}>${B.esc(egls.name)}</a> <span class="party-tag${egls.rank === "Leader" ? " is-leader" : egls.rank === "Officer" ? " is-officer" : ""}">${B.esc(egls.rank || "Member")}</span></dd></div>` : ""}
                 ${ls ? `<div><dt>Linkshell</dt><dd><a href="linkshell.html?id=${ls.id}"${ls.color ? ` style="color:${B.esc(ls.color)}"` : ""}>${B.esc(ls.name)}</a> <span class="party-tag${ls.rank === "Leader" ? " is-leader" : ls.rank === "Officer" ? " is-officer" : ""}">${B.esc(ls.rank || "Member")}</span></dd></div>` : ""}
                 ${career}
                 ${bot.achievement_summary ? `<div><dt>Achievements</dt><dd><a href="#achievements" data-goto-tab="achievements">${bot.achievement_summary.score.toLocaleString()} pts</a> <span class="meta-faint">#${bot.achievement_summary.rank}</span></dd></div>` : ""}
@@ -292,6 +350,8 @@
           </div>
 
           ${storyHtml()}
+
+          ${storylineHtml()}
 
           ${relationsHtml()}
 
@@ -439,12 +499,381 @@
 
       // ── Tabs: the profile, and the achievements ─────────────────────────
       function setTab(tab) {
-        const which = tab === "achievements" ? "achievements" : "profile";
+        const which = ["achievements", "collections", "gear"].includes(tab) ? tab : "profile";
         document.querySelectorAll("[data-bot-tab]").forEach(b => b.classList.toggle("is-active", b.dataset.botTab === which));
         document.querySelectorAll("[data-bot-pane]").forEach(p => { p.hidden = p.dataset.botPane !== which; });
-        history.replaceState(null, "", which === "achievements" ? "#achievements" : location.pathname + location.search);
+        history.replaceState(null, "", which === "profile" ? location.pathname + location.search : "#" + which);
         if (which === "achievements") loadAchievements(false);
+        if (which === "collections") loadCollections(false);
+        if (which === "gear") loadGear(false);
       }
+
+      // -- Gear planner (planner.py / gear_model.py / gear_calc.py), per job it holds - worked out
+      // from the database, no live bot needed. Its sponsor pins pieces (sponsor_gear.py sets: the
+      // bot always wears them); the rest is its own pick, the best it owns by the same sums.
+      let plan = null, planOpts = { job: null, sub: null, weapon: null, situation: null, target: null, tp: 1000 },
+          planSlot = null, gearMine = false, gearMsg = "", planBusy = false;
+      const DOLL = [[0, 1, 2, 3], [4, 9, 11, 12], [5, 6, 13, 14], [15, 10, 7, 8]];
+
+      function planQuery(extra) {
+        const q = new URLSearchParams();
+        for (const [k, v] of Object.entries(planOpts)) if (v !== null && v !== undefined && v !== "") q.set(k, v);
+        for (const [k, v] of Object.entries(extra || {})) q.set(k, v);
+        return q;
+      }
+
+      async function loadGear(force) {
+        if (planBusy) return;
+        planBusy = true;
+        const pane = document.getElementById("gear-pane");
+        if (!plan) pane.innerHTML = `<div class="bots-loading">Working out its gear...</div>`;
+        try {
+          const r = await fetch(`/api/bots/${charid}/planner?${planQuery()}`, { credentials: "include", headers: { Accept: "application/json" } });
+          const body = await r.json();
+          if (!r.ok) { pane.innerHTML = `<div class="bots-loading">${B.esc(body.error || "The planner is unavailable right now.")}</div>`; planBusy = false; return; }
+          plan = body;
+          Object.assign(planOpts, { job: plan.job, sub: plan.sub, weapon: plan.weapon ? plan.weapon.id : null,
+                                    situation: plan.situation, target: plan.target.level, tp: plan.tp });
+        } catch (e) {
+          pane.innerHTML = `<div class="bots-loading">The planner is unavailable right now.</div>`; planBusy = false; return;
+        }
+        if (force || gearMine === false) {
+          try { const sp = await B.getJson(`/api/bots/${charid}/sponsor`); gearMine = !!(sp && (sp.mine || sp.admin)); } catch (e) { gearMine = false; }
+        }
+        planBusy = false;
+        renderGear();
+      }
+
+      function detailText(d) {
+        if (!d) return "";
+        if ("damage" in d) return `~${d.damage.toLocaleString()} per WS · ${d.hit}% hit`;
+        if ("per_minute" in d) return `~${d.per_minute.toLocaleString()} dmg/min · ${d.ws_per_min} WS/min · ${d.hit}% hit`;
+        if ("survives_sec" in d) return `lasts ~${d.survives_sec}s alone${d.refresh ? ` · Refresh ${d.refresh}` : ""}`;
+        if ("power" in d) return `power ${d.power}${d.land ? ` · lands ${d.land}%` : ""}`;
+        return "";
+      }
+
+      // One slot's options (planner.py /planner/upgrades): what else it owns, what it could get.
+      const upCache = {};
+      function upKey(slot) { return planQuery({ slot }).toString(); }
+      async function loadUpgrades(slot) {
+        const key = upKey(slot);
+        if (upCache[key]) return;
+        upCache[key] = "loading";
+        try { upCache[key] = await B.getJson(`/api/bots/${charid}/planner/upgrades?${planQuery({ slot })}`); }
+        catch (e) { upCache[key] = { owned: [], upgrades: [] }; }
+        renderGear();
+      }
+
+      function pct(v) { return v > 0 ? `+${v}%` : v < 0 ? `${v}%` : "±0"; }
+
+      function slotOptions(slot) {
+        const data = upCache[upKey(slot)];
+        if (!data) { loadUpgrades(slot); return `<p class="meta-faint">Ranking its options...</p>`; }
+        if (data === "loading") return `<p class="meta-faint">Ranking its options...</p>`;
+        const owned = (data.owned || []).map(o => `
+          <li><div class="pl-pct ${o.pct < 0 ? "is-down" : ""}"><b>${o.worn ? "worn" : pct(o.pct)}</b></div>
+            <img src="/item-icon/${o.id}" alt="" loading="lazy" onerror="this.style.visibility='hidden'" data-tip-item="${o.id}" data-tip-card="${o.card || ""}">
+            <div><b data-tip-item="${o.id}" data-tip-card="${o.card || ""}">${B.esc(o.name)}</b> <span class="meta-faint">Lv ${o.level}${o.augmented ? ` · <span class="pl-aug">augmented</span>` : ""}</span>
+            ${gearMine && !(o.worn && data.pinned) ? `<button type="button" class="filter-chip gt-wish" data-pin-item="${o.id}" data-pin-slot="${slot}">Pin</button>` : ""}</div></li>`).join("");
+        const could = (data.upgrades || []).map(u => {
+          const s = u.sources, src = [];
+          for (const d of s.drops.slice(0, 2)) src.push(`${d.scripted ? `<b class="gt-nm">HNM</b> ` : d.nm ? `<b class="gt-nm">NM</b> ` : ""}${B.esc(d.mob)} <span class="meta-faint">${B.esc(d.zone || "")}${d.chance ? " · " + B.esc(d.chance) : ""}</span>`);
+          for (const b of (s.battlefields || []).slice(0, 2)) src.push(`<b class="gt-nm">Battlefield</b> ${B.esc(b.name)} <span class="meta-faint">${B.esc(b.zone)}${b.cap ? " · Lv" + b.cap : ""} · ${b.chance}% of its crate</span>`);
+          for (const c of (s.caskets || []).slice(0, 2)) src.push(`<b class="gt-nm">Casket</b> ${B.esc(c.zone)} <span class="meta-faint">${c.chance ? c.chance + "% of finds" : B.esc(c.tier || "")}</span>`);
+          if (s.ah && (s.ah.listed || s.ah.recent)) src.push(`AH ${s.ah.listed ? `${s.ah.listed} from ${(s.ah.lowest || 0).toLocaleString()}g` : `sells ~${(s.ah.recent || 0).toLocaleString()}g`}`);
+          if (s.craft) src.push(`Crafted: ${B.esc(s.craft.craft)} ${s.craft.level}`);
+          const flags = [u.rare ? "Rare" : "", u.ex ? "Ex" : "", u.soon ? `at Lv ${u.level}` : ""].filter(Boolean).join(" · ");
+          return `<li class="${u.soon ? "is-soon" : ""}"><div class="pl-pct"><b>${pct(u.pct)}</b></div>
+            <img src="/item-icon/${u.id}" alt="" loading="lazy" onerror="this.style.visibility='hidden'" data-tip-item="${u.id}">
+            <div><b data-tip-item="${u.id}">${B.esc(u.name)}</b> <span class="meta-faint">Lv ${u.level}${flags ? " · " + flags : ""}</span>
+            <div class="pl-src">${src.join("<br>")}</div>
+            ${gearMine && (u.routes || []).length ? `<div class="pl-routes">${u.routes.map((r, i) => `<button type="button" class="filter-chip gt-wish"${r.needs ? ` title="${B.esc(r.needs)}"` : ""} data-route='${B.esc(JSON.stringify({ ...r, item: u.id }))}'>${B.esc(r.label)}</button>${r.needs ? `<span class="console-meta">${B.esc(r.needs)}</span>` : ""}`).join("")}</div>` : ""}</div></li>`;
+        }).join("");
+        return `${owned ? `<h4 class="pl-h">It owns</h4><ul class="pl-ups">${owned}</ul>` : ""}
+          <h4 class="pl-h">Could get</h4>
+          ${could ? `<ul class="pl-ups">${could}</ul>` : `<p class="meta-faint">Nothing it can get beats this here, for this.</p>`}`;
+      }
+
+      function renderGear() {
+        const pane = document.getElementById("gear-pane");
+        const p = plan;
+        const bySlot = Object.fromEntries(p.slots.map(x => [x.slot, x]));
+        const cell = n => {
+          const x = bySlot[n], it = x.item;
+          return `<button type="button" class="pl-cell ${x.pinned ? "is-pinned" : ""} ${x.weapon ? "is-weapon" : ""} ${planSlot === n ? "is-open" : ""}" data-pl-slot="${n}">
+            ${it ? `<img src="/item-icon/${it.id}" alt="" loading="lazy" onerror="this.style.visibility='hidden'" data-tip-item="${it.id}" data-tip-card="${it.card || ""}">` : `<span class="pl-empty">${B.esc(x.name)}</span>`}
+            ${x.pinned ? `<span class="pl-pin" aria-hidden="true">📌</span>` : ""}</button>`;
+        };
+        const grid = DOLL.map(r => r.map(cell).join("")).join("");
+        const jobs = p.jobs.map(j => `<button type="button" class="filter-chip ${j.job === p.job ? "is-active" : ""}" data-pl-job="${j.job}">${B.esc(j.abbr)} ${j.level}</button>`).join("");
+        const sel = p.situations.map(s => `<option value="${B.esc(s.key)}" ${s.key === p.situation ? "selected" : ""}>${B.esc(s.name)}</option>`).join("");
+        const subs = `<option value="0" ${!p.sub ? "selected" : ""}>no sub</option>` + p.subs.map(s => `<option value="${s.job}" ${s.job === p.sub ? "selected" : ""}>/${B.esc(s.abbr)} ${s.level}</option>`).join("");
+        const weapons = p.weapons.map(w => `<option value="${w.id}" ${p.weapon && w.id === p.weapon.id ? "selected" : ""}>${B.esc(w.name)}</option>`).join("");
+        const isWs = p.situation.startsWith("ws:");
+        const unpinned = p.slots.filter(x => !x.weapon && x.item && !x.pinned).length;
+        let drawer = "";
+        if (planSlot !== null) {
+          const x = bySlot[planSlot];
+          drawer = `<div class="pl-drawer">
+            <div class="pl-drawer-head"><b>${B.esc(x.name)}</b> · ${x.item ? B.esc(x.item.name) + ` <span class="meta-faint">Lv ${x.item.level}</span>` : "nothing"}
+              <span class="meta-faint">· ${x.pinned ? "pinned by its sponsor" : "its own pick"}</span>
+              ${gearMine && x.pinned ? `<button type="button" class="filter-chip gt-wish" data-unpin-slot="${planSlot}">Unpin</button>` : ""}</div>
+            ${x.weapon ? `<p class="meta-faint">Weapon: pick it above${planSlot === 0 ? "" : " (sub, ranged: as it has them)"}.</p>` : slotOptions(planSlot)}
+          </div>`;
+        }
+        pane.innerHTML = `
+          <div class="profile-achievements pl">
+            <div class="pl-jobs">${jobs}</div>
+            <div class="pl-controls">
+              <select id="pl-sub" title="Sub job">${subs}</select>
+              ${weapons ? `<select id="pl-weapon" title="Weapon">${weapons}</select>` : ""}
+              <select id="pl-sit">${sel}</select>
+              <label>vs Lv <input id="pl-target" type="number" min="1" max="99" value="${p.target.level}"></label>
+              ${isWs ? `<select id="pl-tp">${[1000, 1500, 2000, 3000].map(t => `<option value="${t}" ${t === p.tp ? "selected" : ""}>${t} TP</option>`).join("")}</select>` : ""}
+            </div>
+            <div class="pl-head"><div class="pl-num">${B.esc(detailText(p.details))}</div>
+              <div class="pl-to meta-faint">${B.esc(p.job_abbr)} ${p.level}${p.sub ? "/" + B.esc(p.subs.find(s => s.job === p.sub)?.abbr || "") + " " + p.sub_level : ""} · its ${B.esc(p.set)} set · against a typical level ${p.target.level} mob</div></div>
+            <div class="pl-body">
+              <div class="pl-doll">${grid}</div>
+              <div class="pl-side">
+                <p class="meta-faint pl-note">📌 pinned by its sponsor - it always wears those. The rest is its own pick: the best it owns for this.
+                  Tap a slot for what else it owns and what it could get.</p>
+                ${gearMine && unpinned ? `<button type="button" class="btn btn-ghost" id="pl-pinall">Pin this whole set (${unpinned})</button>` : ""}
+                ${gearMsg ? `<p class="sponsor-message">${B.esc(gearMsg)}</p>` : ""}
+              </div>
+            </div>
+            ${drawer}
+          </div>`;
+      }
+
+      // -- Hover cards: its own copy (augments and all: /api/character/<id>/item-cards), else the item in
+      // general (/api/item-card/<id>).
+      const TIP_HUE = { common: "#9b94a8", uncommon: "#7fbf94", rare: "#6dadd8", exceptional: "#b787c9", relic: "#e8c785", mythic: "#f0a85b" };
+      const tipEl = document.body.appendChild(Object.assign(document.createElement("div"), { className: "gear-tip is-card", hidden: true }));
+      let ownCards = null, ownCardsAt = 0;
+      const plainCards = {};
+      let tipFor = null;
+
+      function tipStat(k, v) {
+        const key = /\s/.test(k) && !/^".*"$/.test(k) ? `"${k}"` : k;
+        if (v === "" || v == null) return key;
+        return /^[+-]/.test(v) ? `${key}${v}` : `${key}:${v}`;
+      }
+
+      function tipHtml(c) {
+        const stats = Object.entries(c.stats || {}).map(([k, v]) => tipStat(k, v));
+        const augs = (c.augments || []).flatMap(a => Object.entries(a).map(([k, v]) => tipStat(k, v)));
+        const jobs = (c.jobs || []).length >= 22 ? "All jobs" : (c.jobs || []).join(" ");
+        const meta = [c.slot_name, c.req_level ? `Lv ${c.req_level}` : ""].filter(Boolean).join(" · ");
+        return `<div class="tip-name" style="color:${TIP_HUE[c.rarity] || TIP_HUE.common}">${B.esc(c.name)}</div>
+          <div class="tip-meta">${B.esc(meta)}</div>
+          ${stats.length ? `<div class="tip-stats">${stats.map(x => `<span>${B.esc(x)}</span>`).join("")}</div>` : ""}
+          ${augs.length ? `<div class="tip-augs"><span class="tip-label">Augments</span>${augs.map(x => `<span>${B.esc(x)}</span>`).join("")}</div>` : ""}
+          ${jobs ? `<div class="tip-jobs">${B.esc(jobs)}</div>` : ""}`;
+      }
+
+      function placeTip(ev) {
+        const gap = 14, vw = document.documentElement.clientWidth, vh = window.innerHeight;
+        const w = tipEl.offsetWidth, h = tipEl.offsetHeight;
+        let x = ev.clientX + gap, y = ev.clientY + gap;
+        if (x + w > vw - 8) x = ev.clientX - gap - w;
+        if (y + h > vh - 8) y = ev.clientY - gap - h;
+        tipEl.style.left = Math.max(8, x) + "px";
+        tipEl.style.top = Math.max(8, y) + "px";
+      }
+
+      async function cardOf(el) {
+        const where = el.dataset.tipCard, id = el.dataset.tipItem;
+        if (where) {
+          if (!ownCards || Date.now() - ownCardsAt > 60000) {
+            try { ownCards = (await B.getJson(`/api/character/${charid}/item-cards`)).cards || {}; ownCardsAt = Date.now(); }
+            catch (e) { ownCards = {}; }
+          }
+          if (ownCards[where]) return ownCards[where];
+        }
+        if (!plainCards[id]) {
+          try { plainCards[id] = await B.getJson(`/api/item-card/${id}`); } catch (e) { plainCards[id] = null; }
+        }
+        return plainCards[id];
+      }
+
+      // Touch screens: a tap's mouseover opens the card, but no mouseout ever
+      // closes it - so any new touch, a scroll, or TIP_TOUCH_MS closes it.
+      const TIP_TOUCH_MS = 4000;
+      let lastPointer = "mouse", tipTimer = null;
+      function hideTip() { tipFor = null; tipEl.hidden = true; clearTimeout(tipTimer); }
+      document.addEventListener("pointerdown", ev => {
+        lastPointer = ev.pointerType || "mouse";
+        if (lastPointer !== "mouse" && !tipEl.hidden) hideTip();
+      }, true);
+      window.addEventListener("scroll", () => { if (lastPointer !== "mouse" && !tipEl.hidden) hideTip(); }, { passive: true, capture: true });
+      tipEl.addEventListener("click", hideTip);
+
+      document.addEventListener("mouseover", async ev => {
+        const el = ev.target.closest("[data-tip-item]");
+        if (!el) return;
+        tipFor = el;
+        const c = await cardOf(el);
+        if (tipFor !== el || !c) return;
+        tipEl.innerHTML = tipHtml(c);
+        tipEl.hidden = false;
+        placeTip(ev);
+        if (lastPointer !== "mouse") { clearTimeout(tipTimer); tipTimer = setTimeout(hideTip, TIP_TOUCH_MS); }
+      });
+      document.addEventListener("mousemove", ev => { if (!tipEl.hidden && ev.target.closest("[data-tip-item]")) placeTip(ev); });
+      document.addEventListener("mouseout", ev => {
+        const el = ev.target.closest("[data-tip-item]");
+        if (el && !el.contains(ev.relatedTarget)) { tipFor = null; tipEl.hidden = true; }
+      });
+
+      async function pinSlot(slot, item) {
+        const r = await fetch(`/api/bots/${charid}/sponsor/gear`, {
+          method: "POST", credentials: "include", headers: { "Content-Type": "application/json", Accept: "application/json" },
+          body: JSON.stringify({ kind: "set", job: plan.job_abbr, set: plan.set, slot, item }),
+        });
+        if (r.ok) return null;
+        try { return (await r.json()).error || "error"; } catch (e) { return "error"; }
+      }
+
+      function replan() { for (const k of Object.keys(upCache)) delete upCache[k]; loadGear(false); }
+
+      document.addEventListener("change", ev => {
+        const id = ev.target.id;
+        if (id === "pl-sit") { planOpts.situation = ev.target.value; planSlot = null; loadGear(false); }
+        if (id === "pl-target") { planOpts.target = Number(ev.target.value) || null; loadGear(false); }
+        if (id === "pl-tp") { planOpts.tp = Number(ev.target.value); loadGear(false); }
+        if (id === "pl-sub") { planOpts.sub = Number(ev.target.value); planOpts.situation = null; replan(); }
+        if (id === "pl-weapon") { planOpts.weapon = Number(ev.target.value); planOpts.situation = null; replan(); }
+      });
+
+      document.addEventListener("click", async ev => {
+        const jobEl = ev.target.closest("[data-pl-job]");
+        if (jobEl) { Object.assign(planOpts, { job: Number(jobEl.dataset.plJob), sub: null, weapon: null, situation: null, target: null }); planSlot = null; replan(); return; }
+        const cellEl = ev.target.closest("[data-pl-slot]");
+        if (cellEl) { const n = Number(cellEl.dataset.plSlot); planSlot = planSlot === n ? null : n; renderGear(); return; }
+        const pinEl = ev.target.closest("[data-pin-item]");
+        if (pinEl) {
+          pinEl.disabled = true;
+          const err = await pinSlot(Number(pinEl.dataset.pinSlot), Number(pinEl.dataset.pinItem));
+          gearMsg = err ? `Couldn't pin it: ${err}` : "Pinned - it changes into it when it next looks over its gear.";
+          replan(); return;
+        }
+        const unpinEl = ev.target.closest("[data-unpin-slot]");
+        if (unpinEl) {
+          unpinEl.disabled = true;
+          const err = await pinSlot(Number(unpinEl.dataset.unpinSlot), 0);
+          gearMsg = err ? `Couldn't unpin it: ${err}` : "Unpinned - that slot is its own pick again.";
+          replan(); return;
+        }
+        if (ev.target.closest("#pl-pinall")) {
+          ev.target.closest("#pl-pinall").disabled = true;
+          let errs = 0;
+          for (const x of plan.slots.filter(y => !y.weapon && y.item && !y.pinned)) if (await pinSlot(x.slot, x.item.id)) errs++;
+          gearMsg = errs ? `Pinned with ${errs} error(s).` : `Its ${plan.set} set for ${plan.job_abbr} is pinned.`;
+          replan(); return;
+        }
+        const routeEl = ev.target.closest("[data-route]");
+        if (routeEl) {
+          routeEl.disabled = true;
+          const r = JSON.parse(routeEl.dataset.route);
+          const body = r.route === "nm" ? { action: "queue", kind: "nm", nm: r.mob, item: r.item, count: 1 }
+            : r.route === "farm" ? { action: "wish", nm: r.mob, item: r.item }
+            : r.route === "casket" ? { action: "queue", kind: "zone", zone: r.zone, hours: 4 }
+            : r.route === "ah" ? { action: "buy", item: r.item, max: r.max }
+            : r.route === "order" ? { action: "order", item: r.item }
+            : r.route === "bfwish" ? { action: "bfwish", item: r.item }
+            : { action: "hnmwish", boss: r.boss, item: r.item };
+          const res = await fetch(`/api/bots/${charid}/sponsor/actions`, {
+            method: "POST", credentials: "include", headers: { "Content-Type": "application/json", Accept: "application/json" },
+            body: JSON.stringify(body),
+          });
+          let out = null; try { out = await res.json(); } catch (e) { /* not JSON */ }
+          gearMsg = res.ok ? `Prioritised: ${(out && out.detail) || r.label}` : `Couldn't: ${(out && out.error) || "error"}`;
+          renderGear(); return;
+        }
+        const wb = ev.target.closest("[data-gwish-mob]");
+        if (!wb) return;
+        wb.disabled = true;
+        const r = await fetch(`/api/bots/${charid}/sponsor/actions`, {
+          method: "POST", credentials: "include", headers: { "Content-Type": "application/json", Accept: "application/json" },
+          body: JSON.stringify({ action: "wish", nm: Number(wb.dataset.gwishMob), item: Number(wb.dataset.gwishItem) }),
+        });
+        let body = null; try { body = await r.json(); } catch (e) { /* not JSON */ }
+        gearMsg = r.ok ? (body && body.detail) || "Added to its wishlist." : (body && body.error) || "Couldn't add it.";
+        renderGear();
+      });
+
+      // -- Collections: spells it needs (and where to get them), battlefields cleared
+      let col = null, colLoadedAt = 0, colJob = null, colShowKnown = false;
+
+      async function loadCollections(force) {
+        if (!force && col && Date.now() - colLoadedAt < 60000) { renderCollections(); return; }
+        try {
+          col = await B.getJson(`/api/bots/${charid}/collections`);
+          colLoadedAt = Date.now();
+        } catch (e) {
+          document.getElementById("col-pane").innerHTML = `<div class="bots-loading">Collections are unavailable right now.</div>`;
+          return;
+        }
+        renderCollections();
+      }
+
+      function spellRows(list, cls) {
+        return list.map(s => `
+          <li class="col-spell ${cls}">
+            <span class="col-lv">${s.level}</span>
+            <span class="col-name">${B.esc(s.name)}</span>
+            ${s.source ? `<span class="col-src">${B.esc(s.source)}</span>` : ""}
+          </li>`).join("");
+      }
+
+      function renderCollections() {
+        const pane = document.getElementById("col-pane");
+        const jobs = col.spells || [];
+        if (!colJob || !jobs.find(j => j.job === colJob)) colJob = jobs.length ? jobs[0].job : null;
+        const j = jobs.find(x => x.job === colJob);
+        const chips = jobs.map(x => `
+          <button type="button" class="filter-chip ${x.job === colJob ? "is-active" : ""}" data-col-job="${x.job}">
+            ${x.job} ${x.level}${x.role ? ` <span class="meta-faint">${x.role}</span>` : ""}
+            <span class="col-chip-count ${x.missing.length ? "is-missing" : ""}">${x.missing.length ? x.missing.length + " missing" : "complete"}</span>
+          </button>`).join("");
+        const spells = !j ? `<p class="meta-faint">No spell-casting jobs yet.</p>` : `
+          <p class="col-summary">Knows <strong>${j.known}</strong> of the <strong>${j.available}</strong> ${j.job} spells open to it at level ${j.level}
+            (${j.total} by level ${col.cap}).</p>
+          ${j.missing.length ? `<h3 class="col-h">Missing - it could use these now</h3><ul class="col-list">${spellRows(j.missing, "is-missing")}</ul>`
+            : `<p class="col-done">Nothing missing for its level.</p>`}
+          ${j.coming.length ? `<h3 class="col-h">Coming up</h3><ul class="col-list">${spellRows(j.coming, "is-coming")}</ul>` : ""}
+          <button type="button" class="filter-chip" data-col-known>${colShowKnown ? "Hide" : "Show"} the ${j.have.length} it knows</button>
+          ${colShowKnown ? `<ul class="col-list">${spellRows(j.have, "is-known")}</ul>` : ""}`;
+        const bfs = col.battlefields || [];
+        const fmtDay = ts => ts ? new Date(ts * 1000).toLocaleDateString() : "-";
+        const battle = bfs.length ? `
+          <table class="col-table">
+            <thead><tr><th>Battlefield</th><th>Where</th><th>Cap</th><th>Wins</th><th>Losses</th><th>Best</th><th>First cleared</th></tr></thead>
+            <tbody>${bfs.map(b => `<tr class="${b.wins ? "" : "is-unbeaten"}">
+              <td>${B.esc(b.name)}</td><td>${B.esc(b.zone || "")}</td><td>${b.cap || "-"}</td>
+              <td>${b.wins}</td><td>${b.losses}</td><td>${b.best_minutes != null ? b.best_minutes + " min" : "-"}</td><td>${fmtDay(b.first_win)}</td></tr>`).join("")}
+            </tbody>
+          </table>` : `<p class="meta-faint">No battlefields fought yet.</p>`;
+        const cleared = bfs.filter(b => b.wins).length;
+        pane.innerHTML = `
+          <div class="profile-achievements">
+            <h2 class="section-label">Spells <span class="achievement-count">by job - missing ones first, with their scroll and where it's sold</span></h2>
+            <div class="col-chips">${chips}</div>
+            ${spells}
+          </div>
+          <div class="profile-achievements">
+            <h2 class="section-label">Battlefields <span class="achievement-count">${cleared} cleared${bfs.length > cleared ? `, ${bfs.length - cleared} not yet` : ""}</span></h2>
+            ${battle}
+          </div>`;
+      }
+
+      document.addEventListener("click", ev => {
+        const jb = ev.target.closest("[data-col-job]");
+        if (jb) { colJob = jb.dataset.colJob; renderCollections(); return; }
+        if (ev.target.closest("[data-col-known]")) { colShowKnown = !colShowKnown; renderCollections(); }
+      });
 
       // ── Timeline ─────────────────────────────────────────────────────────
       function dayLabel(ts) {
@@ -526,8 +955,12 @@
           <div class="bot-tabs" role="tablist">
             <button type="button" class="bot-tab is-active" data-bot-tab="profile">Profile</button>
             <button type="button" class="bot-tab" data-bot-tab="achievements">Achievements</button>
+            <button type="button" class="bot-tab" data-bot-tab="collections">Collections</button>
+            <button type="button" class="bot-tab" data-bot-tab="gear">Gear</button>
           </div>
+          <div data-bot-pane="gear" id="gear-pane" hidden><div class="bots-loading">Checking its gear...</div></div>
           <div data-bot-pane="achievements" id="ach-pane" hidden><div class="bots-loading">Counting achievements...</div></div>
+          <div data-bot-pane="collections" id="col-pane" hidden><div class="bots-loading">Opening the collection...</div></div>
           <div data-bot-pane="profile">
           <div id="profile"></div>
           <div class="bot-clips" id="bot-clips" hidden></div>
@@ -543,6 +976,8 @@
           </div>`;
         document.querySelectorAll("[data-bot-tab]").forEach(b => b.addEventListener("click", () => setTab(b.dataset.botTab)));
         if (location.hash === "#achievements") setTab("achievements");
+        if (location.hash === "#collections") setTab("collections");
+        if (location.hash === "#gear") setTab("gear");
 
         renderProfile();
         renderFilters();

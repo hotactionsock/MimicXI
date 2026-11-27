@@ -898,6 +898,18 @@ local function wantedRole(bot)
     return ROLES[bot:getCharVar(ROLE_VAR)] or 'tank'
 end
 
+-- Fitted for a role now, wherever it stands (an endgame test brings its team
+-- straight to the NM: no trip to Shamarhaan). False if it isn't a Puppetmaster.
+function pets.refitFor(bot, charId, state, now, role)
+    if bot:getMainJob() ~= xi.job.PUP or ROLE_INDEX[role] == nil then
+        return false
+    end
+
+    bot:setCharVar(ROLE_VAR, ROLE_INDEX[role])
+    pets.workshop(bot, charId, state, now)
+    return true
+end
+
 -- In a party: remember what the party needs from the automaton (from pup.act).
 function pets.notePartyRole(bot, charId, now)
     local record = xi.worldbots.party and xi.worldbots.party.get(bot, charId, now)

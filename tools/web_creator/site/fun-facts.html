@@ -1,0 +1,100 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Fun Facts - MimicXI</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:ital,wght@0,400;0,500;0,600;1,400&family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="styles.css">
+  <link rel="stylesheet" href="bots.css">
+  <script>window.MIMIC_API_BASE = "";</script>
+</head>
+<body data-screen-label="Fun Facts">
+
+  <section class="page-hero">
+    <div class="container">
+      <a class="back-link" href="leaderboards.html">← Leaderboards</a>
+      <span class="eyebrow">The living world</span>
+      <h1>Fun Facts</h1>
+      <p class="lede">The records nobody sets out to break - the most liked and the least, the unluckiest hunters, the monster everyone fears, the one who never stops shopping. Worked out from everything that has happened on the server.</p>
+      <p class="hall-season" id="facts-at"></p>
+      <p class="bots-hero-links"><a class="btn btn-ghost" href="hall-of-fame.html">Hall of Fame →</a> <a class="btn btn-ghost" href="friends.html">Friendships →</a></p>
+    </div>
+  </section>
+
+  <section class="bots-shell">
+    <div class="container">
+      <div id="facts" aria-live="polite">
+        <div class="bots-loading">Digging through the archives…</div>
+      </div>
+    </div>
+  </section>
+
+  <script src="shell.js"></script>
+  <script src="tweaks.js"></script>
+  <script src="bots-common.js"></script>
+  <script>
+    (function () {
+      const B = window.MimicBots;
+      const REFRESH_MS = 5 * 60000;
+
+      function botRow(e, i) {
+        const sub = [e.text, e.detail].filter(Boolean).map(B.esc).join(" · ");
+        return `
+          <li class="board-row${i === 0 ? " is-top rank-1" : ""}">
+            <span class="board-rank">${i + 1}</span>
+            ${B.avatar(e, "board-avatar")}
+            <span class="board-who">
+              <a class="board-name" href="bot.html?id=${e.charid}">${B.esc(e.name)}</a>
+              <span class="board-sub fact-sub" title="${sub}">${sub}</span>
+            </span>
+          </li>`;
+      }
+
+      function monsterRow(e, i) {
+        return `
+          <li class="board-row${i === 0 ? " is-top rank-1" : ""}">
+            <span class="board-rank">${i + 1}</span>
+            <span class="board-who">
+              <span class="board-name fact-monster">${B.esc(e.name)}</span>
+              <span class="board-sub fact-sub">${B.esc(e.text)}</span>
+            </span>
+          </li>`;
+      }
+
+      function card(f) {
+        const rows = (f.entries || []).map(f.kind === "monsters" ? monsterRow : botRow);
+        const body = rows.length
+          ? `<ol class="board-list">${rows.join("")}</ol>`
+          : `<p class="fact-empty">Nobody yet.</p>`;
+        return `
+          <section class="board-card fact-card">
+            <h2 class="board-title">${B.esc(f.title)}</h2>
+            <p class="fact-blurb">${B.esc(f.blurb)}</p>
+            ${body}
+          </section>`;
+      }
+
+      async function load() {
+        const root = document.getElementById("facts");
+        try {
+          const d = await B.getJson("/api/fun-facts");
+          const at = new Date(d.at * 1000);
+          document.getElementById("facts-at").textContent =
+            `Last worked out ${at.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" })}`;
+          root.innerHTML = (d.groups || []).map(g => `
+            <h2 class="boards-section">${B.esc(g.label)}</h2>
+            <div class="boards-grid">${g.facts.map(card).join("")}</div>`).join("");
+        } catch (e) {
+          root.innerHTML = `<div class="bots-loading">The fun facts are unavailable right now.</div>`;
+        }
+      }
+
+      load();
+      setInterval(load, REFRESH_MS);
+    })();
+  </script>
+</body>
+</html>

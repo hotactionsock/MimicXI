@@ -90,6 +90,37 @@ local function celebration(event, data, level)
     return nil
 end
 
+-- Its best weapon skill hit ('[WB]WsBest', '[WB]WsBestId'): the website's
+-- fun facts ("Hardest hitter", asked for 2026-11-25). A new best of
+-- WS_RECORD_LOG_MIN or more goes in its log too (ws_record: which weapon
+-- skill, on what).
+local WS_RECORD_LOG_MIN = 300
+local wsNames = nil
+
+local function wsName(wsId)
+    if wsNames == nil then
+        wsNames = {}
+        for key, id in pairs(xi.weaponskill or {}) do
+            wsNames[id] = (key:lower():gsub('_', ' '):gsub('(%a)(%w*)', function(a, b) return a:upper() .. b end))
+        end
+    end
+    return wsNames[wsId] or 'a weapon skill'
+end
+
+function log.wsHit(bot, target, wsId, damage)
+    if not IsBotCharacter(bot:getID()) or damage <= bot:getCharVar('[WB]WsBest') then
+        return
+    end
+    bot:setCharVar('[WB]WsBest', damage)
+    bot:setCharVar('[WB]WsBestId', wsId or 0)
+    if damage >= WS_RECORD_LOG_MIN then
+        local ws, mob = wsName(wsId), string.gsub(target:getName(), '_', ' ')
+        log.event(bot, log.NOTABLE, 'combat', 'ws_record',
+            string.format('%s hit %s for %d damage with %s - its hardest yet', bot:getName(), mob, damage, ws),
+            { damage = damage, ws_id = wsId, ws = ws, mob = mob, mob_id = target:getID(), level = bot:getMainLvl(), job = bot:getMainJob() })
+    end
+end
+
 function log.event(bot, level, category, event, message, data)
     LogBotEvent(bot:getID(), level, category, event, message, data)
 
@@ -179,11 +210,32 @@ local GOAL_PHRASES =
     craft  = 'headed to %s to do some crafting',
 }
 
+-- The same goal again within GOAL_REPEAT_SEC isn't news: a bot caught
+-- re-picking it (no way there, picked again at once) logged "set off to meet
+-- their party in Yhoator Jungle" 6,238 times in 48 minutes.
+local GOAL_REPEAT_SEC = 60
+local lastGoal = {} -- charId -> { key, at }
+
+-- Goal lines muted for a bot this second (log.muteGoals): a battlefield
+-- party forming sets everyone a training / meet-the-party goal for the
+-- moment before the run takes them off to the fight.
+local goalMuted = {}
+
+function log.muteGoals(charId)
+    goalMuted[charId] = GetSystemTime()
+end
+
 function log.goal(bot, kind, zoneId)
     local phrase = GOAL_PHRASES[kind]
-    if phrase == nil or zoneId == bot:getZoneID() then
+    if phrase == nil or zoneId == bot:getZoneID() or goalMuted[bot:getID()] == GetSystemTime() then
         return
     end
+
+    local now, key, last = GetSystemTime(), kind .. ':' .. zoneId, lastGoal[bot:getID()]
+    if last and last.key == key and now - last.at < GOAL_REPEAT_SEC then
+        return
+    end
+    lastGoal[bot:getID()] = { key = key, at = now }
 
     local zoneName = GetBotZoneName(zoneId)
     log.event(bot, log.NOTABLE, 'travel', 'goal_' .. kind, bot:getName() .. ' ' .. string.format(phrase, zoneName),
@@ -383,11 +435,25 @@ local PROGRESS =
     mission_completed = { what = 'mission', verb = 'completed',    level = log.MILESTONE },
 }
 
+-- (the engine logs every addMission / addQuest: a mission made current when
+-- the last one was handed in, and again when the bot begins it at the
+-- questgiver, would show twice)
+local PROGRESS_REPEAT_SEC = 10 * 60
+local lastProgress = {}
+
 function log.progress(bot, event, logId, id)
     local kind = PROGRESS[event]
     if kind == nil then
         return
     end
+
+    local now, key = GetSystemTime(), string.format('%s:%d:%d', event, logId, id)
+    local seen = lastProgress[bot:getID()]
+    if seen and seen[key] and now - seen[key] < PROGRESS_REPEAT_SEC then
+        return
+    end
+    lastProgress[bot:getID()] = seen or {}
+    lastProgress[bot:getID()][key] = now
 
     local area, name, areaName
     if kind.what == 'quest' then

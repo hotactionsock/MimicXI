@@ -6,8 +6,9 @@ SET SQL_MODE="NO_AUTO_VALUE_ON_ZERO";
 /*!40101 SET NAMES utf8 */;
 
 --
--- World bot sponsors (tools/web_creator/sponsors.py): accounts an admin lets
--- direct one world bot each - one bot per account, one sponsor per bot.
+-- World bot sponsors (tools/web_creator/sponsors.py): accounts that direct
+-- world bots - granted by an admin, or created by the account itself (kind) -
+-- up to BOTS_PER_ACCOUNT per account, one sponsor per bot.
 -- The website also creates these tables itself if they're missing.
 --
 
@@ -17,8 +18,9 @@ CREATE TABLE IF NOT EXISTS `world_bot_sponsors` (
   `charid`     int(10) unsigned NOT NULL,
   `granted_by` varchar(32)      NOT NULL DEFAULT '',
   `granted_at` int(10) unsigned NOT NULL,
-  PRIMARY KEY (`accid`),
-  UNIQUE KEY `charid` (`charid`)
+  `kind`       varchar(8)       NOT NULL DEFAULT 'granted',
+  PRIMARY KEY (`charid`),
+  KEY `accid` (`accid`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
 
 --

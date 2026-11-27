@@ -40,9 +40,11 @@
   }
 
   function renderHeader() {
-    const navLinks = PAGES.map(p => {
+    // Signed in: its own bots first (the idle game's front page, my-bots.html).
+    const pages = getUser() ? [{ href: "my-bots.html", label: "My bots" }].concat(PAGES) : PAGES;
+    const navLinks = pages.map(p => {
       // A bot's own page, its live view, the leaderboards and linkshells count as the Adventurers section.
-      const page = ["bot.html", "leaderboards.html", "hall-of-fame.html", "watch.html", "linkshells.html", "linkshell.html", "linkshell-events.html", "loot-priorities.html", "chronicle.html", "hunts.html", "friends.html", "spotlight.html", "battlefields.html"].includes(here) ? "bots.html" : here;
+      const page = ["bot.html", "leaderboards.html", "hall-of-fame.html", "fun-facts.html", "watch.html", "linkshells.html", "linkshell.html", "linkshell-events.html", "loot-priorities.html", "chronicle.html", "hunts.html", "friends.html", "spotlight.html", "battlefields.html"].includes(here) ? "bots.html" : here;
       const cls = p.href.toLowerCase() === page ? "active" : "";
       return `<a href="${p.href}" class="nav-link ${cls}">${p.label}</a>`;
     }).join("");

@@ -282,7 +282,7 @@
             <span class="console-meta">sponsors</span>
             <a href="bot.html?id=${s.charid}">${esc(s.bot || "bot " + s.charid)}</a>
             <span class="console-meta">since ${esc(clock(s.granted_at))} · by ${esc(s.granted_by)}</span>
-            <button type="button" class="filter-chip" data-end="${s.accid}">End</button>
+            <button type="button" class="filter-chip" data-end="${s.charid}">End</button>
           </article>`).join("") : `<p class="feed-empty">Nobody sponsors a bot yet.</p>`;
       }
 

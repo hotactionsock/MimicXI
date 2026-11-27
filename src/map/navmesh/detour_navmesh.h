@@ -56,6 +56,7 @@ public:
     auto pathPeak(const position_t& start, const position_t& end, float nearEnd) -> Maybe<float> override;
     auto findRoute(const position_t& start, const position_t& end) const -> Maybe<std::vector<position_t>> override;
     auto islandOf(const position_t& pos) const -> uint32 override;
+    auto setWallClearance(float yalms) -> void override;
 
     [[nodiscard]] static auto detourStatusString(const uint32 status) -> std::string;
 
@@ -68,6 +69,10 @@ private:
         dtPolyRef            ref;
         std::array<float, 3> nearest;
     };
+
+    // Pushes the straight path's turning corners (points 1 .. count-2, in
+    // navMeshQueryStraightPath*Data_) away from walls to wallClearance_.
+    auto keepClearOfWalls(int32 count, const dtQueryFilter& filter) -> void;
 
     // Nearest poly to `pos` within `extents`, or nullopt on failure or when none is in range.
     auto lookupPoly(const std::array<float, 3>& pos, const float* extents, const dtQueryFilter& filter) const -> Maybe<PolyLookup>;
@@ -85,6 +90,8 @@ private:
     std::vector<float>         navMeshQueryStraightPathFloatData_;
     std::vector<unsigned char> navMeshQueryStraightPathFlagData_;
     std::vector<dtPolyRef>     navMeshQueryStraightPathPolyData_;
+
+    float wallClearance_{ 0.0f }; // setWallClearance: 0 = shortest path
 
     // islandOf: polygon -> island (1-based), labelled on first use.
     mutable std::unordered_map<dtPolyRef, uint32> islands_;

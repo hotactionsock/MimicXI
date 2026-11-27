@@ -488,7 +488,9 @@ function warp.find(bot, state, now, zoneId, goalZoneId, crystals, hopsBetween, n
     -- long way round beats dying there again.
     local mem = xi.worldbots.memory
     local function deadly(destZoneId)
-        return closedZone(destZoneId) or (destZoneId ~= goalZoneId and mem ~= nil and mem.avoid(bot, mem.ZONE, destZoneId, now))
+        return closedZone(destZoneId) or (destZoneId ~= goalZoneId and mem ~= nil and mem.avoid(bot, mem.ZONE, destZoneId, now)) or
+            -- (behind a mission gate it hasn't passed - the Sky: worldbots_quests.lua)
+            (xi.worldbots.quests ~= nil and not xi.worldbots.quests.mayEnter(bot, destZoneId))
     end
 
     -- Outpost teleports from its own nation's gate guard.

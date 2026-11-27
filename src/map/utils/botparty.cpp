@@ -454,48 +454,82 @@ namespace
 constexpr uint16 kItemLinkshell = 513;
 constexpr uint16 kItemLinkpearl = 515;
 
-// Wears an item from the inventory in the Linkshell 1 slot, taking off
-// whatever linkshell was there. True if it's on.
-// The linkshell item in its Linkshell 1 slot, or null. getEquip() hands back a
-// CItemEquipment*, which a linkshell item isn't (CItemLinkshell derives from
-// CItem): a dynamic_cast straight from it always fails, so go through CItem.
-auto wornLink1(CCharEntity* PChar) -> CItemLinkshell*
+// Linkshell slots: 1 (Linkshell 1 - its name shows over the head) or 2.
+auto linkSlot(uint8 lsNum) -> SLOTTYPE
 {
-    return dynamic_cast<CItemLinkshell*>(reinterpret_cast<CItem*>(PChar->getEquip(SLOT_LINK1)));
+    return lsNum == 2 ? SLOT_LINK2 : SLOT_LINK1;
 }
 
-auto wearInLink1(CCharEntity* PChar, CItemLinkshell* PItem) -> bool
+// The linkshell item in a linkshell slot, or null. getEquip() hands back a
+// CItemEquipment*, which a linkshell item isn't (CItemLinkshell derives from
+// CItem): a dynamic_cast straight from it always fails, so go through CItem.
+auto wornLink(CCharEntity* PChar, uint8 lsNum) -> CItemLinkshell*
 {
-    if (auto* PWorn = wornLink1(PChar))
+    return dynamic_cast<CItemLinkshell*>(reinterpret_cast<CItem*>(PChar->getEquip(linkSlot(lsNum))));
+}
+
+// Takes off whatever is worn in a linkshell slot.
+void unwearLink(CCharEntity* PChar, uint8 lsNum)
+{
+    if (auto* PWorn = wornLink(PChar, lsNum))
+    {
+        linkshell::DelOnlineMember(PChar, PWorn);
+        PChar->clearEquip(linkSlot(lsNum));
+        PChar->pushPacket<GP_SERV_COMMAND_ITEM_LIST>(PWorn, ItemLockFlg::Normal);
+        if (lsNum == 1)
+        {
+            PChar->updatemask |= UPDATE_HP;
+        }
+        charutils::SaveCharEquip(PChar);
+        PChar->pushPacket<GP_SERV_COMMAND_GROUP_COMLINK>(PChar, lsNum);
+    }
+}
+
+// Wears an item from the inventory in a linkshell slot (1 or 2), taking off
+// whatever linkshell was there - and the item itself from the other slot, if
+// it's worn there (a social shell moving from Linkshell 1 to 2 at the split).
+// As the client's equip request does (0x0c4_group_comlink_active.cpp). True if it's on.
+auto wearInLink(CCharEntity* PChar, CItemLinkshell* PItem, uint8 lsNum) -> bool
+{
+    lsNum = lsNum == 2 ? 2 : 1;
+    if (auto* PWorn = wornLink(PChar, lsNum))
     {
         if (PWorn == PItem)
         {
             return true;
         }
 
-        linkshell::DelOnlineMember(PChar, PWorn);
-        PChar->clearEquip(SLOT_LINK1);
+        unwearLink(PChar, lsNum);
     }
 
-    linkshell::AddOnlineMember(PChar, PItem, 1);
-    if (!PChar->bindEquip(SLOT_LINK1, PItem))
+    const uint8 other = lsNum == 1 ? 2 : 1;
+    if (wornLink(PChar, other) == PItem)
+    {
+        unwearLink(PChar, other);
+    }
+
+    linkshell::AddOnlineMember(PChar, PItem, lsNum);
+    if (!PChar->bindEquip(linkSlot(lsNum), PItem))
     {
         linkshell::DelOnlineMember(PChar, PItem);
         return false;
     }
 
-    PChar->updatemask |= UPDATE_HP; // the linkshell name over its head
+    if (lsNum == 1)
+    {
+        PChar->updatemask |= UPDATE_HP; // the linkshell name over its head
+    }
     PChar->pushPacket<GP_SERV_COMMAND_ITEM_LIST>(PItem, ItemLockFlg::Linkshell);
     charutils::SaveCharEquip(PChar);
-    PChar->pushPacket<GP_SERV_COMMAND_GROUP_COMLINK>(PChar, 1);
+    PChar->pushPacket<GP_SERV_COMMAND_GROUP_COMLINK>(PChar, lsNum);
     PChar->pushPacket<GP_SERV_COMMAND_ITEM_ATTR>(PItem, LOC_INVENTORY, PItem->getSlotID());
     PChar->pushPacket<GP_SERV_COMMAND_ITEM_SAME>(PChar);
     PChar->pushPacket<CCharStatusPacket>(PChar);
     return true;
 }
 
-// Gives a configured linkshell item and wears it. True if it's on.
-auto giveAndWear(CCharEntity* PChar, uint16 itemId, LSTYPE type, uint32 lsid, const std::string& name, uint16 color) -> bool
+// Gives a configured linkshell item and wears it in a linkshell slot. True if it's on.
+auto giveAndWear(CCharEntity* PChar, uint16 itemId, LSTYPE type, uint32 lsid, const std::string& name, uint16 color, uint8 lsNum) -> bool
 {
     if (PChar->getStorage(LOC_INVENTORY)->GetFreeSlotsCount() == 0)
     {
@@ -528,7 +562,7 @@ auto giveAndWear(CCharEntity* PChar, uint16 itemId, LSTYPE type, uint32 lsid, co
     }
 
     auto* PInserted = dynamic_cast<CItemLinkshell*>(PChar->getStorage(LOC_INVENTORY)->GetItem(slot));
-    return PInserted != nullptr && wearInLink1(PChar, PInserted);
+    return PInserted != nullptr && wearInLink(PChar, PInserted, lsNum);
 }
 
 // Its own linkshell item for lsid (the shell or a pearl), wherever it keeps
@@ -558,7 +592,7 @@ auto findShellItem(CCharEntity* PChar, uint32 lsid, uint8* location = nullptr) -
 
 } // namespace
 
-auto CreateBotLinkshell(uint32 leaderId, const std::string& name, uint16 color) -> uint32
+auto CreateBotLinkshell(uint32 leaderId, const std::string& name, uint16 color, uint8 lsNum) -> uint32
 {
     auto* PChar = liveBot(leaderId);
     if (PChar == nullptr || PChar->getStorage(LOC_INVENTORY)->GetFreeSlotsCount() == 0)
@@ -573,7 +607,7 @@ auto CreateBotLinkshell(uint32 leaderId, const std::string& name, uint16 color) 
         return 0;
     }
 
-    if (!giveAndWear(PChar, kItemLinkshell, LSTYPE_LINKSHELL, lsid, name, color))
+    if (!giveAndWear(PChar, kItemLinkshell, LSTYPE_LINKSHELL, lsid, name, color, lsNum))
     {
         ShowWarningFmt("botutils: bot linkshell {} registered but {} could not take the shell", name, PChar->getName());
     }
@@ -581,7 +615,7 @@ auto CreateBotLinkshell(uint32 leaderId, const std::string& name, uint16 color) 
     return lsid;
 }
 
-auto EnsureBotLinkpearl(uint32 charId, uint32 lsid) -> bool
+auto EnsureBotLinkpearl(uint32 charId, uint32 lsid, uint8 lsNum) -> bool
 {
     auto* PChar = liveBot(charId);
     if (PChar == nullptr || lsid == 0 || PChar->isInEvent())
@@ -589,18 +623,18 @@ auto EnsureBotLinkpearl(uint32 charId, uint32 lsid) -> bool
         return false;
     }
 
-    // Already wearing it.
-    if (auto* PWorn = wornLink1(PChar); PWorn != nullptr && PWorn->GetLSID() == lsid)
+    // Already wearing it there.
+    if (auto* PWorn = wornLink(PChar, lsNum); PWorn != nullptr && PWorn->GetLSID() == lsid)
     {
         return true;
     }
 
-    // Owns one (in the inventory): wear it. Elsewhere: it's worn from the
-    // inventory, so a fresh pearl is the simpler way.
+    // Owns one (in the inventory, or worn in the other slot): wear it there.
+    // Elsewhere: it's worn from the inventory, so a fresh pearl is the simpler way.
     uint8 where = LOC_INVENTORY;
     if (auto* PHeld = findShellItem(PChar, lsid, &where); PHeld != nullptr && where == LOC_INVENTORY)
     {
-        return wearInLink1(PChar, PHeld);
+        return wearInLink(PChar, PHeld, lsNum);
     }
 
     const auto rset = db::preparedStmt("SELECT name, color FROM linkshells WHERE linkshellid = ? AND broken = 0 LIMIT 1", lsid);
@@ -609,7 +643,7 @@ auto EnsureBotLinkpearl(uint32 charId, uint32 lsid) -> bool
         return false; // broken up, or never made
     }
 
-    return giveAndWear(PChar, kItemLinkpearl, LSTYPE_LINKPEARL, lsid, rset->get<std::string>("name"), rset->get<uint16>("color"));
+    return giveAndWear(PChar, kItemLinkpearl, LSTYPE_LINKPEARL, lsid, rset->get<std::string>("name"), rset->get<uint16>("color"), lsNum);
 }
 
 void RemoveBotLinkshellItems(uint32 charId, uint32 lsid)
@@ -620,13 +654,13 @@ void RemoveBotLinkshellItems(uint32 charId, uint32 lsid)
         return;
     }
 
-    if (auto* PWorn = wornLink1(PChar); PWorn != nullptr && PWorn->GetLSID() == lsid)
+    // Worn in either slot: off.
+    for (const uint8 lsNum : { uint8{ 1 }, uint8{ 2 } })
     {
-        linkshell::DelOnlineMember(PChar, PWorn);
-        PChar->clearEquip(SLOT_LINK1);
-        PChar->updatemask |= UPDATE_HP;
-        charutils::SaveCharEquip(PChar);
-        PChar->pushPacket<GP_SERV_COMMAND_GROUP_COMLINK>(PChar, 1);
+        if (auto* PWorn = wornLink(PChar, lsNum); PWorn != nullptr && PWorn->GetLSID() == lsid)
+        {
+            unwearLink(PChar, lsNum);
+        }
     }
 
     // Every shell/pearl of it it holds goes (a pearl from a linkshell it left is junk).

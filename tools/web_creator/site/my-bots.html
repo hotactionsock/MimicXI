@@ -1,0 +1,182 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>My bots — MimicXI</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:ital,wght@0,400;0,500;0,600;1,400&family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="styles.css">
+  <link rel="stylesheet" href="account.css">
+  <script>window.MIMIC_API_BASE = "";</script>
+  <style>
+    .away-head { display: flex; justify-content: space-between; align-items: flex-end; gap: 20px; flex-wrap: wrap; margin-bottom: 26px; }
+    .away-head p { margin: 6px 0 0; color: var(--ink-soft); }
+    .away-windows { display: flex; gap: 8px; }
+    .away-grid { display: grid; gap: 22px; }
+    .away-card { background: var(--paper); border: 1px solid var(--line); border-radius: var(--radius-lg); padding: 22px 24px; }
+    .away-top { display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; flex-wrap: wrap; }
+    .away-name { display: flex; align-items: baseline; gap: 12px; flex-wrap: wrap; }
+    .away-name h2 { margin: 0; font-size: 1.7rem; }
+    .away-name h2 a { color: var(--ink); text-decoration: none; }
+    .away-badge { font-family: var(--mono); font-size: 0.75rem; padding: 3px 8px; border: 1px solid var(--line); border-radius: var(--radius); color: var(--crystal-amber); }
+    .away-status { font-size: 0.85rem; color: var(--ink-soft); }
+    .away-status .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--ink-faint); margin-right: 6px; }
+    .away-status .dot.on { background: #8fb59e; box-shadow: 0 0 8px #8fb59e; }
+    .away-now { margin: 8px 0 0; color: var(--ink-soft); font-size: 0.9rem; }
+    .away-links { display: flex; gap: 8px; flex-wrap: wrap; }
+    .away-highlight { margin: 18px 0 4px; padding: 12px 16px; border-left: 3px solid var(--crystal-amber); background: rgba(232, 199, 133, 0.06);
+      font-family: var(--serif); font-size: 1.25rem; color: var(--ink); }
+    .away-stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); gap: 10px; margin: 16px 0; }
+    .away-stat { background: var(--bg-2); border: 1px solid var(--line-soft); border-radius: var(--radius); padding: 10px 12px; }
+    .away-stat b { display: block; font-size: 1.3rem; color: var(--ink); font-weight: 600; }
+    .away-stat span { font-family: var(--mono); font-size: 0.68rem; letter-spacing: 0.1em; text-transform: uppercase; color: var(--ink-faint); }
+    .away-lists { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 14px 22px; }
+    .away-list h3 { font-family: var(--mono); font-size: 0.72rem; letter-spacing: 0.12em; text-transform: uppercase; color: var(--ink-faint); font-weight: 500; margin: 0 0 6px; }
+    .away-list p { margin: 0; color: var(--ink-soft); font-size: 0.92rem; line-height: 1.5; }
+    .away-nudges { margin: 18px 0 0; padding: 0; list-style: none; display: grid; gap: 6px; }
+    .away-nudges a { display: block; padding: 9px 14px; border: 1px dashed var(--line); border-radius: var(--radius); color: var(--ink-soft); text-decoration: none; font-size: 0.9rem; }
+    .away-nudges a:hover { border-color: var(--crystal-amber); color: var(--ink); }
+    .away-nudges a::before { content: "→ "; color: var(--crystal-amber); }
+    .away-quiet { color: var(--ink-faint); font-style: italic; margin: 16px 0 0; }
+    .away-campaign { margin-top: 10px; font-size: 0.88rem; color: var(--ink-soft); }
+    .away-campaign b { color: var(--ink); font-weight: 500; }
+  </style>
+</head>
+<body data-screen-label="My bots">
+
+  <section>
+    <div class="container">
+      <div class="away-head">
+        <div>
+          <span class="eyebrow">While you were away</span>
+          <h1 style="margin-top: 8px;">Your bots</h1>
+          <p id="away-since">Catching up...</p>
+        </div>
+        <div class="away-windows" id="away-windows">
+          <button type="button" class="tile-pill selected" data-window="visit">Since last visit</button>
+          <button type="button" class="tile-pill" data-window="day">24 hours</button>
+          <button type="button" class="tile-pill" data-window="week">7 days</button>
+        </div>
+      </div>
+      <div id="away-alert"></div>
+      <div class="away-grid" id="away-grid"></div>
+    </div>
+  </section>
+
+  <script src="shell.js"></script>
+  <script src="tweaks.js"></script>
+  <script src="auth.js"></script>
+  <script>
+    (function () {
+      const esc = s => String(s == null ? "" : s).replace(/[&<>"']/g, ch => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[ch]));
+      const num = n => Number(n || 0).toLocaleString();
+      let windowKey = "visit";
+
+      function ago(sec) {
+        if (sec < 3600) return `${Math.max(1, Math.round(sec / 60))} minutes`;
+        if (sec < 2 * 86400) return `${Math.round(sec / 3600)} hours`;
+        return `${Math.round(sec / 86400)} days`;
+      }
+
+      function stat(value, label) {
+        return value ? `<div class="away-stat"><b>${value}</b><span>${label}</span></div>` : "";
+      }
+
+      function list(title, items) {
+        return items && items.length ? `<div class="away-list"><h3>${title}</h3><p>${items.map(esc).join(", ")}</p></div>` : "";
+      }
+
+      function card(b) {
+        const s = b.summary, n = b.now || {};
+        const levels = s.levels.map(l => `${l.job} ${l.from} → ${l.to}`);
+        const gained = s.levels.reduce((t, l) => t + (l.to - l.from), 0);
+        const stats = [
+          stat(gained ? "+" + gained : 0, gained === 1 ? "level" : "levels"),
+          stat(s.exp ? num(s.exp) : 0, "experience"),
+          stat(s.kills ? num(s.kills) : 0, "monsters"),
+          stat(s.items ? num(s.items) : 0, "items found"),
+          stat(s.gil ? num(s.gil) : 0, "gil from sales"),
+          stat(s.nms.length, "NMs beaten"),
+          stat(s.battlefields.length, "battlefields won"),
+          stat((s.quests || []).length, (s.quests || []).length === 1 ? "quest" : "quests"),
+          stat((s.missions || []).length, (s.missions || []).length === 1 ? "mission" : "missions"),
+          stat(s.deaths, s.deaths === 1 ? "death" : "deaths"),
+        ].join("");
+        const lists = [
+          list("Levels", levels),
+          list("New gear", s.gear),
+          list("Spells learned", s.spells),
+          list("Notorious monsters", s.nms),
+          list("Battlefields", s.battlefields),
+          list("Jobs unlocked", s.jobs_unlocked),
+          list("Crafting", s.crafts),
+          list("Artifact gear", s.artifacts),
+          list("Rank", s.ranks),
+          list("Missions", s.missions),
+          list("Quests", s.quests),
+        ].join("");
+        const quiet = !stats && !lists;
+        const camp = b.campaign ? `<p class="away-campaign">Campaign: <b>${esc(b.campaign.text)}</b>${b.campaign.target ? ` - ${b.campaign.current} / ${b.campaign.target}` : ""}</p>` : "";
+        return `
+          <article class="away-card">
+            <div class="away-top">
+              <div>
+                <div class="away-name">
+                  <h2><a href="bot.html?id=${b.charid}">${esc(b.name)}</a></h2>
+                  ${b.job ? `<span class="away-badge">${esc(b.job)} ${b.level}</span>` : ""}
+                  <span class="away-status"><span class="dot ${b.online ? "on" : ""}"></span>${b.online ? "Online" : "Resting"}${n.zone ? " · " + esc(n.zone) : ""} · ${num(n.gil)} gil</span>
+                </div>
+                ${n.doing ? `<p class="away-now">Latest: ${esc(n.doing)}</p>` : ""}
+                ${camp}
+              </div>
+              <div class="away-links">
+                <a class="btn btn-ghost" href="watch.html?id=${b.charid}">Campaign &amp; controls</a>
+                <a class="btn btn-ghost" href="bot.html?id=${b.charid}#collections">Collections</a>
+              </div>
+            </div>
+            ${b.highlight ? `<div class="away-highlight">${esc(b.highlight)}</div>` : ""}
+            ${quiet ? `<p class="away-quiet">A quiet spell - nothing much to report.</p>` : `<div class="away-stats">${stats}</div><div class="away-lists">${lists}</div>`}
+            ${b.nudges.length ? `<ul class="away-nudges">${b.nudges.map(x => `<li><a href="${esc(x.href)}">${esc(x.text)}</a></li>`).join("")}</ul>` : ""}
+          </article>`;
+      }
+
+      async function load() {
+        const r = await MimicAuth.api("/api/me/away" + (windowKey === "visit" ? "" : "?window=" + windowKey));
+        if (r.status === 401) { location.href = "signin.html?next=my-bots.html"; return; }
+        if (!r.ok) { document.getElementById("away-alert").innerHTML = `<div class="alert error">Couldn't load your bots.</div>`; return; }
+        const d = r.data;
+        const span = ago(d.now - d.since);
+        document.getElementById("away-since").textContent = windowKey === "visit"
+          ? (d.first_visit ? `Welcome - here's the last ${span}.` : `Since your last visit, ${span} ago.`)
+          : `The last ${span}.`;
+        const grid = document.getElementById("away-grid");
+        if (!d.bots.length) {
+          grid.innerHTML = `
+            <div class="empty-state" style="padding:32px;">
+              <p>You have no bots yet. A bot plays the world on its own; you set its goals and watch it grow.</p>
+              <a href="create-bot.html" class="btn btn-primary">Create your first bot</a>
+            </div>`;
+          return;
+        }
+        grid.innerHTML = d.bots.map(card).join("") +
+          (d.bots.length < d.limit ? `<p style="margin-top:6px;"><a href="create-bot.html" class="btn btn-ghost">+ Create another bot (${d.bots.length} of ${d.limit})</a></p>` : "");
+      }
+
+      document.getElementById("away-windows").addEventListener("click", e => {
+        const t = e.target.closest("[data-window]"); if (!t) return;
+        windowKey = t.dataset.window;
+        document.querySelectorAll("#away-windows .tile-pill").forEach(p => p.classList.toggle("selected", p === t));
+        load();
+      });
+
+      (async () => {
+        const auth = await MimicAuth.requireAuth();
+        if (!auth) return;
+        load();
+      })();
+    })();
+  </script>
+</body>
+</html>

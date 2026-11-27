@@ -65,6 +65,16 @@ function memory.avoid(bot, kind, ref, now)
     return memory.danger(bot, kind, ref, now) >= AVOID_DANGER
 end
 
+-- Is the next zone on its route one to stay out of? A zone it only means to
+-- pass through, where it has died enough lately (any death there counts: the
+-- zone memory). Emeraldx's every trip west from Bastok went through Oldton
+-- Movalpolos: 36 deaths in 8 hours, because route deaths were held against
+-- each destination (a new one each time its party moved) and nothing kept
+-- the route out of Oldton itself.
+function memory.noWayThrough(bot, nextZoneId, goalZoneId, now)
+    return nextZoneId ~= goalZoneId and memory.avoid(bot, memory.ZONE, nextZoneId, now)
+end
+
 -- Appeal multiplier from experience: below 1 for places it has died, a little
 -- above 1 for zones it has trained in successfully lately.
 function memory.trust(bot, kind, ref, now)
@@ -104,6 +114,12 @@ function memory.recordDeath(bot, charId, state, now)
         state.nmCooldown = state.nmCooldown or {}
         state.nmCooldown[chase.mobId] = now + 2 * 60 * 60
         xi.worldbots.log.nmResult(bot, chase.name, 'it was too strong')
+        if xi.worldbots.nm.noteChaseDeath then
+            xi.worldbots.nm.noteChaseDeath(bot, now)
+        end
+        if xi.worldbots.nm.rememberForHelp then
+            xi.worldbots.nm.rememberForHelp(bot, chase.mobId, now)
+        end
     end
 
     if goal == nil then
@@ -112,7 +128,10 @@ function memory.recordDeath(bot, charId, state, now)
 
     if goal.kind == 'nm' and goal.nm then
         RecordBotDeath(charId, memory.NM, goal.nm.mobId, level)
-        if memory.avoid(bot, memory.NM, goal.nm.mobId, now) then
+        -- (a linkshell's event: the event decides when it's over - Testpld gave
+        -- up on Kirin after two deaths, with seventeen still fighting it)
+        local onEvent = xi.worldbots.endgame and xi.worldbots.endgame.eventOf and xi.worldbots.endgame.eventOf(charId)
+        if not onEvent and memory.avoid(bot, memory.NM, goal.nm.mobId, now) then
             xi.worldbots.log.nmResult(bot, goal.nm.name, 'too dangerous for now')
             state.goal = nil
         end

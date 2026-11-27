@@ -1,13 +1,16 @@
-"""Bot linkshells - the social circles bots form with their friends
-(scripts/globals/worldbots_linkshell.lua).
+"""Bot linkshells (scripts/globals/worldbots_linkshell.lua): social ones -
+circles of friends - and endgame ones (HNM linkshells: a main at 70+, built
+around the jobs and roles they need). A bot can be in one of each.
 
 The game keeps them as server variables:
     WB_LS_NEXT         the next linkshell number
     WB_LS_<id>_LEAD    its leader's charid (0 = broken up)
     WB_LS_<id>_AT      when it was founded
-    WB_LSM_<charid>    the linkshell a bot belongs to (0 = none)
+    WB_LS_<id>_KIND    1 = endgame (0 = social)
+    WB_LSM_<charid>    the social linkshell a bot belongs to (0 = none)
     WB_LSJ_<charid>    when it joined
     WB_LSO_<charid>    the linkshell it's an officer of (0 = none)
+    WB_LSE_ / WB_LSEJ_ / WB_LSEO_   the same for its endgame linkshell
 and names each one from its number - the word lists below must match the Lua.
 
     /linkshells.html, /linkshell.html?id=N    the pages (site/)
@@ -104,39 +107,57 @@ def linkshell_name(ls_id):
     return ADJECTIVES[adj] + NOUNS[noun]
 
 
-def _registry(cur):
-    """{id: {'id', 'name', 'leader', 'founded', 'members': {charid: joined}}} for linkshells still going."""
+# Membership variables by kind (worldbots_linkshell.lua K).
+KIND_VARS = {'social': ('LSM', 'LSJ', 'LSO'), 'endgame': ('LSE', 'LSEJ', 'LSEO')}
+RECRUIT_VARS = {'social': 'LSRC', 'endgame': 'LSERC'}  # 1 = a recruit, on probation
+
+
+def _registry(cur, kind=None):
+    """{id: {'id', 'name', 'kind', 'leader', 'founded', 'members': {charid: joined}, 'officers'}}
+    for linkshells still going (kind: 'social' / 'endgame' - None for both)."""
     cur.execute("SELECT name, value FROM server_variables WHERE name LIKE 'WB_LS%'")
-    shells, member_of, joined, officer_of = {}, {}, {}, {}
+    shells = {}
+    var = {k: {} for vs in KIND_VARS.values() for k in vs}
+    for k in RECRUIT_VARS.values():
+        var[k] = {}
     for name, value in cur.fetchall():
         parts = name.split('_')
-        # WB_LS_<id>_LEAD / WB_LS_<id>_AT
+        # WB_LS_<id>_LEAD / _AT / _KIND
         if len(parts) == 4 and parts[1] == 'LS' and parts[2].isdigit():
-            shell = shells.setdefault(int(parts[2]), {'leader': 0, 'founded': 0})
+            shell = shells.setdefault(int(parts[2]), {'leader': 0, 'founded': 0, 'kind': 0})
             if parts[3] == 'LEAD':
                 shell['leader'] = value
             elif parts[3] == 'AT':
                 shell['founded'] = value
-        # WB_LSM_<charid> / WB_LSJ_<charid>
-        elif len(parts) == 3 and parts[2].isdigit() and parts[1] in ('LSM', 'LSJ', 'LSO'):
-            {'LSM': member_of, 'LSJ': joined, 'LSO': officer_of}[parts[1]][int(parts[2])] = value
+            elif parts[3] == 'KIND':
+                shell['kind'] = value
+        # WB_LSM_<charid> / WB_LSJ_ / WB_LSO_ and the endgame WB_LSE_ / WB_LSEJ_ / WB_LSEO_
+        elif len(parts) == 3 and parts[2].isdigit() and parts[1] in var:
+            var[parts[1]][int(parts[2])] = value
 
     out = {}
     for ls_id, shell in shells.items():
-        if shell['leader'] > 0:
-            out[ls_id] = {'id': ls_id, 'name': linkshell_name(ls_id), 'leader': shell['leader'],
-                          'founded': shell['founded'], 'members': {}, 'officers': set()}
-    for charid, ls_id in member_of.items():
-        if ls_id in out:
-            out[ls_id]['members'][charid] = joined.get(charid, 0)
-            if officer_of.get(charid) == ls_id:
-                out[ls_id]['officers'].add(charid)
+        k = 'endgame' if shell['kind'] == 1 else 'social'
+        if shell['leader'] > 0 and (kind is None or kind == k):
+            out[ls_id] = {'id': ls_id, 'name': linkshell_name(ls_id), 'kind': k, 'leader': shell['leader'],
+                          'founded': shell['founded'], 'members': {}, 'officers': set(), 'recruits': set()}
+    for k, (mem, join, off) in KIND_VARS.items():
+        for charid, ls_id in var[mem].items():
+            shell = out.get(ls_id)
+            if shell and shell['kind'] == k:
+                shell['members'][charid] = var[join].get(charid, 0)
+                if var[off].get(charid) == ls_id:
+                    shell['officers'].add(charid)
+                elif var[RECRUIT_VARS[k]].get(charid) == 1:
+                    shell['recruits'].add(charid)
     return out
 
 
-def linkshell_of(cur, charid):
-    """The bot's linkshell as {'id', 'name', 'leader', 'rank' (Leader / Officer / Member), 'color'} (or None) - for its page."""
-    cur.execute('SELECT value FROM server_variables WHERE name = ?', ('WB_LSM_%d' % charid,))
+def linkshell_of(cur, charid, kind='social'):
+    """The bot's linkshell (social, or kind='endgame') as {'id', 'name', 'kind', 'leader',
+    'rank' (Leader / Officer / Member), 'color'} (or None) - for its page."""
+    mem, _, off = KIND_VARS['endgame' if kind == 'endgame' else 'social']
+    cur.execute('SELECT value FROM server_variables WHERE name = ?', ('WB_%s_%d' % (mem, charid),))
     row = cur.fetchone()
     if not row or not row[0]:
         return None
@@ -145,11 +166,15 @@ def linkshell_of(cur, charid):
     lead = cur.fetchone()
     if not lead or not lead[0]:
         return None
-    cur.execute('SELECT value FROM server_variables WHERE name = ?', ('WB_LSO_%d' % charid,))
+    cur.execute('SELECT value FROM server_variables WHERE name = ?', ('WB_%s_%d' % (off, charid),))
     officer = cur.fetchone()
+    cur.execute('SELECT value FROM server_variables WHERE name = ?', ('WB_%s_%d' % (RECRUIT_VARS['endgame' if kind == 'endgame' else 'social'], charid),))
+    recruit = cur.fetchone()
     leader  = lead[0] == charid
-    rank    = 'Leader' if leader else 'Officer' if officer and officer[0] == ls_id else 'Member'
-    return {'id': ls_id, 'name': linkshell_name(ls_id), 'leader': leader, 'rank': rank, 'color': linkshell_color(cur, ls_id)}
+    rank    = ('Leader' if leader else 'Officer' if officer and officer[0] == ls_id
+               else 'Recruit' if recruit and recruit[0] == 1 else 'Member')
+    return {'id': ls_id, 'name': linkshell_name(ls_id), 'kind': 'endgame' if kind == 'endgame' else 'social',
+            'leader': leader, 'rank': rank, 'color': linkshell_color(cur, ls_id)}
 
 
 # ── Potential members ──
@@ -165,16 +190,13 @@ INVITE_LIKE_EG  = 8    # ...or this much, an endgame linkshell recruiting a 50+
 INVITE_RIVAL    = -30  # never someone a member feels this badly about
 INVITE_SOCIABLE = 10   # loners mostly turn invitations down
 ENDGAME_LEVEL   = 50
-SIZE_CAPS       = ((30, 12), (50, 20), (70, 30), (999, 50))
+NO_CAP          = 100000  # linkshells have no member limit (worldbots_linkshell.lua)
 CLOSE_AT        = 0.6  # "close": this far towards the nearest way in
 CLOSE_SHOWN     = 12
 
 
 def _size_cap(avg_level):
-    for below, cap in SIZE_CAPS:
-        if avg_level < below:
-            return cap
-    return SIZE_CAPS[-1][1]
+    return NO_CAP
 
 
 def _feelings(cur):
@@ -210,7 +232,7 @@ def _prospects(cur, shell, shells, profiles):
     avg     = sum(profiles[m]['main_level'] for m in members) / len(members)
     endgame = avg >= ENDGAME_LEVEL
     cap     = _size_cap(avg)
-    taken   = {c for s in shells.values() for c in s['members']}
+    taken   = {c for s in shells.values() if s.get('kind', 'social') == shell.get('kind', 'social') for c in s['members']}
     liked_by = min(JOIN_LIKED_BY, max(1, -(-len(members) // 2)))
 
     out = []
@@ -277,6 +299,88 @@ def _prospects(cur, shell, shells, profiles):
     return {'list': ready + close, 'full': len(members) >= cap, 'cap': cap}
 
 
+EG_LEVEL   = 70  # a main at this level: eligible for an endgame linkshell (worldbots_linkshell.lua EG_LEVEL)
+EG_SIZE    = NO_CAP  # (no member limit)
+
+
+def _eg_prospects(cur, shell, shells, profiles):
+    """Eligible bots (a main at EG_LEVEL+, WB_MLV_<charid>) not in an endgame
+    linkshell yet - who could apply here, or be recruited."""
+    cur.execute("SELECT name, value FROM server_variables WHERE name LIKE 'WB!_MLV!_%' ESCAPE '!' AND value >= ?", (EG_LEVEL,))
+    best = {}
+    for name, value in cur.fetchall():
+        tail = name[len('WB_MLV_'):]
+        if tail.isdigit():
+            best[int(tail)] = value
+    taken = {c for s in shells.values() if s.get('kind') == 'endgame' for c in s['members']}
+    out = []
+    for c, level in best.items():
+        p = profiles.get(c)
+        if p is None or c in taken:
+            continue
+        out.append({'charid': c, 'name': p['name'], 'main_abbr': p['main_abbr'], 'main_level': p['main_level'],
+                    'race': p['race'], 'face': p['face'], 'online': p['online'], 'zone': p['zone'],
+                    'ready': True, 'progress': 1.0, 'route': 'apply',
+                    'why': ['a main at %d - can apply, or be recruited' % level], 'needs': None, 'loner': False, 'shy': False})
+    out.sort(key=lambda r: (not r['online'], -r['main_level'], r['name']))
+    return {'list': out[:30], 'full': len(shell['members']) >= EG_SIZE, 'cap': EG_SIZE}
+
+
+def _applicants(cur, ls_id, profiles):
+    """Bots that have applied to this (endgame) linkshell: WB_LSAP_<charid> = its id, WB_LSAPT_ = when."""
+    cur.execute("SELECT name, value FROM server_variables WHERE name LIKE 'WB!_LSAP%' ESCAPE '!'")
+    shell_of, at = {}, {}
+    for name, value in cur.fetchall():
+        tail = name.rsplit('_', 1)[-1]
+        if not tail.isdigit():
+            continue
+        if name.startswith('WB_LSAPT_'):
+            at[int(tail)] = value
+        else:
+            shell_of[int(tail)] = value
+    out = []
+    for c, sid in shell_of.items():
+        p = profiles.get(c)
+        if sid == ls_id and p:
+            out.append({'charid': c, 'name': p['name'], 'main_abbr': p['main_abbr'], 'main_level': p['main_level'],
+                        'online': p['online'], 'applied': at.get(c, 0)})
+    out.sort(key=lambda r: r['applied'])
+    return out
+
+
+BANK_LEDGER_SHOWN = 30
+
+
+def bank_of(cur, ls_id):
+    """Its bank (worldbots_lsbank.lua): gil, items, and the ledger (newest first)."""
+    cur.execute("SELECT name, value FROM server_variables WHERE name = ? OR name LIKE ? ESCAPE '!'",
+                ('WB_LS_%d_GIL' % ls_id, 'WB!_LSB!_%d!_%%' % ls_id))
+    gil, slots = 0, {}
+    for name, value in cur.fetchall():
+        if name.endswith('_GIL'):
+            gil = value
+            continue
+        key = name[len('WB_LSB_%d_' % ls_id):]
+        if key[:1] in ('I', 'Q', 'T') and key[1:].isdigit():
+            slots.setdefault(int(key[1:]), {})[key[0]] = value
+    ids = [v['I'] for v in slots.values() if v.get('I') and v.get('Q')]
+    names = {}
+    if ids:
+        cur.execute('SELECT itemid, name FROM item_basic WHERE itemid IN (%s)' % ','.join('?' * len(ids)), ids)
+        names = {i: n.replace('_', ' ').title() for i, n in cur.fetchall()}
+    items = [{'item_id': v['I'], 'name': names.get(v['I'], '#%d' % v['I']), 'qty': v['Q'], 'at': v.get('T', 0)}
+             for _, v in sorted(slots.items()) if v.get('I') and v.get('Q')]
+    cur.execute("SELECT l.ts, l.event, l.message, c.charname FROM world_bot_log l LEFT JOIN chars c ON c.charid = l.charid "
+                "WHERE l.category = 'linkshell' AND l.event LIKE 'bank!_%' ESCAPE '!' AND l.data LIKE ? ORDER BY l.id DESC LIMIT ?",
+                ('%%"linkshell":%d,%%' % ls_id, BANK_LEDGER_SHOWN * 3))
+    ledger = []
+    for ts, event, message, who in cur.fetchall():
+        ledger.append({'ts': ts, 'event': event, 'message': message, 'who': who})
+        if len(ledger) >= BANK_LEDGER_SHOWN:
+            break
+    return {'gil': gil, 'items': items, 'ledger': ledger}
+
+
 def _summary(shell, profiles, totals, cur=None, scores=None):
     members = [m for m in shell['members'] if m in profiles]
     scores = scores or {}
@@ -284,6 +388,7 @@ def _summary(shell, profiles, totals, cur=None, scores=None):
     return {
         'id':           shell['id'],
         'name':         shell['name'],
+        'kind':         shell.get('kind', 'social'),
         'color':        linkshell_color(cur, shell['id']) if cur is not None else None,
         'founded':      shell['founded'],
         'leader':       {'charid': leader['charid'], 'name': leader['name']} if leader else None,
@@ -345,7 +450,7 @@ def api_linkshells():
         scores = bots_module.achievement_scores(cur)['scores']
         rows = [_summary(s, profiles, totals, cur, scores) for s in shells.values()]
         rows = [r for r in rows if r['members'] >= 2]
-        rows.sort(key=lambda r: (-r['achievement_score'], -r['members'], r['name']))
+        rows.sort(key=lambda r: (r['kind'] != 'endgame', -r['achievement_score'], -r['members'], r['name']))
         return {'linkshells': rows}
 
     return jsonify(_with_cursor(load))
@@ -378,14 +483,18 @@ def api_linkshell(ls_id):
                 'joined':     joined,
                 'leader':     charid == shell['leader'],
                 'officer':    charid in shell['officers'],
+                'recruit':    charid in shell.get('recruits', ()),
                 'total_level': totals.get(charid, (0, 0))[0],
                 'achievement_score': scores.get(charid, 0),
             })
         members.sort(key=lambda m: (not m['leader'], not m['officer'], not m['online'], -m['main_level'], m['name']))
-        out['endgame'] = _endgame(cur, ls_id, members, shells)
+        endgame_shell = shell['kind'] == 'endgame'
+        out['endgame'] = _endgame(cur, ls_id, members, shells) if endgame_shell else None
         out['member_list'] = members
-        out['loot'] = loot_council(cur, {m['charid']: m for m in members})
-        out['prospects'] = _prospects(cur, shell, shells, profiles)
+        out['loot'] = loot_council(cur, {m['charid']: m for m in members}) if endgame_shell else None
+        out['prospects'] = _eg_prospects(cur, shell, shells, profiles) if endgame_shell else _prospects(cur, shell, shells, profiles)
+        out['applicants'] = _applicants(cur, ls_id, profiles) if endgame_shell else []
+        out['bank'] = bank_of(cur, ls_id)
         out['rivals'] = [{'id': o, 'name': shells[o]['name'], 'color': linkshell_color(cur, o),
                           'value': r['value'], 'declared': r['declared']}
                          for r in rivalries(cur, shells) if ls_id in (r['a'], r['b'])
@@ -454,15 +563,15 @@ def _event_history(cur, ls_id, members):
     if ids and events:
         marks = ','.join('?' * len(ids))
         oldest = min((e['started'] or e['ended'] or 0) for e in events)
-        cur.execute("SELECT l.ts, l.charid, l.data FROM world_bot_log l WHERE l.event = 'ls_loot_awarded' AND l.charid IN (%s) "
-                    "AND l.ts >= ? ORDER BY l.ts" % marks, ids + [oldest])
-        for ts, cid, data in cur.fetchall():
+        cur.execute("SELECT l.ts, l.charid, l.data, l.event FROM world_bot_log l WHERE l.event IN ('ls_loot_awarded', 'ls_loot_unclaimed') "
+                    "AND l.charid IN (%s) AND l.ts >= ? ORDER BY l.ts" % marks, ids + [oldest])
+        for ts, cid, data, event in cur.fetchall():
             try:
                 d = json.loads(data)
             except (TypeError, ValueError):
                 d = {}
             loot.append((ts, {'charid': cid, 'name': members.get(cid, {}).get('name', '?'), 'item': d.get('item'),
-                              'item_id': d.get('item_id')}))
+                              'item_id': d.get('item_id'), 'unclaimed': event == 'ls_loot_unclaimed'}))
     for e in events:
         e['name'] = names.get(e['key'], e['key'].replace('_', ' ').title())
         # (the boss it actually fought - its HQ form, King Behemoth, is the
@@ -476,7 +585,57 @@ def _event_history(cur, ls_id, members):
         else:
             e['loot'] = []
         e['won'] = bool(e['loot'])  # (the council only hands out a boss it beat)
+        if e['key'] == 'dynamis' and e['started']:
+            _dynamis_drops(cur, e, members)
     return events
+
+
+# The Dynamis zones (worldbots_endgame.lua endgame.DYNAMIS): zone id -> name.
+DYNAMIS_ZONES = {
+    185: "Dynamis - San d'Oria", 186: 'Dynamis - Bastok', 187: 'Dynamis - Windurst', 188: 'Dynamis - Jeuno',
+    134: 'Dynamis - Beaucedine', 135: 'Dynamis - Xarcabard', 39: 'Dynamis - Valkurm', 40: 'Dynamis - Buburimu',
+    41: 'Dynamis - Qufim', 42: 'Dynamis - Tavnazia',
+}
+# Not worth listing among a run's drops (they fall from everything).
+DYNAMIS_DROPS_SKIP = ('Crystal', 'Cluster')
+
+
+def _dynamis_drops(cur, e, members):
+    """A Dynamis run's drops: there's no loot council in Dynamis - what falls
+    goes to whoever the treasure pool gives it - so what its members obtained
+    inside, during the run. Names the run by its zone ("Dynamis - Jeuno")."""
+    import json
+    ids = list(members.keys())
+    if not ids:
+        return
+    hi    = (e['ended'] or int(time.time())) + 60
+    marks = ','.join('?' * len(ids))
+    zones = ','.join(str(z) for z in DYNAMIS_ZONES)
+    cur.execute("SELECT l.ts, l.charid, l.zone_id, l.data FROM world_bot_log l WHERE l.event = 'obtained' "
+                "AND l.charid IN (%s) AND l.zone_id IN (%s) AND l.ts BETWEEN ? AND ? ORDER BY l.ts" % (marks, zones),
+                ids + [e['started'], hi])
+    zone_seen = {}
+    for ts, cid, zone_id, data in cur.fetchall():
+        zone_seen[zone_id] = zone_seen.get(zone_id, 0) + 1
+        try:
+            d = json.loads(data)
+        except (TypeError, ValueError):
+            d = {}
+        item = d.get('item') or ''
+        if not item or any(item.endswith(s) for s in DYNAMIS_DROPS_SKIP):
+            continue
+        e['loot'].append({'charid': cid, 'name': members.get(cid, {}).get('name', '?'), 'item': item,
+                          'item_id': d.get('item_id'), 'unclaimed': False})
+    if zone_seen:
+        e['name'] = DYNAMIS_ZONES[max(zone_seen, key=zone_seen.get)]
+    else:
+        # (no drops: where they went in, from their arrivals)
+        cur.execute("SELECT l.zone_id, COUNT(*) FROM world_bot_log l WHERE l.event = 'arrived' AND l.charid IN (%s) "
+                    "AND l.zone_id IN (%s) AND l.ts BETWEEN ? AND ? GROUP BY l.zone_id ORDER BY 2 DESC LIMIT 1" % (marks, zones),
+                    ids + [e['started'] - 300, hi])
+        row = cur.fetchone()
+        if row:
+            e['name'] = DYNAMIS_ZONES.get(row[0], e['name'])
 
 
 def _gear_wanted(cur, members):
@@ -571,12 +730,27 @@ ENDGAME_NMS = [
     ('Guivre', 'Kuftal Tunnel', None, 'Lv 75, gear 62+, 6'),
     ('Charybdis', 'Sea Serpent Grotto', None, 'Lv 70+, 3-6'),
     ('Simurgh', 'Rolanberry Fields', None, 'Lv 70+, gear 55+, 6'),
-    ('Adamantoise', 'Valley of Sorrows', 'Aspidochelone', 'Lv 75, gear 62+, alliance of 18'),
-    ('Behemoth', "Behemoth's Dominion", 'King Behemoth', 'Lv 75, gear 62+, alliance of 18'),
-    ('Fafnir', "Dragon's Aery", 'Nidhogg', 'Lv 75, gear 62+, alliance of 18'),
+    ('Adamantoise', 'Valley of Sorrows', 'Aspidochelone', 'Lv 75, gear 62+, an alliance of 12-18 (outsiders make up the numbers)'),
+    ('Behemoth', "Behemoth's Dominion", 'King Behemoth', 'Lv 75, gear 62+, an alliance of 12-18 (outsiders make up the numbers)'),
+    ('Fafnir', "Dragon's Aery", 'Nidhogg', 'Lv 75, gear 62+, an alliance of 12-18 (outsiders make up the numbers)'),
     ('King Vinegarroon', 'Western Altepa Desert', None, 'Lv 75, gear 62+, 6, earth weather'),
+    # The Sky: the Gods, Kirin, then the gem and stone NMs that drop their pop items.
+    ('Byakko', "Ru'Aun Gardens", None, 'Lv 75, gear 62+, 6, Gem of the West + Autumnstone'),
+    ('Genbu', "Ru'Aun Gardens", None, 'Lv 75, gear 62+, 6, Gem of the North + Winterstone'),
+    ('Seiryu', "Ru'Aun Gardens", None, 'Lv 75, gear 62+, 6, Gem of the East + Springstone'),
+    ('Suzaku', "Ru'Aun Gardens", None, 'Lv 75, gear 62+, 6, Gem of the South + Summerstone'),
+    ('Kirin', "The Shrine of Ru'Avitau", None, 'Lv 75, gear 62+, an alliance of 18 (outsiders make up the numbers), the four seals'),
+    ('Despot', "Ru'Aun Gardens", None, 'Lv 75, gear 55+, 6 - drops Gem of the West'),
+    ('Ullikummi', "The Shrine of Ru'Avitau", None, 'Lv 75, gear 55+, 6, Chunk of Diorite - drops Autumnstone'),
+    ('Zipacna', "Ve'Lugannon Palace", None, 'Lv 75, gear 55+, 6 - drops Gem of the North'),
+    ('The Ollas', "The Shrine of Ru'Avitau", None, "Lv 75, gear 55+, 4-6, Ro'Maeve Spring Water - drops Winterstone"),
+    ('Steam Cleaner', "Ve'Lugannon Palace", None, 'Lv 75, gear 55+, 6, from the Detectors - drops Gem of the East'),
+    ('Mother Globe', "The Shrine of Ru'Avitau", None, 'Lv 75, gear 55+, 6 - drops Springstone'),
+    ('Brigandish Blade', "Ve'Lugannon Palace", None, 'Lv 75, gear 55+, 6, Curtana - drops Gem of the South'),
+    ('Faust', "The Shrine of Ru'Avitau", None, 'Lv 75, gear 55+, 6 - drops Summerstone'),
 ]
-NM_STATES = {1: 'up', 2: 'hq_up', 3: 'due', 4: 'pops_now', 5: 'unknown', 6: 'weather'}
+NM_STATES = {1: 'up', 2: 'hq_up', 3: 'due', 4: 'pops_now', 5: 'unknown', 6: 'weather', 7: 'pop_items'}
+FEAS_PER_VAR = 7  # (worldbots_endgame.lua publishFeasibility: 4 bits a code, 7 to a variable - EGF, EGF2...)
 
 # Each endgame boss's drops the loot council hands out (worldbots_endgame.lua
 # endgame.NMS drops - keep in step): key -> (name, [item names]).
@@ -590,6 +764,27 @@ ENDGAME_DROPS = {
     'behemoth':         ('Behemoth', ['Defending Ring', 'Pixie Earring']),
     'fafnir':           ('Fafnir', ['Ridill', 'Balmung', 'Hrotti', 'Aegishjalmr', 'Andvaranauts']),
     'king_vinegarroon': ('King Vinegarroon', ["Ace's Helm"]),
+    'byakko':           ('Byakko', ["Byakko's Haidate", "Byakko's Axe"]),
+    'genbu':            ('Genbu', ["Genbu's Shield", "Genbu's Kabuto"]),
+    'seiryu':           ('Seiryu', ["Seiryu's Sword", "Seiryu's Kote"]),
+    'suzaku':           ('Suzaku', ["Suzaku's Sune-Ate", "Suzaku's Scythe"]),
+    'kirin':            ('Kirin', ["Kirin's Pole", "Kirin's Osode"]),
+    'despot':           ('Despot', ['Scarecrow Scythe']),
+    'ullikummi':        ('Ullikummi', ['Ulfhedinn Axe']),
+    'zipacna':          ('Zipacna', ['Ushikirimaru']),
+    'olla':             ('the Ollas', ['Skofnung']),
+    'steam_cleaner':    ('Steam Cleaner', ['Indra Katars']),
+    'mother_globe':     ('Mother Globe', ['Shiranui']),
+    'faust':            ('Faust', ['Tonbo-Giri']),
+}
+# The Sky's hierarchy (worldbots_endgame.lua endgame.NMS pops / gives): what
+# each God takes to pop, and where that comes from - the planner's route text.
+SKY_NEEDS = {
+    'byakko': 'Gem of the West (Despot) + Autumnstone (Ullikummi, popped with Diorite from Aura Statues)',
+    'genbu':  "Gem of the North (Zipacna) + Winterstone (the Ollas, popped with Ro'Maeve Spring Water from Aura Pots)",
+    'seiryu': 'Gem of the East (Steam Cleaner, from the Detectors) + Springstone (Mother Globe)',
+    'suzaku': "Gem of the South (Brigandish Blade, popped with a Curtana from Ve'Lugannon Palace) + Summerstone (Faust)",
+    'kirin':  'the four seals, one from each God (an alliance of 18)',
 }
 _drop_ids = {}
 
@@ -669,23 +864,24 @@ def loot_council(cur, members):
                           'wishers': [members[c]['name'] for c, w in wishes.items() if w.get(key) == item_id and c in members]})
         bosses.append({'key': key, 'name': name, 'drops': drops})
 
-    cur.execute("SELECT l.ts, l.charid, l.data FROM world_bot_log l WHERE l.event = 'ls_loot_awarded' AND l.charid IN (%s) "
-                "ORDER BY l.id DESC LIMIT 40" % marks, ids)
+    cur.execute("SELECT l.ts, l.charid, l.data, l.event FROM world_bot_log l WHERE l.event IN ('ls_loot_awarded', 'ls_loot_unclaimed') "
+                "AND l.charid IN (%s) ORDER BY l.id DESC LIMIT 40" % marks, ids)
     history = []
-    for ts, cid, data in cur.fetchall():
+    for ts, cid, data, event in cur.fetchall():
         try:
             d = json.loads(data)
         except (TypeError, ValueError):
             d = {}
         history.append({'ts': ts, 'charid': cid, 'name': members.get(cid, {}).get('name', '?'),
-                        'item': d.get('item'), 'item_id': d.get('item_id'), 'mob': d.get('mob')})
+                        'item': d.get('item'), 'item_id': d.get('item_id'), 'mob': d.get('mob'),
+                        'unclaimed': event == 'ls_loot_unclaimed'})
 
     shares = sorted(({'charid': c, 'name': m['name'], 'job': m.get('main_abbr'), 'had': had.get(c, 0)}
                      for c, m in members.items()), key=lambda r: (-r['had'], r['name']))
     return {'bosses': bosses, 'history': history, 'shares': shares}
 FEAS_WHY = {0: None, 1: 'already taken or done lately', 2: 'needs an alliance of 18', 3: 'levels too low',
             4: 'gear too weak', 5: 'not enough members or healing', 6: 'not up in time', 7: 'out of reach',
-            8: 'not enough gil for the hourglass'}
+            8: 'not enough gil for the hourglass', 9: 'needs its pop items'}
 PLAN_NAMES = {0: "Leader's pick", 1: 'NM hunt', 2: 'HNM', 3: 'KSNM', 4: 'Dynamis'}  # endgame.PLAN_NAMES
 BANK_ACCOUNTS = (('gil', 'GIL'), ('bills', 'BILLS'), ('coins', 'COINS'), ('shells', 'SHELLS'))
 
@@ -706,7 +902,8 @@ def _endgame(cur, ls_id, members, shells):
     names = ['WB_LS_%d_%s' % (ls_id, k) for _, k in BANK_ACCOUNTS] + \
             ['WB_LS_%d_%s' % (ls_id, k) for k in ('EVT', 'EVT_AT', 'EVT_TGT', 'EVT_ALLY',
                                                   'SESS1_AT', 'SESS1_PLAN', 'SESS2_AT', 'SESS2_PLAN', 'SESS_AT',
-                                                  'EGF', 'SESS1_TGT', 'EGKS', 'EGDYN')] +             ['WB_EGNM_%d_%s' % (i, k) for i in range(1, len(ENDGAME_NMS) + 1) for k in ('ST', 'DUE')]
+                                                  'SESS1_TGT', 'EGKS', 'EGDYN')] + \
+            ['WB_LS_%d_%s' % (ls_id, 'EGF' if c == 1 else 'EGF%d' % c) for c in range(1, (len(ENDGAME_NMS) + FEAS_PER_VAR - 1) // FEAS_PER_VAR + 1)] +             ['WB_EGNM_%d_%s' % (i, k) for i in range(1, len(ENDGAME_NMS) + 1) for k in ('ST', 'DUE')]
     for m in members:
         names += ['%s%d' % (k, m['charid']) for k in ('WB_LSH_', 'WB_LSA_', 'WB_LSC_', 'WB_MAINS_', 'WB_MLV_')]
     cur.execute("SELECT name, value FROM server_variables WHERE name LIKE 'WB_LSALLY_%'")
@@ -752,11 +949,11 @@ def _endgame(cur, ls_id, members, shells):
             nights.append({'at': at, 'plan': PLAN_NAMES.get(v.get('WB_LS_%d_SESS%d_PLAN' % (ls_id, i), 0), 'Endgame'),
                            'one_off': at == one_off})
     # The NM board: each endgame NM's state, and whether this linkshell could take it.
-    feas = v.get('WB_LS_%d_EGF' % ls_id)  # (stored + 1: worldbots_endgame.lua publishFeasibility)
-    feas = feas - 1 if feas else None
     nms = []
     for i, (name, zone, hq, needs) in enumerate(ENDGAME_NMS, start=1):
-        code = (feas // (8 ** (i - 1))) % 8 if feas is not None else None
+        chunk, pos = (i - 1) // FEAS_PER_VAR + 1, (i - 1) % FEAS_PER_VAR
+        feas = v.get('WB_LS_%d_%s' % (ls_id, 'EGF' if chunk == 1 else 'EGF%d' % chunk))  # (stored + 1)
+        code = ((feas - 1) // (16 ** pos)) % 16 if feas else None
         nms.append({'name': name, 'zone': zone, 'hq': hq, 'needs': needs,
                     'state': NM_STATES.get(v.get('WB_EGNM_%d_ST' % i, 0), 'unknown'),
                     'due': v.get('WB_EGNM_%d_DUE' % i) or None,

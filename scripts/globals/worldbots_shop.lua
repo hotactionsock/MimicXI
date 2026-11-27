@@ -39,6 +39,11 @@ local MAX_SHOPS_PER_TRIP  = 8
 local SCROLL_VALUE        = 20      -- how much a usable new spell scroll counts, against gear gains
 local SCROLL_TRIP_MIN_GIL = 500     -- a spell-shopping trip needs at least this
 local SCROLL_TRIP_RETRY   = 90 * 60 -- a scroll trip that left spells unbought: try again after this (or at the next level)
+local SCROLL_TRIP_GUARD   = 20 * 60 -- a spell trip under way: no party pulls it away for this long (asked for 2026-11-25:
+                                    -- bots fill out their spells - Palom, WHM 40, went on 15 spell trips in two days and
+                                    -- bought one scroll: each time a party called it straight back)
+local CHEAP_SCROLL_SHARE  = 0.05    -- scrolls costing this share of its budget or less are bought first, cheapest first:
+                                    -- the staples (Cure, Dia) before one Banish II takes the lot
 local CONSUMABLE_VALUE    = 1       -- ...and consumables it's short of (worth a stop if passing)
 
 -- What each vendor sold on its last visit, by NPC id: { { itemId, price }... }.
@@ -90,15 +95,69 @@ end
 -- scrolls it came for.
 local scrollSetAside = {} -- charId -> gil
 
-shop.budget = function(bot)
-    return budget(bot) - (scrollSetAside[bot:getID()] or 0)
-end
+
 
 -- The cheapest price any vendor is known to sell an item for, learned from
 -- every shop that opens - bots browsing, and players' shop visits too (the
 -- hook below). nil = not seen in a shop yet. Bots price scrolls on the AH
 -- under this, and won't pay more than it for one there.
 local shopPrices = {}
+
+-- Core healing and support spells (2026-11-26 audit: 7 of 43 White Mages at
+-- 48+ knew Cure IV, 15 of 63 at 40+ Haste - they went shopping often, but on
+-- 600-26,000 gil a trip's 70% never reached a 23,400 scroll). One of these
+-- missing: bought with all but a little of its gil, and that much is kept
+-- back from gear, the Auction House, crafting and orders meanwhile - saving
+-- for it, as a player does.
+local CORE_SCROLLS = {
+    'SCROLL_OF_CURE_III', 'SCROLL_OF_CURE_IV', 'SCROLL_OF_CURAGA', 'SCROLL_OF_CURAGA_II', 'SCROLL_OF_CURAGA_III',
+    'SCROLL_OF_HASTE', 'SCROLL_OF_RAISE', 'SCROLL_OF_RAISE_II', 'SCROLL_OF_RERAISE', 'SCROLL_OF_REGEN', 'SCROLL_OF_REGEN_II',
+    'SCROLL_OF_REFRESH', 'SCROLL_OF_ERASE', 'SCROLL_OF_ESUNA', 'SCROLL_OF_STONESKIN', 'SCROLL_OF_PHALANX',
+    'SCROLL_OF_PROTECTRA_III', 'SCROLL_OF_SHELLRA_III',
+}
+local CORE_KEEP        = 100            -- gil it keeps even buying one
+local CORE_DEFAULT     = 25000          -- a core scroll nobody has priced yet
+local CORE_RECHECK_SEC = 10 * 60
+local coreIds = nil
+local function coreScrollIds()
+    if coreIds == nil then
+        coreIds = {}
+        for _, name in ipairs(CORE_SCROLLS) do
+            if xi.item[name] then
+                coreIds[xi.item[name]] = true
+            end
+        end
+    end
+    return coreIds
+end
+
+shop.coreScroll = function(itemId)
+    return coreScrollIds()[itemId] == true
+end
+
+-- What it's saving for: the cheapest core scroll it's missing (gil), or 0.
+local saving = {} -- charId -> { at, gil }
+function shop.coreSaving(bot)
+    local charId = bot:getID()
+    local now    = GetSystemTime()
+    local c      = saving[charId]
+    if c and now < c.at + CORE_RECHECK_SEC then
+        return c.gil
+    end
+    local gil = 0
+    for _, sc in ipairs(GetBotMissingScrolls and GetBotMissingScrolls(charId) or {}) do
+        if coreScrollIds()[sc.itemId] then
+            local price = shopPrices[sc.itemId] or CORE_DEFAULT
+            gil = (gil == 0) and price or math.min(gil, price)
+        end
+    end
+    saving[charId] = { at = now, gil = gil }
+    return gil
+end
+
+shop.budget = function(bot)
+    return budget(bot) - (scrollSetAside[bot:getID()] or 0) - shop.coreSaving(bot)
+end
 
 local function noteShopPrice(itemId, price)
     if itemId and price and price > 0 and (shopPrices[itemId] == nil or price < shopPrices[itemId]) then
@@ -376,6 +435,14 @@ function shop.wantsScrollTrip(bot, charId, state, now)
     return zoneId
 end
 
+-- On a spell trip right now (its shop goal, set by startScrollTrip, not
+-- yet SCROLL_TRIP_GUARD old)? Parties leave it be till it's shopped
+-- (worldbots_party.lua: matchmaking and the member step).
+function shop.onScrollTrip(state, now)
+    return state ~= nil and state.goal ~= nil and state.goal.kind == 'shop' and state.lastScrollTripAt ~= nil and
+        now < state.lastScrollTripAt + SCROLL_TRIP_GUARD
+end
+
 -- A scroll trip is under way (set on leaving): noted so it isn't planned twice.
 function shop.startScrollTrip(bot, state, now)
     state.scrollTripLevel  = bot:getMainLvl()
@@ -647,10 +714,38 @@ function shop.buyHere(bot, charId, state, now)
         return spellLevel[a.itemId] > spellLevel[b.itemId]
     end)
 
+    -- The cheap ones first (cheapest first): a whole spell list for the
+    -- price of one top-tier scroll - then the best of the rest, as before.
+    local cheapLine = math.max(0, budget(bot)) * CHEAP_SCROLL_SHARE
+    local ordered   = {}
     for _, item in ipairs(scrolls) do
-        if item.price <= budget(bot) and IsUsefulBotScroll(charId, item.itemId) then
+        if item.price <= cheapLine then
+            table.insert(ordered, item)
+        end
+    end
+    table.sort(ordered, function(a, b)
+        return a.price < b.price
+    end)
+    for _, item in ipairs(scrolls) do
+        if item.price > cheapLine then
+            table.insert(ordered, item)
+        end
+    end
+
+    -- (core spells first, with all but CORE_KEEP of its gil)
+    table.sort(ordered, function(a, b)
+        local ca, cb = coreScrollIds()[a.itemId] == true, coreScrollIds()[b.itemId] == true
+        if ca ~= cb then
+            return ca
+        end
+        return false
+    end)
+    for _, item in ipairs(ordered) do
+        local can = coreScrollIds()[item.itemId] and (bot:getGil() - CORE_KEEP) or budget(bot)
+        if item.price <= can and IsUsefulBotScroll(charId, item.itemId) then
             if BuyBotShopItem(charId, item.index, 1) then
                 trip.bought = trip.bought + 1
+                saving[charId] = nil -- (look again: the next one, or none)
             end
         end
     end
