@@ -3,178 +3,604 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>My bots — MimicXI</title>
+  <title>My bots - MimicXI</title>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:ital,wght@0,400;0,500;0,600;1,400&family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Archivo:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="styles.css">
+  <link rel="stylesheet" href="bots.css">
   <link rel="stylesheet" href="account.css">
   <script>window.MIMIC_API_BASE = "";</script>
-  <style>
-    .away-head { display: flex; justify-content: space-between; align-items: flex-end; gap: 20px; flex-wrap: wrap; margin-bottom: 26px; }
-    .away-head p { margin: 6px 0 0; color: var(--ink-soft); }
-    .away-windows { display: flex; gap: 8px; }
-    .away-grid { display: grid; gap: 22px; }
-    .away-card { background: var(--paper); border: 1px solid var(--line); border-radius: var(--radius-lg); padding: 22px 24px; }
-    .away-top { display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; flex-wrap: wrap; }
-    .away-name { display: flex; align-items: baseline; gap: 12px; flex-wrap: wrap; }
-    .away-name h2 { margin: 0; font-size: 1.7rem; }
-    .away-name h2 a { color: var(--ink); text-decoration: none; }
-    .away-badge { font-family: var(--mono); font-size: 0.75rem; padding: 3px 8px; border: 1px solid var(--line); border-radius: var(--radius); color: var(--crystal-amber); }
-    .away-status { font-size: 0.85rem; color: var(--ink-soft); }
-    .away-status .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--ink-faint); margin-right: 6px; }
-    .away-status .dot.on { background: #8fb59e; box-shadow: 0 0 8px #8fb59e; }
-    .away-now { margin: 8px 0 0; color: var(--ink-soft); font-size: 0.9rem; }
-    .away-links { display: flex; gap: 8px; flex-wrap: wrap; }
-    .away-highlight { margin: 18px 0 4px; padding: 12px 16px; border-left: 3px solid var(--crystal-amber); background: rgba(232, 199, 133, 0.06);
-      font-family: var(--serif); font-size: 1.25rem; color: var(--ink); }
-    .away-stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); gap: 10px; margin: 16px 0; }
-    .away-stat { background: var(--bg-2); border: 1px solid var(--line-soft); border-radius: var(--radius); padding: 10px 12px; }
-    .away-stat b { display: block; font-size: 1.3rem; color: var(--ink); font-weight: 600; }
-    .away-stat span { font-family: var(--mono); font-size: 0.68rem; letter-spacing: 0.1em; text-transform: uppercase; color: var(--ink-faint); }
-    .away-lists { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 14px 22px; }
-    .away-list h3 { font-family: var(--mono); font-size: 0.72rem; letter-spacing: 0.12em; text-transform: uppercase; color: var(--ink-faint); font-weight: 500; margin: 0 0 6px; }
-    .away-list p { margin: 0; color: var(--ink-soft); font-size: 0.92rem; line-height: 1.5; }
-    .away-nudges { margin: 18px 0 0; padding: 0; list-style: none; display: grid; gap: 6px; }
-    .away-nudges a { display: block; padding: 9px 14px; border: 1px dashed var(--line); border-radius: var(--radius); color: var(--ink-soft); text-decoration: none; font-size: 0.9rem; }
-    .away-nudges a:hover { border-color: var(--crystal-amber); color: var(--ink); }
-    .away-nudges a::before { content: "→ "; color: var(--crystal-amber); }
-    .away-quiet { color: var(--ink-faint); font-style: italic; margin: 16px 0 0; }
-    .away-campaign { margin-top: 10px; font-size: 0.88rem; color: var(--ink-soft); }
-    .away-campaign b { color: var(--ink); font-weight: 500; }
-  </style>
+  <link rel="stylesheet" href="theme.css">
+  <link rel="stylesheet" href="mybots.css">
 </head>
 <body data-screen-label="My bots">
 
-  <section>
+  <section class="fx-head fx-wide">
     <div class="container">
-      <div class="away-head">
+      <div class="mb-head">
         <div>
-          <span class="eyebrow">While you were away</span>
-          <h1 style="margin-top: 8px;">Your bots</h1>
-          <p id="away-since">Catching up...</p>
+          <span class="eyebrow" id="mb-when">Your bots</span>
+          <h1>Your day in Vana'diel</h1>
+          <p class="fx-sub" id="away-since">Catching up...</p>
         </div>
-        <div class="away-windows" id="away-windows">
-          <button type="button" class="tile-pill selected" data-window="visit">Since last visit</button>
-          <button type="button" class="tile-pill" data-window="day">24 hours</button>
-          <button type="button" class="tile-pill" data-window="week">7 days</button>
+        <div class="mb-actions">
+          <a class="btn btn-ghost" href="bots.html" title="Find a bot in the directory and sponsor it">Sponsor another bot</a>
+          <a class="btn btn-primary" href="create-bot.html" id="mb-create">Create a bot</a>
         </div>
       </div>
+      <div class="fx-rule"></div>
+    </div>
+  </section>
+
+  <section class="fx-body fx-wide">
+    <div class="container">
       <div id="away-alert"></div>
-      <div class="away-grid" id="away-grid"></div>
+
+      <div class="mb-daily">
+        <div class="mb-wallet" id="mb-wallet">
+          <span class="section-label">Your purse</span>
+          <div class="mb-shards"><span class="shard-ico"></span><b id="mb-shards">-</b> <span>Shards</span></div>
+          <div class="mb-clusters" id="mb-clusters-row"><span class="cluster-ico"></span><b id="mb-clusters">0</b> <span>Clusters</span></div>
+          <p class="mb-streak" id="mb-streak"></p>
+          <p class="fx-faint mb-reset" id="mb-reset"></p>
+        </div>
+        <div class="mb-tasks-card">
+          <div class="mb-sec-head"><h2 class="section-label">Today</h2><span class="fx-faint" id="mb-tasks-n"></span></div>
+          <ul class="mb-tasks" id="mb-tasks"><li class="fx-faint">...</li></ul>
+        </div>
+        <div class="mb-cheer-card">
+          <div class="mb-sec-head"><h2 class="section-label">Cheer someone on</h2><span class="fx-faint">+50 max HP for an hour</span></div>
+          <ul class="fx-list mb-suggest" id="mb-suggest"><li class="fx-faint">Looking for heroes...</li></ul>
+        </div>
+      </div>
+
+      <nav class="fx-tabs mb-tabs" role="tablist" aria-label="My bots sections">
+        <button type="button" class="fx-tab is-active" role="tab" data-mb-tab="bots">Bots</button>
+        <button type="button" class="fx-tab" role="tab" data-mb-tab="shop">Shop</button>
+        <button type="button" class="fx-tab" role="tab" data-mb-tab="friends">Friends<span class="mb-tab-dot" id="mb-friends-dot" hidden></span></button>
+        <button type="button" class="fx-tab" role="tab" data-mb-tab="linkshells">Linkshells<span class="mb-tab-dot" id="mb-ls-dot" hidden></span></button>
+      </nav>
+
+      <div class="mb-panel" data-mb-panel="bots">
+        <div class="mb-sec-head"><h2 class="section-label">Your bots</h2></div>
+        <div class="mb-cards" id="mb-cards"><div class="bots-loading">Finding your bots...</div></div>
+
+        <div class="mb-away">
+          <div class="mb-sec-head">
+            <h2 class="section-label">While you were away</h2>
+            <div class="fx-chips" id="away-windows">
+              <button type="button" class="filter-chip is-active" data-window="visit">Since last visit</button>
+              <button type="button" class="filter-chip" data-window="day">24 hours</button>
+              <button type="button" class="filter-chip" data-window="week">7 days</button>
+            </div>
+          </div>
+          <div id="away-grid"></div>
+        </div>
+      </div>
+
+      <div class="mb-panel" data-mb-panel="shop" hidden>
+        <div class="mb-shop">
+          <div class="mb-sec-head"><h2 class="section-label">Spend your Shards</h2><span class="fx-faint" id="mb-shop-bal"></span></div>
+          <div class="mb-shop-row" id="mb-shop"></div>
+          <div class="mb-buy" id="mb-buy" hidden></div>
+          <div class="mb-orders" id="mb-orders"></div>
+        </div>
+
+      </div>
+
+      <div class="mb-panel" data-mb-panel="friends" hidden>
+        <div class="mb-friends">
+          <div class="mb-sec-head"><h2 class="section-label">Friends</h2><span class="fx-faint" id="mb-friends-n"></span></div>
+          <div class="mb-friends-grid">
+            <div class="mb-friend-side">
+              <p class="fx-faint">Your friend code</p>
+              <div class="mb-code"><b id="mb-code">------</b> <button type="button" class="btn btn-ghost mb-small" data-copy-code>Copy</button></div>
+              <form class="mb-addfriend" id="mb-addfriend">
+                <input name="code" maxlength="8" placeholder="Their code" autocomplete="off" aria-label="A friend's code">
+                <button type="submit" class="btn btn-primary mb-small">Add</button>
+              </form>
+              <p class="fx-faint mb-friend-tip">Friends see each other's bots with a &#9829; flair. You can also add a bot's sponsor from that bot's page.</p>
+              <div id="mb-requests"></div>
+            </div>
+            <div class="mb-friend-list" id="mb-friend-list"><p class="fx-faint">...</p></div>
+          </div>
+        </div>
+
+      </div>
+
+      <div class="mb-panel" data-mb-panel="linkshells" hidden>
+        <div id="mb-ls-invites"></div>
+        <div class="mb-sec-head"><h2 class="section-label">Your linkshells</h2><a href="#shop" data-mb-tab="shop">Found one in the shop &rarr;</a></div>
+        <div class="mb-ls-list" id="mb-ls-mine"><p class="fx-faint">...</p></div>
+        <div id="mb-ls-theirs"></div>
+      </div>
     </div>
   </section>
 
   <script src="shell.js"></script>
   <script src="tweaks.js"></script>
+  <script src="bots-common.js"></script>
   <script src="auth.js"></script>
   <script>
     (function () {
-      const esc = s => String(s == null ? "" : s).replace(/[&<>"']/g, ch => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[ch]));
+      const B = window.MimicBots;
+      const esc = B.esc;
       const num = n => Number(n || 0).toLocaleString();
       let windowKey = "visit";
 
-      function ago(sec) {
+      // "Wednesday evening"
+      (function () {
+        const d = new Date(), h = d.getHours();
+        const part = h < 5 ? "night" : h < 12 ? "morning" : h < 17 ? "afternoon" : h < 22 ? "evening" : "night";
+        document.getElementById("mb-when").textContent = `${d.toLocaleDateString(undefined, { weekday: "long" })} ${part}`;
+      })();
+
+      function span(sec) {
         if (sec < 3600) return `${Math.max(1, Math.round(sec / 60))} minutes`;
         if (sec < 2 * 86400) return `${Math.round(sec / 3600)} hours`;
         return `${Math.round(sec / 86400)} days`;
       }
 
-      function stat(value, label) {
-        return value ? `<div class="away-stat"><b>${value}</b><span>${label}</span></div>` : "";
-      }
-
-      function list(title, items) {
-        return items && items.length ? `<div class="away-list"><h3>${title}</h3><p>${items.map(esc).join(", ")}</p></div>` : "";
+      // ── One card per bot: who, where, its goal, the three things you do most ──
+      function goalOf(b) {
+        const c = b.campaign;
+        if (!c) return null;
+        const pct = c.target > 0 ? Math.min(100, Math.round(100 * (c.current || 0) / c.target)) : null;
+        return { text: c.text, pct, note: c.target > 1 ? `${num(c.current)} / ${num(c.target)}` : pct === 100 ? "done" : "" };
       }
 
       function card(b) {
-        const s = b.summary, n = b.now || {};
-        const levels = s.levels.map(l => `${l.job} ${l.from} → ${l.to}`);
+        const n = b.now || {};
+        const g = goalOf(b);
+        return `
+          <article class="mb-card">
+            <div class="mb-who">
+              ${B.avatar(b, "mb-av")}
+              <div class="mb-id">
+                <a class="mb-name" href="bot.html?id=${b.charid}">${esc(b.name)}</a>
+                <div class="mb-job">${b.job ? `${B.jobDia(b.job)}<b>${esc(b.job)} ${b.level}</b>` : "No job yet"}${b.sub ? ` <span class="fx-faint">/ ${esc(b.sub)} ${b.sub_level}</span>` : ""}</div>
+              </div>
+              <span class="mb-pill ${b.online ? "is-on" : ""}"><span class="dia"></span>${b.online ? "Online" : "Resting"}</span>
+            </div>
+            <div class="mb-cheer" data-cheer-slot="${b.charid}"></div>
+            <p class="mb-where">${esc(n.zone || "Somewhere in Vana'diel")}${n.doing ? ` <span class="fx-faint">- ${esc(n.doing.replace(new RegExp("^" + b.name + "\\s*"), ""))}</span>` : ""}</p>
+            <div class="mb-goal">
+              ${g ? `<div class="mb-goal-row"><span>${esc(g.text)}</span><span class="fx-faint">${g.pct != null ? g.pct + "%" : ""}</span></div>
+                <div class="fx-meter"><i style="width:${g.pct || 0}%"></i></div>`
+                  : `<div class="mb-goal-row"><span class="fx-faint">No goal set - it picks its own.</span></div><div class="fx-meter"></div>`}
+            </div>
+            ${needsHtml(b)}
+            <div class="mb-btns">
+              <a class="btn btn-primary" href="watch.html?id=${b.charid}">${b.online ? "Watch live" : "Live view"}</a>
+              <a class="btn btn-ghost${goalNudge(b) ? " is-needed" : ""}" href="watch.html?id=${b.charid}#campaign"${goalNudge(b) ? ` title="${esc(goalNudge(b).text)}"` : ""}>Goal</a>
+              <a class="btn btn-ghost" href="bot.html?id=${b.charid}#gear">Gear</a>
+            </div>
+          </article>`;
+      }
+
+      // Needs you, on each bot's plate. A missing goal lights the Goal button
+      // instead of its own row (the plate already says "No goal set").
+      const TODO_COLOUR = { deaths: "#F07A6A", campaign: "var(--sc)", spells: "#5CAAF0" };
+      const TODO_ACTION = { deaths: "Choose", campaign: "Set a goal", spells: "Review" };
+      const goalNudge = b => (b.nudges || []).find(x => x.kind === "campaign");
+      function needsHtml(b) {
+        const items = (b.nudges || []).filter(x => x.kind !== "campaign");
+        if (!items.length) return "";
+        return `<ul class="mb-needs">${items.map(x => `<li>
+            <span class="dia" style="background:${TODO_COLOUR[x.kind] || "var(--ink-faint)"}"></span>
+            <span class="mb-needs-text" title="${esc(x.text)}">${esc(x.text)}</span>
+            <a href="${esc(x.href)}">${TODO_ACTION[x.kind] || "Open"} &rarr;</a></li>`).join("")}</ul>`;
+      }
+
+      // ── While you were away: what each bot got done ────────────────────────
+      function stat(value, label) {
+        return value ? `<div class="fx-stat"><div class="num">${value}</div><div class="label">${label}</div></div>` : "";
+      }
+      function list(title, items) {
+        if (!items || !items.length) return "";
+        const counts = new Map();
+        for (const i of items) counts.set(i, (counts.get(i) || 0) + 1);
+        const text = [...counts].map(([k, n]) => n > 1 ? `${k} x${n}` : k);
+        return `<div class="mb-list"><h3>${title}</h3><p>${text.map(esc).join(", ")}</p></div>`;
+      }
+
+      function away(b) {
+        const s = b.summary;
         const gained = s.levels.reduce((t, l) => t + (l.to - l.from), 0);
         const stats = [
-          stat(gained ? "+" + gained : 0, gained === 1 ? "level" : "levels"),
-          stat(s.exp ? num(s.exp) : 0, "experience"),
-          stat(s.kills ? num(s.kills) : 0, "monsters"),
-          stat(s.items ? num(s.items) : 0, "items found"),
-          stat(s.gil ? num(s.gil) : 0, "gil from sales"),
-          stat(s.nms.length, "NMs beaten"),
-          stat(s.battlefields.length, "battlefields won"),
-          stat((s.quests || []).length, (s.quests || []).length === 1 ? "quest" : "quests"),
-          stat((s.missions || []).length, (s.missions || []).length === 1 ? "mission" : "missions"),
-          stat(s.deaths, s.deaths === 1 ? "death" : "deaths"),
+          stat(gained ? "+" + gained : 0, gained === 1 ? "Level" : "Levels"),
+          stat(s.exp ? num(s.exp) : 0, "Experience"),
+          stat(s.kills ? num(s.kills) : 0, "Monsters"),
+          stat(s.items ? num(s.items) : 0, "Items found"),
+          stat(s.gil ? num(s.gil) : 0, "Gil from sales"),
+          stat(s.deaths, s.deaths === 1 ? "Death" : "Deaths"),
         ].join("");
         const lists = [
-          list("Levels", levels),
+          list("Levels", s.levels.map(l => `${l.job} ${l.from} to ${l.to}`)),
           list("New gear", s.gear),
-          list("Spells learned", s.spells),
           list("Notorious monsters", s.nms),
           list("Battlefields", s.battlefields),
+          list("Spells learned", s.spells),
           list("Jobs unlocked", s.jobs_unlocked),
           list("Crafting", s.crafts),
-          list("Artifact gear", s.artifacts),
+          list("Artifact gear", s.artifacts.map(a => a.replace(/^.*artifact gear:\s*/i, ""))),
           list("Rank", s.ranks),
           list("Missions", s.missions),
           list("Quests", s.quests),
         ].join("");
         const quiet = !stats && !lists;
-        const camp = b.campaign ? `<p class="away-campaign">Campaign: <b>${esc(b.campaign.text)}</b>${b.campaign.target ? ` - ${b.campaign.current} / ${b.campaign.target}` : ""}</p>` : "";
         return `
-          <article class="away-card">
-            <div class="away-top">
-              <div>
-                <div class="away-name">
-                  <h2><a href="bot.html?id=${b.charid}">${esc(b.name)}</a></h2>
-                  ${b.job ? `<span class="away-badge">${esc(b.job)} ${b.level}</span>` : ""}
-                  <span class="away-status"><span class="dot ${b.online ? "on" : ""}"></span>${b.online ? "Online" : "Resting"}${n.zone ? " · " + esc(n.zone) : ""} · ${num(n.gil)} gil</span>
-                </div>
-                ${n.doing ? `<p class="away-now">Latest: ${esc(n.doing)}</p>` : ""}
-                ${camp}
-              </div>
-              <div class="away-links">
-                <a class="btn btn-ghost" href="watch.html?id=${b.charid}">Campaign &amp; controls</a>
-                <a class="btn btn-ghost" href="bot.html?id=${b.charid}#collections">Collections</a>
-              </div>
-            </div>
-            ${b.highlight ? `<div class="away-highlight">${esc(b.highlight)}</div>` : ""}
-            ${quiet ? `<p class="away-quiet">A quiet spell - nothing much to report.</p>` : `<div class="away-stats">${stats}</div><div class="away-lists">${lists}</div>`}
-            ${b.nudges.length ? `<ul class="away-nudges">${b.nudges.map(x => `<li><a href="${esc(x.href)}">${esc(x.text)}</a></li>`).join("")}</ul>` : ""}
+          <article class="mb-away-bot">
+            <h3 class="mb-away-name"><a href="bot.html?id=${b.charid}">${esc(b.name)}</a>${b.highlight ? ` <span class="mb-highlight">${esc(b.highlight)}</span>` : ""}</h3>
+            ${quiet ? `<p class="fx-empty">A quiet spell - nothing much to report.</p>`
+                    : `${stats ? `<div class="fx-stats mb-away-stats">${stats}</div>` : ""}<div class="mb-lists">${lists}</div>`}
           </article>`;
       }
+
+      // ── The day: purse, tasks, someone to cheer, and the shop to come ────────
+      // The Shard shop (shop.py): pick a thing, pick a bot, buy.
+      let shop = null, shards = 0, buying = null;
+      function shopTile(x, live) {
+        const short = live && x.currency === "shard" && shards < x.price;
+        const full = x.key === "slot" && shop.slots && shop.slots.limit >= shop.slots.cap;
+        const what = x.key === "slot" && shop.slots ? `${x.what} (you have ${shop.slots.limit})` : x.what;
+        return `<div class="mb-shop-item ${live ? "is-live" : ""} ${buying === x.key ? "is-open" : ""}" title="${esc(what)}">
+          <b>${esc(x.name)}</b><span class="fx-faint">${esc(what)}</span>
+          <span class="mb-shop-foot"><span class="shard-amt"><span class="shard-ico"></span>${num(x.price)}</span>
+          ${live ? (full ? `<span class="fx-faint">All ${shop.slots.cap} slots</span>` : short ? `<span class="mb-short" title="Earn them on your daily tasks">${num(x.price - shards)} more</span>`
+                          : `<button type="button" class="btn btn-ghost mb-small" data-shop="${x.key}">Buy</button>`)
+                 : `<span class="fx-faint">Coming soon</span>`}</span>
+        </div>`;
+      }
+      function drawShop() {
+        if (!shop) return;
+        document.getElementById("mb-shop").innerHTML = shop.items.map(x => shopTile(x, true)).join("") + shop.coming.map(x => shopTile(x, false)).join("");
+        document.getElementById("mb-orders").innerHTML = shop.orders.length ? `<h3 class="mb-orders-head">Recent purchases</h3><ul class="fx-list">` + shop.orders.map(o => `
+          <li><div><b>${esc(o.name)}</b> ${o.item === "slot" ? `<span class="fx-faint">- room for ${o.result.limit || "more"} bots</span>` : o.item.startsWith("ls_") ? `<span class="fx-faint">- ${esc(o.result.name || "")}${o.status === "refunded" ? " (refunded)" : o.status === "waiting" ? " (on its way)" : ""}</span>` : `for <a href="bot.html?id=${o.charid}">${esc(o.bot || "?")}</a>`}
+            ${o.items.length ? `<div class="mb-got">${o.items.map(it => `<span data-tip-item="${it.id}"><img src="/item-icon/${it.id}" alt="" loading="lazy">${esc(it.name)}${it.qty > 1 ? ` x${it.qty}` : ""}</span>`).join("")}</div>` : ""}
+            ${o.result.name && o.item === "rename" ? `<div class="fx-faint">${esc(o.result.was || "")} &rarr; ${esc(o.result.name)}${o.status === "waiting" ? " - when it next rests" : ""}</div>` : ""}
+            ${o.item === "race" ? `<div class="fx-faint">${esc(shop.races[o.result.race] || "")}${o.status === "waiting" ? " - when it next rests" : ""}</div>` : ""}</div>
+            <time data-ts="${o.ts}">${B.ago(o.ts)}</time></li>`).join("") + `</ul>` : "";
+      }
+      function buyForm(key) {
+        const x = shop.items.find(i => i.key === key);
+        if (key === "slot") return `<form class="mb-buy-form" data-buy="slot">
+          <h3>${esc(x.name)} <span class="shard-amt"><span class="shard-ico"></span>${num(x.price)}</span></h3>
+          <p class="fx-faint">Room for ${shop.slots.limit + 1} bots instead of ${shop.slots.limit} (${shop.slots.cap} at most). Yours to keep - it isn't tied to a bot.</p>
+          <div class="mb-buy-actions"><button type="submit" class="btn btn-primary">Buy for ${num(x.price)} Shards</button>
+            <button type="button" class="btn btn-ghost" data-shop-close>Cancel</button></div>
+          <div class="mb-buy-out"></div>
+        </form>`;
+        if (x.linkshell) {
+          if (!shop.bots.length) return `<p class="fx-faint">You need a bot first - <a href="create-bot.html">create one</a>.</p>`;
+          const own = shop.bots.map(b => `<option value="${b.charid}">${esc(b.name)} (level ${b.level || "?"})</option>`).join("");
+          const fr = (shop.friend_bots || []).map(b => `<option value="${b.charid}">${esc(b.name)} (${esc(b.job || "")} ${b.level || "?"})</option>`).join("");
+          const eg = x.linkshell === "endgame";
+          return `<form class="mb-buy-form" data-buy="${key}">
+          <h3>${esc(x.name)} <span class="shard-amt"><span class="shard-ico"></span>${num(x.price)}</span></h3>
+          <p class="fx-faint">${esc(x.what)}. Your bot leads it for good; the bots you and your friends put in stay unless you take them out.</p>
+          <label>Name <input name="name" maxlength="20" pattern="[A-Z][A-Za-z]{2,19}" required placeholder="One word, e.g. RedMages" autocomplete="off"></label>
+          <label>Founder <select name="charid">${own}</select></label>
+          <label>With <select name="other"><optgroup label="Your bots">${own}</optgroup>${fr ? `<optgroup label="Friends' bots (they must say yes)">${fr}</optgroup>` : ""}</select></label>
+          <p class="fx-faint mb-buy-note">${eg ? "Both need a main job at level 70+. " : ""}A bot already in a${eg ? "n endgame" : " social"} linkshell leaves it for this one.</p>
+          <div class="mb-buy-actions"><button type="submit" class="btn btn-primary">Buy for ${num(x.price)} Shards</button>
+            <button type="button" class="btn btn-ghost" data-shop-close>Cancel</button></div>
+          <div class="mb-buy-out"></div>
+        </form>`;
+        }
+        if (!shop.bots.length) return `<p class="fx-faint">You need a bot first - <a href="create-bot.html">create one</a>.</p>`;
+        const bots = shop.bots.map(b => `<option value="${b.charid}">${esc(b.name)} (level ${b.level || "?"})${b.online ? "" : " - resting"}</option>`).join("");
+        const races = Object.entries(shop.races).map(([k, v]) => `<option value="${k}">${esc(v)}</option>`).join("");
+        const faces = Array.from({ length: 16 }, (_, i) => `<option value="${i}">Face ${Math.floor(i / 2) + 1}${i % 2 ? "B" : "A"}</option>`).join("");
+        const sizes = Object.entries(shop.sizes).map(([k, v]) => `<option value="${k}" ${k === "1" ? "selected" : ""}>${esc(v)}</option>`).join("");
+        return `<form class="mb-buy-form" data-buy="${key}">
+          <h3>${esc(x.name)} <span class="shard-amt"><span class="shard-ico"></span>${num(x.price)}</span></h3>
+          <p class="fx-faint">${esc(x.what)}</p>
+          <label>For <select name="charid">${bots}</select></label>
+          ${key === "rename" ? `<label>New name <input name="name" maxlength="15" pattern="[A-Za-z]{3,15}" required placeholder="3-15 letters"></label>` : ""}
+          ${key === "race" ? `<label>Race <select name="race">${races}</select></label><label>Face <select name="face">${faces}</select></label><label>Size <select name="size">${sizes}</select></label>` : ""}
+          <div class="mb-buy-actions"><button type="submit" class="btn btn-primary">Buy for ${num(x.price)} Shards</button>
+            <button type="button" class="btn btn-ghost" data-shop-close>Cancel</button></div>
+          <div class="mb-buy-out"></div>
+        </form>`;
+      }
+      async function loadShop() {
+        try { shop = await (await fetch("/api/shop", { credentials: "include" })).json(); } catch (e) { return; }
+        drawShop();
+      }
+      document.addEventListener("click", e => {
+        const t = e.target.closest("[data-shop]");
+        if (t) {
+          buying = buying === t.dataset.shop ? null : t.dataset.shop;
+          const box = document.getElementById("mb-buy");
+          box.hidden = !buying;
+          box.innerHTML = buying ? buyForm(buying) : "";
+          drawShop();
+          if (buying) box.scrollIntoView({ behavior: "smooth", block: "nearest" });
+        }
+        if (e.target.closest("[data-shop-close]")) {
+          buying = null; document.getElementById("mb-buy").hidden = true; drawShop();
+        }
+      });
+      document.addEventListener("submit", async e => {
+        const f = e.target.closest("[data-buy]");
+        if (!f) return;
+        e.preventDefault();
+        const body = { item: f.dataset.buy, ...Object.fromEntries(new FormData(f)) };
+        const out = f.querySelector(".mb-buy-out"), btn = f.querySelector("[type=submit]");
+        btn.disabled = true;
+        const r = await MimicAuth.api("/api/shop/buy", { method: "POST", body });
+        btn.disabled = false;
+        if (!r.ok) { out.innerHTML = `<p class="alert error">${esc((r.data && r.data.error) || "Couldn't buy that right now")}</p>`; return; }
+        const d = r.data;
+        const got = d.items.length ? `<div class="mb-got">${d.items.map(it => `<span data-tip-item="${it.id}"><img src="/item-icon/${it.id}" alt="">${esc(it.name)}${it.qty > 1 ? ` x${it.qty}` : ""}</span>`).join("")}</div>` : "";
+        const note = d.result.linkshell ? `${esc(d.result.name)} is ${esc(d.result.linkshell)} - follow it on the <a href="#linkshells" data-mb-tab="linkshells">Linkshells</a> tab.` : d.result.limit ? `You can now have ${d.result.limit} bots - <a href="create-bot.html">create one</a>.` : d.result.waiting ? `It happens when ${esc(d.bot)} next rests.` : d.result.delivered ? `${d.result.delivered === "given" ? "Given to" : "Put in the bags of"} ${esc(d.bot)}.` : "Done.";
+        out.innerHTML = `<div class="mb-buy-done"><b>Bought!</b> ${note}${got}</div>`;
+        f.querySelector(".mb-buy-actions").remove();
+        document.dispatchEvent(new Event("mimic:wallet"));
+        loadWallet();
+        loadShop();
+        if (d.result.limit) load(); // (the "Create a bot (n of m)" button)
+        if (d.result.linkshell) loadLinkshells();
+      });
+
+      // Friends (friends.py) - shown by their bots, never by login.
+      function friendBots(f, max) {
+        const bots = f.bots || [];
+        if (!bots.length) return `<span class="fx-faint">no bots yet</span>`;
+        const shown = bots.slice(0, max).map(b => `<a href="bot.html?id=${b.charid}">${esc(b.name)}</a>${b.job ? ` <span class="fx-faint">${esc(b.job)}${b.level || ""}</span>` : ""}`).join(", ");
+        return shown + (bots.length > max ? ` <span class="fx-faint">+${bots.length - max} more</span>` : "");
+      }
+      async function loadFriends() {
+        const r = await MimicAuth.api("/api/me/friends");
+        if (!r.ok) return;
+        const d = r.data;
+        document.getElementById("mb-code").textContent = d.code;
+        document.getElementById("mb-friends-n").textContent = d.friends.length ? `${d.friends.length} friend${d.friends.length === 1 ? "" : "s"}` : "";
+        const req = [
+          ...d.incoming.map(f => `<li><div><b>Wants to be friends</b><div class="fx-faint">${friendBots(f, 3)}</div></div>
+            <span><button type="button" class="btn btn-primary mb-small" data-friend-accept="${f.id}">Accept</button>
+            <button type="button" class="btn btn-ghost mb-small" data-friend-drop="${f.id}">Decline</button></span></li>`),
+          ...d.outgoing.map(f => `<li><div><span class="fx-faint">Waiting on</span><div class="fx-faint">${friendBots(f, 3)}</div></div>
+            <button type="button" class="btn btn-ghost mb-small" data-friend-drop="${f.id}">Cancel</button></li>`),
+        ];
+        document.getElementById("mb-friends-dot").hidden = !d.incoming.length;
+        document.getElementById("mb-requests").innerHTML = req.length ? `<ul class="fx-list mb-requests">${req.join("")}</ul>` : "";
+        const list = document.getElementById("mb-friend-list");
+        if (!d.friends.length) { list.innerHTML = `<p class="fx-faint mb-friend">No friends yet - swap codes with someone, or add a sponsor from a bot you like.</p>`; return; }
+        const ids = [];
+        list.innerHTML = d.friends.map(f => {
+          const bots = (f.bots || []).map(b => { ids.push(b.charid); return `
+            <li><div><a href="bot.html?id=${b.charid}"><b>${esc(b.name)}</b></a>${b.online ? ` <span class="mb-on" title="Playing now"></span>` : ""}
+              <div class="fx-faint">${esc(b.job || "")} ${b.level || ""}</div></div>
+              <span data-cheer-slot="${b.charid}"></span></li>`; }).join("");
+          return `<div class="mb-friend"><div class="mb-friend-head"><span class="bot-flair is-friend">&#9829; Friend</span>
+              ${f.since ? `<span class="fx-faint">since ${new Date(f.since * 1000).toLocaleDateString()}</span>` : ""}
+              <button type="button" class="btn btn-ghost mb-small" data-friend-drop="${f.id}" data-unfriend>Unfriend</button></div>
+            <ul class="fx-list">${bots || `<li class="fx-faint">No bots yet</li>`}</ul></div>`;
+        }).join("");
+        if (ids.length) loadCardCheers(ids);
+      }
+      async function friendAct(path, method, body) {
+        const r = await MimicAuth.api(path, { method, body });
+        if (!r.ok) { B.toast(esc((r.data && r.data.error) || "Couldn't do that right now"), "is-error"); return null; }
+        await loadFriends();
+        B.loadFriendBots(true);
+        document.dispatchEvent(new Event("mimic:wallet"));
+        return r.data;
+      }
+      document.addEventListener("click", async e => {
+        const acc = e.target.closest("[data-friend-accept]"), drop = e.target.closest("[data-friend-drop]");
+        if (e.target.closest("[data-copy-code]")) {
+          try { await navigator.clipboard.writeText(document.getElementById("mb-code").textContent); B.toast("Friend code copied"); } catch (err) { /* */ }
+        } else if (acc) {
+          if (await friendAct(`/api/me/friends/${acc.dataset.friendAccept}/accept`, "POST", {})) B.toast("You're friends now");
+        } else if (drop) {
+          if (drop.hasAttribute("data-unfriend") && !confirm("Unfriend them? Their bots lose the flair for you both.")) return;
+          await friendAct(`/api/me/friends/${drop.dataset.friendDrop}`, "DELETE");
+        }
+      });
+      document.addEventListener("submit", async e => {
+        const f = e.target.closest("#mb-addfriend");
+        if (!f) return;
+        e.preventDefault();
+        const code = f.code.value.trim();
+        if (!code) return;
+        const d = await friendAct("/api/me/friends", "POST", { code });
+        if (d) { f.reset(); B.toast(d.status === "accepted" ? "You're friends now" : "Friend request sent"); }
+      });
+
+      // Tabs: Bots / Shop / Friends (#shop, #friends deep-link)
+      function showTab(key) {
+        if (!document.querySelector(`[data-mb-panel="${key}"]`)) key = "bots";
+        document.querySelectorAll("[data-mb-tab]").forEach(t => { const on = t.dataset.mbTab === key; t.classList.toggle("is-active", on); t.setAttribute("aria-selected", on); });
+        document.querySelectorAll("[data-mb-panel]").forEach(p => { p.hidden = p.dataset.mbPanel !== key; });
+      }
+      document.addEventListener("click", e => {
+        const t = e.target.closest("[data-mb-tab]");
+        if (!t) return;
+        showTab(t.dataset.mbTab);
+        history.replaceState(null, "", t.dataset.mbTab === "bots" ? location.pathname + location.search : "#" + t.dataset.mbTab);
+      });
+      window.addEventListener("hashchange", () => showTab(location.hash.slice(1)));
+      showTab(location.hash.slice(1));
+
+      // ── Linkshells (player_ls.py) ─────────────────────────────────────────
+      let lsData = null, lsPoll = null;
+      const KIND = k => k === "endgame" ? `<span class="mb-ls-kind is-eg">Endgame</span>` : `<span class="mb-ls-kind">Social</span>`;
+      const WHOSE = { mine: `<span class="bot-flair is-mine">Yours</span>`, friend: `<span class="bot-flair is-friend">&#9829; Friend</span>` };
+      function lsCard(p, founder) {
+        const head = `<div class="mb-ls-head"><h3>${p.ls_id && p.status !== "gone" ? `<a href="linkshell.html?id=${p.ls_id}">${esc(p.name)}</a>` : esc(p.name)}</h3>${KIND(p.kind)}
+          ${founder && p.status === "active" ? `<button type="button" class="btn btn-ghost mb-small mb-ls-disband" data-ls-disband="${p.id}">Break up</button>` : ""}</div>`;
+        if (p.status !== "active") {
+          const why = { waiting: `Waiting for ${esc(p.other || "the other bot")}'s sponsor to say yes.`, founding: "Being founded...",
+                        failed: `Couldn't be founded${p.error ? ` - ${esc(p.error)}` : ""}. Your Shards were refunded.`,
+                        declined: `${esc(p.other || "Their")}'s sponsor said no. Your Shards were refunded.`,
+                        cancelled: "Cancelled. Your Shards were refunded.", gone: "Broken up." }[p.status] || esc(p.status);
+          const cancel = p.status === "waiting" && (p.invites || []).find(i => i.status === "pending");
+          return `<div class="mb-ls-card is-${esc(p.status)}">${head}<p class="fx-faint">${why}</p>
+            ${cancel ? `<button type="button" class="btn btn-ghost mb-small" data-ls-cancel="${cancel.id}">Cancel and refund</button>` : ""}</div>`;
+        }
+        const members = (p.members || []).map(m => `<li><div><a href="bot.html?id=${m.charid}"><b>${esc(m.name)}</b></a> ${WHOSE[m.whose] || ""}
+            <span class="fx-faint">${esc(m.rank)}</span></div>
+            ${m.rank !== "Leader" && (founder || m.whose === "mine") ? `<button type="button" class="btn btn-ghost mb-small" data-ls-remove="${p.id}" data-charid="${m.charid}">Take out</button>` : ""}</li>`).join("");
+        let extra = "";
+        if (founder) {
+          const inside = new Set((p.members || []).map(m => m.charid).concat((p.invites || []).map(i => i.charid)));
+          const opts = (lsData.bots || []).filter(b => !inside.has(b.charid))
+            .map(b => `<option value="${b.charid}">${esc(b.name)} (${esc(b.job || "")} ${b.level || "?"})${b.whose === "friend" ? " - a friend's" : ""}</option>`).join("");
+          const asked = (p.invites || []).map(i => `<li class="fx-faint"><span>${esc(i.name || "?")} - ${i.status === "pending" ? "asked, waiting for their sponsor" : "joining..."}</span>
+              ${i.status === "pending" ? `<button type="button" class="btn btn-ghost mb-small" data-ls-cancel="${i.id}">Cancel</button>` : ""}</li>`).join("");
+          extra = `${asked ? `<ul class="mb-ls-members mb-ls-asked">${asked}</ul>` : ""}
+            ${opts ? `<form class="mb-ls-invite" data-ls-invite="${p.id}"><select name="charid" aria-label="A bot to bring in">${opts}</select>
+              <button type="submit" class="btn btn-primary mb-small">Bring in</button></form>` : `<p class="fx-faint">All your bots and your friends' bots are in.</p>`}`;
+        }
+        return `<div class="mb-ls-card">${head}<ul class="mb-ls-members">${members}</ul>${extra}</div>`;
+      }
+      async function loadLinkshells() {
+        const r = await MimicAuth.api("/api/me/linkshells");
+        if (!r.ok) return;
+        lsData = r.data;
+        const d = lsData;
+        document.getElementById("mb-ls-dot").hidden = !d.incoming.length;
+        document.getElementById("mb-ls-invites").innerHTML = d.incoming.length ? `<div class="mb-sec-head"><h2 class="section-label">Invitations</h2></div>
+          <ul class="fx-list mb-ls-inv">${d.incoming.map(i => `<li><div>${i.kind === "found"
+              ? `<b>${esc(i.leader || "?")}</b> wants your <b>${esc(i.bot)}</b> to help found the ${i.ls_kind === "endgame" ? "endgame " : ""}linkshell <b>${esc(i.name)}</b>`
+              : `<b>${esc(i.bot)}</b> is invited into ${esc(i.leader || "?")}'s ${i.ls_kind === "endgame" ? "endgame " : ""}linkshell <b>${esc(i.name)}</b>`}
+              <div class="fx-faint">If it is in a${i.ls_kind === "endgame" ? "n endgame" : " social"} linkshell now, it leaves that one.</div></div>
+            <span><button type="button" class="btn btn-primary mb-small" data-ls-answer="accept" data-id="${i.id}">Accept</button>
+            <button type="button" class="btn btn-ghost mb-small" data-ls-answer="decline" data-id="${i.id}">Decline</button></span></li>`).join("")}</ul>` : "";
+        document.getElementById("mb-ls-mine").innerHTML = d.mine.length ? d.mine.map(p => lsCard(p, true)).join("")
+          : `<p class="fx-faint mb-friend">You haven't founded a linkshell yet. Buy one in the <a href="#shop" data-mb-tab="shop">shop</a>, name it, and bring your friends' bots in.</p>`;
+        document.getElementById("mb-ls-theirs").innerHTML = d.theirs.length ? `<div class="mb-sec-head"><h2 class="section-label">Your bots in friends' linkshells</h2></div>
+          <div class="mb-ls-list">${d.theirs.map(p => lsCard(p, false)).join("")}</div>` : "";
+        // Something on its way: look again shortly.
+        clearTimeout(lsPoll);
+        if (d.mine.some(p => p.status === "founding" || (p.invites || []).some(i => i.status === "accepted"))) lsPoll = setTimeout(loadLinkshells, 5000);
+      }
+      async function lsAct(path, method, body) {
+        const r = await MimicAuth.api(path, { method, body });
+        if (!r.ok) { B.toast(esc((r.data && r.data.error) || "Couldn't do that right now"), "is-error"); return; }
+        if (r.data && r.data.message) B.toast(esc(r.data.message));
+        await loadLinkshells();
+        document.dispatchEvent(new Event("mimic:wallet"));
+        loadWallet();
+        setTimeout(loadLinkshells, 4000); // (the world acts on it within a few seconds)
+      }
+      document.addEventListener("click", async e => {
+        const ans = e.target.closest("[data-ls-answer]"), rm = e.target.closest("[data-ls-remove]");
+        const dis = e.target.closest("[data-ls-disband]"), can = e.target.closest("[data-ls-cancel]");
+        if (ans) await lsAct(`/api/me/ls-invites/${ans.dataset.id}/${ans.dataset.lsAnswer}`, "POST", {});
+        else if (rm) await lsAct(`/api/me/linkshells/${rm.dataset.lsRemove}/remove`, "POST", { charid: Number(rm.dataset.charid) });
+        else if (dis) { if (confirm("Break this linkshell up? Every bot leaves it and the Shards aren't refunded.")) await lsAct(`/api/me/linkshells/${dis.dataset.lsDisband}/disband`, "POST", {}); }
+        else if (can) await lsAct(`/api/me/ls-invites/${can.dataset.lsCancel}`, "DELETE");
+      });
+      document.addEventListener("submit", async e => {
+        const f = e.target.closest("[data-ls-invite]");
+        if (!f) return;
+        e.preventDefault();
+        await lsAct(`/api/me/linkshells/${f.dataset.lsInvite}/invite`, "POST", { charid: Number(f.charid.value) });
+      });
+
+      function clock(sec) {
+        const h = Math.floor(sec / 3600), m = Math.floor(sec % 3600 / 60);
+        return h ? `${h}h ${m}m` : `${m}m`;
+      }
+
+      async function loadWallet() {
+        const r = await MimicAuth.api("/api/me/wallet");
+        if (!r.ok) return;
+        const w = r.data;
+        const bal = code => (w.balances.find(b => b.code === code) || {}).balance || 0;
+        document.getElementById("mb-shards").textContent = num(bal("shard"));
+        shards = bal("shard");
+        document.getElementById("mb-shop-bal").innerHTML = `You have <span class="shard-amt">${num(shards)}</span> Shards`;
+        drawShop();
+        document.getElementById("mb-clusters").textContent = num(bal("cluster"));
+        document.getElementById("mb-clusters-row").hidden = !bal("cluster");
+        const d = w.daily;
+        document.getElementById("mb-streak").innerHTML = d.streak > 1
+          ? `<b>${d.streak}-day streak</b> <span class="fx-faint">- best ${d.best_streak}</span>` : `Come back tomorrow to start a streak`;
+        document.getElementById("mb-reset").textContent = `New tasks in ${clock(d.reset_in)}`;
+        const done = d.tasks.filter(t => t.done).length;
+        document.getElementById("mb-tasks-n").textContent = `${done} of ${d.tasks.length}`;
+        document.getElementById("mb-tasks").innerHTML = d.tasks.map(t => `
+          <li class="${t.done ? "is-done" : ""}">
+            <span class="mb-check"></span>
+            <span>${esc(t.label)}${t.of > 1 ? ` <span class="fx-faint">${t.count} / ${t.of}</span>` : ""}</span>
+            <span class="shard-amt">+${t.reward}</span>
+          </li>`).join("");
+        document.dispatchEvent(new Event("mimic:wallet")); // (the top bar's purse and task count)
+        if (w.claimed_login) B.toast(`Welcome back - <span class="shard-amt">+${w.claimed_login} Shards</span> for today's visit`);
+      }
+
+      async function loadSuggest() {
+        try {
+          const d = await B.getJson("/api/cheers/suggest");
+          const bots = d.bots || [];
+          document.getElementById("mb-suggest").innerHTML = bots.length ? bots.map(b => `
+            <li><div><a href="bot.html?id=${b.charid}"><b>${esc(b.name)}</b></a> ${B.cheerBuff(b.cheers)}
+              <div class="fx-faint">${esc((b.why || "").replace(new RegExp("^" + b.name + "\s*"), ""))}</div></div>
+              ${B.cheerButton(b.charid, b.cheers, "mb-small")}</li>`).join("")
+            : `<li class="fx-faint">Nobody's in the thick of it right now - try the <a href="bots.html">adventurers</a>.</li>`;
+        } catch (e) { /* keep what's there */ }
+      }
+
+      async function loadCardCheers(ids) {
+        const c = await B.loadCheers(ids);
+        for (const id of ids) {
+          const slot = document.querySelector(`[data-cheer-slot="${id}"]`);
+          if (slot && c[id]) slot.innerHTML = `${B.cheerButton(id, c[id])} ${B.cheerBuff(c[id])}`;
+        }
+      }
+
+      document.addEventListener("mimic:cheered", () => { loadWallet(); loadSuggest(); });
 
       async function load() {
         const r = await MimicAuth.api("/api/me/away" + (windowKey === "visit" ? "" : "?window=" + windowKey));
         if (r.status === 401) { location.href = "signin.html?next=my-bots.html"; return; }
         if (!r.ok) { document.getElementById("away-alert").innerHTML = `<div class="alert error">Couldn't load your bots.</div>`; return; }
         const d = r.data;
-        const span = ago(d.now - d.since);
+        const s = span(d.now - d.since);
         document.getElementById("away-since").textContent = windowKey === "visit"
-          ? (d.first_visit ? `Welcome - here's the last ${span}.` : `Since your last visit, ${span} ago.`)
-          : `The last ${span}.`;
-        const grid = document.getElementById("away-grid");
+          ? (d.first_visit ? `Welcome - here's the last ${s}.` : `Your last visit was ${s} ago.`)
+          : `Showing the last ${s}.`;
+        const cards = document.getElementById("mb-cards");
         if (!d.bots.length) {
-          grid.innerHTML = `
-            <div class="empty-state" style="padding:32px;">
+          cards.innerHTML = `
+            <div class="fx-card mb-none">
               <p>You have no bots yet. A bot plays the world on its own; you set its goals and watch it grow.</p>
               <a href="create-bot.html" class="btn btn-primary">Create your first bot</a>
             </div>`;
+          document.getElementById("away-grid").innerHTML = "";
           return;
         }
-        grid.innerHTML = d.bots.map(card).join("") +
-          (d.bots.length < d.limit ? `<p style="margin-top:6px;"><a href="create-bot.html" class="btn btn-ghost">+ Create another bot (${d.bots.length} of ${d.limit})</a></p>` : "");
+        const create = document.getElementById("mb-create");
+        create.hidden = d.bots.length >= d.limit;
+        create.textContent = `Create a bot (${d.bots.length} of ${d.limit})`;
+        cards.innerHTML = d.bots.map(card).join("");
+        loadCardCheers(d.bots.map(b => b.charid));
+        document.getElementById("away-grid").innerHTML = d.bots.map(away).join("");
       }
 
       document.getElementById("away-windows").addEventListener("click", e => {
         const t = e.target.closest("[data-window]"); if (!t) return;
         windowKey = t.dataset.window;
-        document.querySelectorAll("#away-windows .tile-pill").forEach(p => p.classList.toggle("selected", p === t));
+        document.querySelectorAll("#away-windows [data-window]").forEach(p => p.classList.toggle("is-active", p === t));
         load();
       });
 
       (async () => {
         const auth = await MimicAuth.requireAuth();
         if (!auth) return;
+        loadWallet();
         load();
+        loadShop();
+        loadFriends();
+        loadLinkshells();
+        loadSuggest();
+        setInterval(() => { if (!document.hidden) loadSuggest(); }, 30000);
       })();
     })();
   </script>

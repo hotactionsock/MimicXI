@@ -165,7 +165,229 @@
     setInterval(() => { if (!document.hidden) draw(); }, 60000);
   }
 
-  window.MimicBots = { esc, setText, getJson, ago, refreshTimes, avatar, categoryLabel, linkName, CATEGORY_LABELS,
+  // ── Shared Endgame Live Event & Sky Pop Vault widgets ──────────────────
+  function phaseLabel(p) {
+    return ({ prepping: "Prepping jobs", mustering: "Mustering", travelling: "Travelling together", fighting: "In combat" })[p] || p || "Active";
+  }
+
+  function watchEventCharId(ev) {
+    const roster = ev && Array.isArray(ev.roster) ? ev.roster : [];
+    if (!roster.length) return 0;
+    const alive = roster.filter(m => m.status !== "dead" && m.status !== "offline");
+    const pool = alive.length ? alive : roster;
+    const tank = pool.find(m => m.role === "tank");
+    return (tank || pool[0]).charid || 0;
+  }
+
+  function liveEventHtml(ev, opts) {
+    const o = opts || {};
+    if (!ev) return o.emptyHtml != null ? o.emptyHtml : `<div class="ls-eg-row"><span class="console-meta">No event active right now.</span></div>`;
+    const roster = Array.isArray(ev.roster) ? ev.roster : [];
+    const roles = ["tank", "healer", "support", "damage"];
+    const roleLabels = { tank: "Tanks", healer: "Healers", support: "Support", damage: "Damage" };
+    const byRole = o.compact ? "" : roles.map(r => {
+      const list = roster.filter(m => (m.role || "damage") === r);
+      if (!list.length) return "";
+      return `<div class="ls-eg-row"><span class="ls-eg-label">${roleLabels[r]} (${list.length})</span> ${list.map(m =>
+        `<span class="ls-eg-night"><a href="bot.html?id=${m.charid}">${esc(m.name)}</a> <span class="job-chip" data-job="${esc(m.main || "")}">${esc(m.main || "?")}${m.sub ? `/${esc(m.sub)}` : ""}</span>${m.guest ? ` <span class="console-meta">(guest)</span>` : m.ally ? ` <span class="console-meta">(ally)</span>` : ""} <span class="console-meta">${esc((m.status || "").replace("_", " "))}</span></span>`
+      ).join(" ")}</div>`;
+    }).join("");
+    const rawGear = Array.isArray(ev.target_gear) ? ev.target_gear : [];
+    const gear = rawGear.filter(g => Array.isArray(g.want) && g.want.length > 0);
+    const gearHtml = gear.length ? `<div class="ls-eg-row"><span class="ls-eg-label">Target gear</span> ${gear.slice(0, o.compact ? 4 : 12).map(g =>
+      `<span class="ls-eg-night"><strong>${esc(g.name)}</strong>${g.abjuration ? ` <span class="console-meta">(abj)</span>` : ""}: ${(Array.isArray(g.want) ? g.want : []).slice(0, 4).map(w =>
+        `<a href="bot.html?id=${w.charid}">${esc(w.name)}</a>${w.sponsor ? ` <b>★</b>` : w.wish ? ` <b>♥</b>` : ""}`
+      ).join(", ")}</span>`
+    ).join(" ")}</div>` : "";
+    const when = ev.phase === "fighting" ? "under way" : (ev.at > Date.now() / 1000 ? `in ${Math.max(1, Math.round((ev.at - Date.now() / 1000) / 60))} min` : "now");
+    const watchId = watchEventCharId(ev);
+    const watchBtn = watchId ? ` <a class="filter-chip" style="padding:2px 8px;font-size:0.78rem;margin-left:6px" href="watch.html?id=${watchId}" title="Open live camera on this event's leader">Watch &rarr;</a>` : "";
+    const cheerKey = `${ev.ls_id || 0}:${ev.key || "event"}`;
+    const cheerCount = (window._mimicCheers && window._mimicCheers[cheerKey]) || 0;
+    const cheerBtn = ev.ls_id ? ` <button type="button" class="filter-chip" style="padding:2px 8px;font-size:0.78rem;margin-left:4px" data-cheer-ls="${Number(ev.ls_id)}" data-cheer-key="${esc(ev.key || "event")}" title="Cheer on this raid">&#128293; Cheer${cheerCount ? ` (${cheerCount})` : ""}</button>` : "";
+    return `
+      <div class="ls-eg-row">
+        <strong>${esc(ev.name || ev.type)}</strong>
+        <span class="party-tag is-called">${esc(phaseLabel(ev.phase))}</span>
+        ${ev.zone_name ? `<span class="console-meta">in ${esc(ev.zone_name)}</span>` : ""}
+        ${ev.phase === "mustering" && ev.muster_zone_name ? `<span class="console-meta">(mustering in ${esc(ev.muster_zone_name)})</span>` : ""}
+        ${ev.ally ? `· with ${esc(ev.ally)}` : ev.ally_name ? `· with ${esc(ev.ally_name)}` : ""}
+        · <span class="console-meta">${when} · ${roster.length || ev.called || 0} signed up${ev.gathered != null && roster.length ? ` (${ev.gathered}/${roster.length} ready)` : ""}</span>${watchBtn}${cheerBtn}
+      </div>
+      ${byRole}
+      ${gearHtml}`;
+  }
+
+  // Global raid cheer button handler + initial cheer count hydration
+  window._mimicCheers = window._mimicCheers || {};
+  getJson("/api/endgame/cheers").then(d => {
+    if (d && d.cheers) {
+      window._mimicCheers = d.cheers;
+      document.querySelectorAll("[data-cheer-ls]").forEach(btn => {
+        const k = `${btn.dataset.cheerLs}:${btn.dataset.cheerKey}`;
+        const n = window._mimicCheers[k] || 0;
+        if (n) btn.innerHTML = `&#128293; Cheer (${n})`;
+      });
+    }
+  }).catch(() => {});
+
+  document.addEventListener("click", async ev => {
+    const btn = ev.target.closest("[data-cheer-ls]");
+    if (!btn) return;
+    ev.preventDefault();
+    const ls_id = Number(btn.dataset.cheerLs);
+    const key = btn.dataset.cheerKey || "event";
+    try {
+      const base = (window.MIMIC_API_BASE || "").replace(/\/$/, "");
+      const r = await fetch(base + "/api/endgame/cheer", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Accept: "application/json" },
+        body: JSON.stringify({ ls_id, key }),
+      });
+      if (r.ok) {
+        const d = await r.json();
+        window._mimicCheers[d.key] = d.count;
+        btn.classList.add("is-active");
+        btn.innerHTML = `&#128293; Cheer (${d.count})`;
+      }
+    } catch (_) {}
+  });
+
+  function killCardsHtml(kills) {
+    if (!kills || !kills.length) return `<p class="feed-empty">No recent boss kills recorded yet.</p>`;
+    return `<div class="boards-grid">${kills.map(k => `
+      <article class="board-card">
+        <div style="display:flex;justify-content:space-between;align-items:baseline;gap:8px;margin-bottom:6px">
+          ${k.ls_id ? `<a href="linkshell.html?id=${k.ls_id}" style="font-weight:600;color:${esc(k.ls_color || "")}">${esc(k.ls_name)}</a>` : `<strong>Linkshell</strong>`}
+          <time class="console-meta" data-ts="${k.ts}">${ago(k.ts)}</time>
+        </div>
+        <p style="margin:0 0 8px;font-size:0.9rem;color:var(--ink)">${esc(k.message)}</p>
+        ${(k.drops && k.drops.length) ? `<ul style="margin:0;padding-left:16px;font-size:0.8rem;color:var(--crystal-amber)">${k.drops.map(d => `<li>${esc(d.message)}</li>`).join("")}</ul>` : ""}
+      </article>`).join("")}</div>`;
+  }
+
+  function popVaultHtml(pv) {
+    if (!pv) return "";
+    const gods = (pv.gods || []).map(g => `
+      <span class="ls-eg-night">
+        <strong>${esc(g.name)}</strong>
+        ${g.ready ? `<span class="party-tag is-called">Ready</span>` : `<span class="console-meta">${g.gem_count}/1 gem · ${g.stone_count}/1 stone</span>`}
+        · <span class="console-meta">Seal: <b>${g.seal_count}</b></span>
+      </span>`).join("");
+    const triggers = (pv.triggers || []).map(t => `<span class="console-meta">${esc(t.name)}: <b>${t.count}</b>${t.farmer ? ` (${esc(t.farmer)})` : ""}</span>`).join(" · ");
+    return `
+      <div class="ls-eg-row ls-eg-nights">
+        <span class="ls-eg-label">Sky Pop Vault</span>
+        ${gods}
+        <span class="ls-eg-night"><strong>Kirin</strong> ${pv.kirin_ready ? `<span class="party-tag is-hnm">Ready to Pop!</span>` : `<span class="console-meta">${pv.seals_ready || 0}/4 seals</span>`}</span>
+      </div>
+      ${triggers ? `<div class="ls-eg-row"><span class="ls-eg-label">Triggers</span> ${triggers}</div>` : ""}`;
+  }
+
+  // Job colours (the small diamonds) and the role each job plays in a party.
+  const JOB_COLOUR = { WAR: "#ef7d6b", MNK: "#f2a65a", THF: "#e0c25e", BLM: "#c58cf0", DRK: "#d0617a", SAM: "#f08a8a",
+    DRG: "#6fb6e8", DNC: "#f2a0c8", BLU: "#5fa8ff", RNG: "#a7c76a", WHM: "#8fe0a6", SCH: "#6fd1c0", RDM: "#e46f8f",
+    BRD: "#b6a6ff", COR: "#e8b56a", GEO: "#7fd08a", PLD: "#e8d39a", NIN: "#9aa6c4", RUN: "#8ec9d8", BST: "#c9a26b",
+    SMN: "#9fc0ff", PUP: "#d3b48f" };
+  const JOB_ROLE = { WHM: "healer", SCH: "healer", DNC: "healer", PLD: "tank", NIN: "tank", RUN: "tank",
+    RDM: "support", BRD: "support", COR: "support", GEO: "support" };
+  function jobRole(job) { return JOB_ROLE[job] || "damage"; }
+  function jobDia(job) { return `<span class="dia" style="background:${JOB_COLOUR[job] || "#7D8896"}"></span>`; }
+
+  // ── Cheers (wallet.py): any signed-in account, any bot but its own, once a
+  // day. +50 max HP for an hour. Pages listen for "mimic:cheered".
+  function cheerButton(id, c, cls) {
+    c = c || {};
+    if (c.own) {
+      return `<span class="cheer-tally ${cls || ""}" title="Cheers from other players (you can't cheer your own bots)"><span class="cheer-ico">&#10022;</span> ${Number(c.total || 0).toLocaleString()} cheer${c.total === 1 ? "" : "s"}${c.today ? ` <span class="fx-faint">(${c.today} today)</span>` : ""}</span>`;
+    }
+    const done = !!c.mine_today;
+    const spent = !done && c.left === 0;  // (3 cheers a day per account, wallet.py)
+    return `<button type="button" class="btn btn-ghost cheer-btn${done ? " is-cheered" : ""}${spent ? " is-spent" : ""} ${cls || ""}" data-cheer="${Number(id)}"
+      title="${done ? "You cheered them today" : spent ? "You've used your 3 cheers today - more at the reset" : `Cheer them on: +50 max HP for an hour, 5 Shards (${c.left != null ? c.left : 3} of 3 cheers left today)`}"
+      ${done || spent ? "disabled" : ""}><span class="cheer-ico">&#10022;</span> ${done ? "Cheered" : "Cheer"}<span class="cheer-n">${Number(c.total || 0).toLocaleString()}</span></button>`;
+  }
+  // Out of cheers for the day: every other Cheer button on the page goes grey.
+  function spendAll() {
+    document.querySelectorAll("[data-cheer]:not(.is-cheered)").forEach(x => {
+      x.disabled = true;
+      x.classList.add("is-spent");
+      x.title = "You've used your 3 cheers today - more at the reset";
+    });
+  }
+  function cheerBuff(c) {
+    if (!c || !c.buff_until || c.buff_until * 1000 <= Date.now()) return "";
+    const mins = Math.max(1, Math.round((c.buff_until * 1000 - Date.now()) / 60000));
+    return `<span class="cheer-buff" title="Cheered on: +${c.hp || 50} max HP for ${mins} more minute${mins === 1 ? "" : "s"}">+${c.hp || 50} HP <span>${mins}m</span></span>`;
+  }
+  async function loadCheers(ids) {
+    ids = [...new Set((ids || []).map(Number).filter(Boolean))];
+    if (!ids.length) return {};
+    try {
+      const r = await fetch(`/api/cheers?ids=${ids.join(",")}`, { credentials: "include" });
+      return (await r.json()).cheers || {};
+    } catch (e) { return {}; }
+  }
+  function toast(html, kind) {
+    const t = document.createElement("div");
+    t.className = `mimic-toast ${kind || ""}`;
+    t.innerHTML = html;
+    document.body.appendChild(t);
+    requestAnimationFrame(() => t.classList.add("is-in"));
+    setTimeout(() => { t.classList.remove("is-in"); setTimeout(() => t.remove(), 400); }, 2600);
+  }
+  document.addEventListener("click", async ev => {
+    const b = ev.target.closest("[data-cheer]");
+    if (!b || b.disabled) return;
+    ev.preventDefault();
+    const id = b.dataset.cheer;
+    b.disabled = true;
+    let r, d = {};
+    try {
+      r = await fetch(`/api/bots/${id}/cheer`, { method: "POST", credentials: "include", headers: { Accept: "application/json" } });
+      d = await r.json();
+    } catch (e) { r = { status: 0 }; }
+    if (r.status === 401) { location.href = `signin.html?next=${encodeURIComponent(location.pathname.slice(1) + location.search)}`; return; }
+    if (r.status !== 201) {
+      toast(esc(d.error || "Couldn't cheer right now"), "is-error");
+      b.disabled = r.status === 409 || r.status === 403;
+      if (d.spent) spendAll();
+      return;
+    }
+    if (d.cheers && d.cheers.left === 0) spendAll();
+    document.querySelectorAll(`[data-cheer="${id}"]`).forEach(x => { x.outerHTML = cheerButton(id, d.cheers, x.className.replace(/\b(btn|btn-ghost|cheer-btn|is-cheered)\b/g, "").trim()); });
+    toast(`Cheered <b>${esc(d.name)}</b> - +${d.cheers.hp} max HP for an hour${d.earned ? ` <span class="shard-amt">+${d.earned} Shards</span>` : ""}`);
+    document.dispatchEvent(new CustomEvent("mimic:cheered", { detail: { charid: Number(id), ...d } }));
+  });
+
+  // ── Friends' bots (friends.py): a flair on your own bots and your friends'.
+  // Loaded once a page; pages that drew before it arrived redraw on
+  // "mimic:friends".
+  let friendSets = null, friendLoad = null;
+  function loadFriendBots(force) {
+    if (friendLoad && !force) return friendLoad;
+    friendLoad = fetch("/api/me/friend-bots", { credentials: "include" })
+      .then(r => r.json())
+      .catch(() => ({ mine: [], friends: [] }))
+      .then(d => {
+        friendSets = { mine: new Set(d.mine || []), friends: new Set(d.friends || []) };
+        document.dispatchEvent(new Event("mimic:friends"));
+        return friendSets;
+      });
+    return friendLoad;
+  }
+  function flair(id) {
+    if (!friendSets) return "";
+    id = Number(id);
+    if (friendSets.mine.has(id)) return `<span class="bot-flair is-mine" title="One of your bots">Yours</span>`;
+    if (friendSets.friends.has(id)) return `<span class="bot-flair is-friend" title="Your friend's bot">&#9829; Friend</span>`;
+    return "";
+  }
+  loadFriendBots();
+
+  window.MimicBots = { JOB_COLOUR, loadFriendBots, flair, jobRole, jobDia, esc, setText, getJson, ago, refreshTimes, avatar, categoryLabel, linkName, CATEGORY_LABELS,
                        RARITIES, RARITY_LABELS, titleHtml, nationChip,
-                       follows, isFollowing, toggleFollow, followButton, followStrip };
+                       cheerButton, cheerBuff, loadCheers, toast,
+                       follows, isFollowing, toggleFollow, followButton, followStrip,
+                       phaseLabel, watchEventCharId, liveEventHtml, popVaultHtml, killCardsHtml };
 })();

@@ -128,6 +128,9 @@ local function partyView(bot, charId)
             elseif m.mainJob ~= xi.job.GEO or m.charId ~= charId then
                 v.casters = v.casters + 1
             end
+            if m.mainJob == xi.job.WHM or m.mainJob == xi.job.SCH then
+                v.healer = v.healer or m -- (Indi-Refresh first: worldbots_geo.lua act)
+            end
             if (m.mpp or 0) > 0 and not MELEE_JOBS[m.mainJob] then
                 v.mpSum, v.mpN = v.mpSum + m.mpp, v.mpN + 1
             end
@@ -309,7 +312,17 @@ function geo.act(bot, charId, state, m, now, cast)
     -- 2. Its Indi- colure. In a boss fight it stands back: the melee colure on
     --    the tank with Entrust, if it can; else one for the casters near it.
     if not bot:hasStatusEffect(xi.effect.COLURE_ACTIVE) then
+        -- (with a healer in the party, Indi-Refresh first in any fight - its
+        -- healers' MP comes before anything else, 2026-11-27)
         local names = boss and LISTS.boss.indi or list.indi
+        if not boss and view.healer then
+            names = { 'INDI_REFRESH' }
+            for _, n in ipairs(list.indi) do
+                if n ~= 'INDI_REFRESH' then
+                    table.insert(names, n)
+                end
+            end
+        end
         local id, name = firstKnown(bot, m, names, now)
         if id and now >= (g.indiTry[id] or 0) then
             g.indiTry[id] = now + INDI_RECHECK_SEC

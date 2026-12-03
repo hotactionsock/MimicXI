@@ -2566,6 +2566,12 @@ void CBattleEntity::OnCastFinished(CMagicState& state, action_t& action)
 
         auto ce = PSpell->getCE();
         auto ve = PSpell->getVE();
+        if (static_cast<uint16>(PSpell->getID()) == 112) // Flash: a tank's enmity tool (map.TANK_ENMITY_MULTIPLIER, ability.cpp)
+        {
+            const float mult = settings::get<float>("map.TANK_ENMITY_MULTIPLIER");
+            ce               = static_cast<decltype(ce)>(ce * mult);
+            ve               = static_cast<decltype(ve)>(ve * mult);
+        }
 
         int32 damage = 0;
 

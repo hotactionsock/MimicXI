@@ -6,61 +6,78 @@
   <title>Adventurers — MimicXI</title>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:ital,wght@0,400;0,500;0,600;1,400&family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Archivo:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="styles.css">
   <link rel="stylesheet" href="bots.css">
+  <link rel="stylesheet" href="directory.css">
   <script>window.MIMIC_API_BASE = "";</script>
+  <link rel="stylesheet" href="theme.css">
 </head>
 <body data-screen-label="Bots">
 
-  <section class="page-hero">
+  <section class="dir-head">
     <div class="container">
-      <span class="eyebrow">The living world</span>
-      <h1>Adventurers of Vana'diel</h1>
-      <p class="lede">Vana'diel is never empty. These adventurers level, form parties, hunt notorious monsters and chase better gear around the clock. Follow any of them to see their story unfold.</p>
-      <p class="bots-hero-links"><a class="btn btn-ghost" href="leaderboards.html">See the leaderboards →</a> <a class="btn btn-ghost" href="hall-of-fame.html">Hall of Fame →</a> <a class="btn btn-ghost" href="fun-facts.html">Fun facts →</a> <a class="btn btn-ghost" href="linkshells.html">Linkshells →</a> <a class="btn btn-ghost" href="chronicle.html">Chronicle →</a> <a class="btn btn-ghost" href="hunts.html">Hunt board →</a> <a class="btn btn-ghost" href="friends.html">Friendships →</a> <a class="btn btn-ghost" href="spotlight.html">Spotlight →</a> <a class="btn btn-ghost" href="battlefields.html">Battlefields →</a></p>
+      <span class="eyebrow">Every adventurer in Vana'diel</span>
+      <h1>Adventurers</h1>
+      <p class="dir-sub" id="dir-sub">&nbsp;</p>
+      <div class="dir-rule"></div>
     </div>
   </section>
 
-  <section class="bots-shell">
+  <section class="bots-shell dir-shell">
     <div class="container">
       <div class="follow-strip" id="follow-strip" hidden></div>
 
-      <div class="stat-row bots-stats" id="bots-stats">
-        <div class="stat"><div class="num" id="stat-total">–</div><div class="label">Adventurers</div></div>
-        <div class="stat"><div class="num" id="stat-online">–</div><div class="label">Out in the world</div></div>
-        <div class="stat"><div class="num" id="stat-avg">–</div><div class="label">Average level</div></div>
-        <div class="stat"><div class="num" id="stat-top">–</div><div class="label">Highest level</div></div>
-      </div>
+      <div class="dir-views" id="dir-views" role="group" aria-label="Quick views"></div>
 
-      <div class="bots-layout">
-        <div class="bots-main">
-          <div class="bots-toolbar">
-            <input type="search" id="bot-search" class="bots-input" placeholder="Find an adventurer…" aria-label="Find an adventurer by name">
-            <select id="bot-job" class="bots-input" aria-label="Filter by job">
-              <option value="">All jobs</option>
-            </select>
-            <select id="bot-sort" class="bots-input" aria-label="Sort">
-              <option value="recent">Most recently active</option>
-              <option value="level">Highest level</option>
-              <option value="name">Name</option>
-            </select>
-          </div>
+      <div class="dir-layout">
+        <aside class="dir-rail" aria-label="Filters"><details id="dir-filters" open><summary class="section-label">Filters</summary><div class="dir-rail-in">
+          <label class="dir-field"><span class="section-label">Name</span>
+            <input type="search" id="bot-search" class="bots-input" placeholder="Find an adventurer..." aria-label="Find an adventurer by name"></label>
 
-          <div id="bots-grid" class="bots-grid" aria-live="polite">
-            <div class="bots-loading">Gathering adventurers…</div>
+          <div class="dir-field"><span class="section-label">Role</span><div id="f-role" class="dir-checks"></div></div>
+
+          <label class="dir-field"><span class="section-label">Job</span>
+            <select id="f-job" class="bots-input" aria-label="Job"><option value="">Any job</option></select></label>
+
+          <div class="dir-field"><span class="section-label">Level</span>
+            <div class="dir-range"><input type="number" id="f-lvmin" class="bots-input" min="1" max="99" placeholder="1" aria-label="Lowest level">
+              <span class="faint">to</span><input type="number" id="f-lvmax" class="bots-input" min="1" max="99" placeholder="99" aria-label="Highest level"></div></div>
+
+          <div class="dir-field"><span class="section-label">Doing</span><div id="f-doing" class="dir-checks"></div></div>
+
+          <label class="dir-field"><span class="section-label">Linkshell</span>
+            <select id="f-ls" class="bots-input" aria-label="Linkshell">
+              <option value="">Any</option><option value="endgame">In an endgame linkshell</option>
+              <option value="any">In any linkshell</option><option value="none">Not in one</option>
+            </select></label>
+
+          <div class="dir-field"><span class="section-label">Nation</span><div id="f-nation" class="dir-chips"></div></div>
+
+          <button type="button" class="btn btn-ghost dir-clear" id="dir-clear">Clear filters</button>
+        </div></details></aside>
+
+        <div class="dir-main">
+          <div class="dir-bar">
+            <span id="dir-count" class="dir-count"></span>
+            <label class="dir-per"><span class="faint">Show</span>
+              <select id="f-per" class="bots-input" aria-label="Rows per page"><option>25</option><option>50</option><option>100</option></select></label>
           </div>
+          <div class="dir-table-wrap">
+            <table class="dir-table">
+              <thead><tr>
+                <th><button type="button" data-sort="name">Adventurer</button></th>
+                <th><button type="button" data-sort="level">Job</button></th>
+                <th><button type="button" data-sort="zone">Where</button></th>
+                <th>Doing</th>
+                <th><button type="button" data-sort="ls">Linkshell</button></th>
+                <th><button type="button" data-sort="recent">Seen</button></th>
+              </tr></thead>
+              <tbody id="dir-rows"><tr><td colspan="6" class="bots-loading">Gathering adventurers...</td></tr></tbody>
+            </table>
+          </div>
+          <nav class="dir-pager" id="dir-pager" aria-label="Pages"></nav>
         </div>
-
-        <aside class="bots-feed" aria-label="Live activity">
-          <div class="feed-head">
-            <h2>Live from the field</h2>
-            <span class="feed-live"><span class="live-dot"></span>Live</span>
-          </div>
-          <ol class="feed-list" id="feed-list">
-            <li class="feed-empty">Listening for news…</li>
-          </ol>
-        </aside>
       </div>
 
       <section class="market" aria-labelledby="market-title">
@@ -99,97 +116,174 @@
       const B = window.MimicBots;
       B.followStrip(document.getElementById("follow-strip"));
       const LIST_REFRESH_MS = 30000;
-      const FEED_REFRESH_MS = 8000;
-      const FEED_MAX        = 60;
 
-      let bots     = [];
-      let feedLast = 0;
+      // ── Directory: the server filters, sorts and pages (/api/bots/directory);
+      // the filters live in the address so a view can be shared or bookmarked.
+      const ROLES = [["tank", "Tanks"], ["healer", "Healers"], ["support", "Support"], ["damage", "Damage"]];
+      const DOING = [["training", "Training"], ["hunting", "Hunting NMs"], ["travelling", "Travelling"],
+                     ["town", "In town"], ["out", "Out and about"], ["resting", "Resting"]];
+      const VIEWS = [
+        { key: "all",       label: "All",                 set: {} },
+        { key: "online",    label: "Online now",          set: { online: "1" } },
+        { key: "lv75",      label: "Level 75s",           set: { lvmin: "75" } },
+        { key: "training",  label: "Training",            set: { doing: "training", online: "1" } },
+        { key: "endgame",   label: "In endgame linkshells", set: { ls: "endgame" } },
+        { key: "following", label: "Following",           set: { follow: "1" } },
+      ];
+      const FILTER_KEYS = ["q", "role", "job", "lvmin", "lvmax", "online", "doing", "ls", "nation", "follow"];
+      const JOB_COLOUR = { WAR: "#ef7d6b", MNK: "#f2a65a", THF: "#e0c25e", BLM: "#c58cf0", DRK: "#d0617a", SAM: "#f08a8a",
+        DRG: "#6fb6e8", DNC: "#f2a0c8", BLU: "#5fa8ff", RNG: "#a7c76a", WHM: "#8fe0a6", SCH: "#6fd1c0", RDM: "#e46f8f",
+        BRD: "#b6a6ff", COR: "#e8b56a", GEO: "#7fd08a", PLD: "#e8d39a", NIN: "#9aa6c4", RUN: "#8ec9d8", BST: "#c9a26b",
+        SMN: "#9fc0ff", PUP: "#d3b48f" };
 
-      // ── Bot list ─────────────────────────────────────────────────────────
-      function renderStats() {
-        const levels = bots.map(b => b.main_level || 0);
-        const online = bots.filter(b => b.online).length;
-        const avg    = levels.length ? Math.round(levels.reduce((a, b) => a + b, 0) / levels.length) : 0;
-        B.setText("stat-total", bots.length.toLocaleString());
-        B.setText("stat-online", online.toLocaleString());
-        B.setText("stat-avg", levels.length ? avg : "–");
-        B.setText("stat-top", levels.length ? Math.max(...levels) : "–");
+      // Phones: the filters start folded away under "Filters".
+      if (matchMedia("(max-width: 900px)").matches) document.getElementById("dir-filters").open = false;
+
+      let state = Object.fromEntries(new URLSearchParams(location.search));
+      let data = null, loading = 0;
+      const $ = id => document.getElementById(id);
+      const list = k => (state[k] || "").split(",").filter(Boolean);
+
+      function setState(patch, keepPage) {
+        state = { ...state, ...patch };
+        for (const k of Object.keys(state)) if (state[k] === "" || state[k] == null) delete state[k];
+        if (!keepPage) delete state.page;
+        const qs = new URLSearchParams(state).toString();
+        history.replaceState(null, "", qs ? "?" + qs : location.pathname);
+        load();
       }
 
-      function fillJobFilter() {
-        const select  = document.getElementById("bot-job");
-        const current = select.value;
-        const jobs    = [...new Set(bots.map(b => b.main_job).filter(Boolean))].sort();
-        select.innerHTML = `<option value="">All jobs</option>` +
-          jobs.map(j => `<option value="${B.esc(j)}">${B.esc(j)}</option>`).join("");
-        select.value = jobs.includes(current) ? current : "";
+      function apiQuery() {
+        const p = new URLSearchParams();
+        for (const k of ["q", "role", "job", "lvmin", "lvmax", "online", "doing", "ls", "nation", "sort", "dir", "page", "per"])
+          if (state[k]) p.set(k, state[k]);
+        if (state.follow === "1") p.set("ids", B.follows().join(",") || "0");
+        return p.toString();
       }
 
-      function card(b) {
-        const sub    = b.sub_abbr ? ` / ${B.esc(b.sub_abbr)} ${b.sub_level}` : "";
-        const career = b.career && b.career !== b.main_job ? `<span class="bot-career">Aiming for ${B.esc(b.career)}</span>` : "";
-        const status = b.status || {};
-        return `
-          <a class="bot-card" href="bot.html?id=${b.charid}">
-            ${B.avatar(b, "bot-avatar")}
-            <div class="bot-card-body">
-              <div class="bot-card-top">
-                <span class="bot-name">${B.esc(b.name)}</span>
-                <span class="bot-presence ${b.online ? "is-online" : ""}" title="${b.online ? "In the world" : "Resting"}"></span>
-              </div>
-              ${b.title ? `<div class="bot-title">${B.titleHtml(b.title, b.title_rarity)}</div>` : ""}
-              <div class="bot-job">
-                <span class="job-chip" data-job="${B.esc(b.main_abbr || "")}">${B.esc(b.main_abbr || "?")}</span>
-                <span>Lv ${b.main_level}${b.synced_level ? ` <span class="synced" title="Level synced down to ${b.synced_level} in their party">(synced ${b.synced_level})</span>` : ""}${sub}</span>
-                ${career}
-              </div>
-              ${b.race_name || b.nation ? `<div class="bot-origin">${b.race_name ? `<span>${B.esc(b.race_name)}</span>` : ""}${b.nation ? B.nationChip(b.nation) : ""}</div>` : ""}
-              <div class="bot-status ${status.stale ? "is-stale" : ""}">${B.esc(status.text || "")}</div>
-              <div class="bot-meta">${B.esc(b.zone || "")}${status.since ? ` · ${B.ago(status.since)}` : ""}</div>
-            </div>
-          </a>`;
-      }
-
-      function renderGrid() {
-        const grid  = document.getElementById("bots-grid");
-        const query = document.getElementById("bot-search").value.trim().toLowerCase();
-        const job   = document.getElementById("bot-job").value;
-        const sort  = document.getElementById("bot-sort").value;
-
-        let list = bots.filter(b =>
-          (!query || b.name.toLowerCase().includes(query)) &&
-          (!job || b.main_job === job));
-
-        const recent = b => (b.status && b.status.since) || 0;
-        list.sort(sort === "level" ? (a, b) => (b.main_level - a.main_level) || a.name.localeCompare(b.name)
-                : sort === "name"  ? (a, b) => a.name.localeCompare(b.name)
-                :                    (a, b) => recent(b) - recent(a));
-
-        if (!bots.length) {
-          grid.innerHTML = `<div class="bots-loading">No adventurers yet - check back soon.</div>`;
-        } else if (!list.length) {
-          grid.innerHTML = `<div class="bots-loading">Nobody matches that search.</div>`;
-        } else {
-          grid.innerHTML = list.map(card).join("");
+      async function load() {
+        const mine = ++loading;
+        let d;
+        try { d = await B.getJson("/api/bots/directory?" + apiQuery()); }
+        catch (e) {
+          if (!data) $("dir-rows").innerHTML = `<tr><td colspan="6" class="bots-loading">Couldn't reach the server. Retrying...</td></tr>`;
+          return;
         }
+        if (mine !== loading) return;  // (a newer request is on its way)
+        data = d;
+        render();
       }
 
-      async function loadBots() {
-        try {
-          const d = await B.getJson("/api/bots");
-          bots = d.bots || [];
-          renderStats();
-          fillJobFilter();
-          renderGrid();
-        } catch (e) {
-          if (!bots.length) {
-            document.getElementById("bots-grid").innerHTML = `<div class="bots-loading">Couldn't reach the server. Retrying…</div>`;
-          }
+      function seen(r) {
+        if (r.online) return `<span class="dir-on"><span class="dia"></span>Online</span>`;
+        const t = r.status && r.status.since;
+        return t ? `<time data-ts="${t}">${B.ago(t)}</time>` : `<span class="faint">-</span>`;
+      }
+
+      function row(r) {
+        const ls = r.ls_endgame || r.ls_social;
+        const sub = r.sub_abbr ? ` <span class="faint">/ ${B.esc(r.sub_abbr)} ${r.sub_level}</span>` : "";
+        const synced = r.synced_level ? ` <span class="faint" title="Level synced down to ${r.synced_level} in their party">(synced ${r.synced_level})</span>` : "";
+        return `<tr>
+          <td><a class="dir-who" href="bot.html?id=${r.charid}">${B.avatar(r, "dir-av")}
+            <span><span class="dir-name">${B.esc(r.name)}</span>${B.flair(r.charid)}${r.title ? `<span class="dir-title">${B.titleHtml(r.title, r.title_rarity)}</span>` : ""}</span></a></td>
+          <td class="dir-job"><span class="dia" style="background:${JOB_COLOUR[r.main_abbr] || "#7D8896"}"></span>${B.esc(r.main_abbr || "?")} ${r.main_level}${synced}${sub}</td>
+          <td class="muted">${B.esc(r.zone || "-")}</td>
+          <td class="dir-doing">${B.esc((r.status && r.status.text) || "")}</td>
+          <td>${ls ? `<a href="linkshell.html?id=${ls.id}" class="dir-ls">${B.esc(ls.name)}</a>${r.ls_endgame ? `<span class="dir-eg" title="Endgame linkshell">EG</span>` : ""}` : `<span class="faint">-</span>`}</td>
+          <td class="dir-seen">${seen(r)}</td>
+        </tr>`;
+      }
+
+      function checks(el, items, key, counts) {
+        const on = new Set(list(key));
+        el.innerHTML = items.map(([k, label]) => `<label class="dir-check"><input type="checkbox" data-key="${key}" value="${k}"${on.has(k) ? " checked" : ""}>
+          <span>${label}</span><span class="faint">${counts && counts[k] != null ? counts[k] : ""}</span></label>`).join("");
+      }
+
+      function activeView() {
+        const set = Object.fromEntries(FILTER_KEYS.filter(k => state[k]).map(k => [k, state[k]]));
+        const v = VIEWS.find(v => JSON.stringify(Object.keys(v.set).sort().map(k => [k, v.set[k]])) ===
+                                  JSON.stringify(Object.keys(set).sort().map(k => [k, set[k]])));
+        return v ? v.key : "";
+      }
+
+      document.addEventListener("mimic:friends", () => { if (data) render(); });
+
+      function render() {
+        const all = data.all;
+        $("dir-sub").textContent = `${all.total.toLocaleString()} adventurers · ${all.online.toLocaleString()} out in the world · average level ${all.avg_level} · ${all.lv75} at level 75`;
+
+        const count = { all: all.total, online: all.online, lv75: all.lv75, endgame: all.endgame, following: B.follows().length };
+        const cur = activeView();
+        $("dir-views").innerHTML = VIEWS.map(v => `<button type="button" class="filter-chip${v.key === cur ? " is-active" : ""}" data-view="${v.key}">${v.label}${count[v.key] != null ? ` <span class="faint">${count[v.key]}</span>` : ""}</button>`).join("");
+
+        checks($("f-role"), ROLES, "role", all.roles);
+        checks($("f-doing"), DOING, "doing", all.doing);
+        const job = $("f-job");
+        if (job.options.length <= 1) job.innerHTML = `<option value="">Any job</option>` + all.jobs.map(j => `<option>${B.esc(j)}</option>`).join("");
+        job.value = state.job || "";
+        const nations = new Set(list("nation"));
+        $("f-nation").innerHTML = all.nations.map(n => `<button type="button" class="filter-chip${nations.has(n) ? " is-active" : ""}" data-nation="${B.esc(n)}">${B.esc(n)}</button>`).join("");
+        if (document.activeElement !== $("bot-search")) $("bot-search").value = state.q || "";
+        $("f-lvmin").value = state.lvmin || ""; $("f-lvmax").value = state.lvmax || "";
+        $("f-ls").value = state.ls || ""; $("f-per").value = String(data.per);
+
+        const from = data.total ? (data.page - 1) * data.per + 1 : 0, to = Math.min(data.total, data.page * data.per);
+        $("dir-count").innerHTML = data.total === all.total
+          ? `<b>${from}-${to}</b> of ${data.total.toLocaleString()}`
+          : `<b>${data.total.toLocaleString()}</b> match <span class="faint">· showing ${from}-${to}</span>`;
+
+        document.querySelectorAll(".dir-table th button").forEach(b => {
+          const on = b.dataset.sort === data.sort;
+          const desc = state.dir ? state.dir === "desc" : (data.sort === "level" || data.sort === "recent");
+          b.classList.toggle("is-sorted", on);
+          b.dataset.arrow = on ? (desc ? "↓" : "↑") : "";
+        });
+
+        $("dir-rows").innerHTML = data.rows.length ? data.rows.map(row).join("")
+          : `<tr><td colspan="6" class="bots-loading">${state.follow === "1" && !B.follows().length ? "You aren't following anyone yet - use Follow on an adventurer's page." : "Nobody matches these filters."}</td></tr>`;
+
+        const p = data.page, n = data.pages;
+        const nums = [...new Set([1, p - 2, p - 1, p, p + 1, p + 2, n])].filter(x => x >= 1 && x <= n).sort((a, b) => a - b);
+        let html = `<button type="button" class="filter-chip" data-page="${p - 1}"${p <= 1 ? " disabled" : ""}>&larr; Prev</button>`, last = 0;
+        for (const x of nums) { if (x - last > 1) html += `<span class="faint">...</span>`; html += `<button type="button" class="filter-chip${x === p ? " is-active" : ""}" data-page="${x}">${x}</button>`; last = x; }
+        html += `<button type="button" class="filter-chip" data-page="${p + 1}"${p >= n ? " disabled" : ""}>Next &rarr;</button>`;
+        $("dir-pager").innerHTML = n > 1 ? html : "";
+      }
+
+      // ── Wiring ──
+      let typing;
+      $("bot-search").addEventListener("input", e => { clearTimeout(typing); typing = setTimeout(() => setState({ q: e.target.value.trim() }), 250); });
+      $("f-job").addEventListener("change", e => setState({ job: e.target.value }));
+      $("f-ls").addEventListener("change", e => setState({ ls: e.target.value }));
+      $("f-per").addEventListener("change", e => setState({ per: e.target.value === "25" ? "" : e.target.value }));
+      ["f-lvmin", "f-lvmax"].forEach(id => $(id).addEventListener("change", e => setState({ [id.slice(2)]: e.target.value })));
+      document.querySelector(".dir-rail").addEventListener("change", e => {
+        const box = e.target.closest("input[type=checkbox][data-key]");
+        if (!box) return;
+        const key = box.dataset.key;
+        const vals = [...document.querySelectorAll(`input[data-key="${key}"]:checked`)].map(x => x.value);
+        setState({ [key]: vals.join(",") });
+      });
+      document.addEventListener("click", e => {
+        const v = e.target.closest("[data-view]");
+        if (v) { const view = VIEWS.find(x => x.key === v.dataset.view); const clear = Object.fromEntries(FILTER_KEYS.map(k => [k, ""])); setState({ ...clear, ...view.set }); return; }
+        const n = e.target.closest("[data-nation]");
+        if (n) { const s = new Set(list("nation")); s.has(n.dataset.nation) ? s.delete(n.dataset.nation) : s.add(n.dataset.nation); setState({ nation: [...s].join(",") }); return; }
+        const s = e.target.closest(".dir-table th button");
+        if (s) {
+          const same = s.dataset.sort === (data && data.sort);
+          const defDesc = s.dataset.sort === "level" || s.dataset.sort === "recent";
+          const curDesc = state.dir ? state.dir === "desc" : defDesc;
+          setState({ sort: s.dataset.sort, dir: same ? (curDesc ? "asc" : "desc") : "" });
+          return;
         }
-      }
-
-      ["bot-search", "bot-job", "bot-sort"].forEach(id =>
-        document.getElementById(id).addEventListener("input", renderGrid));
+        const pg = e.target.closest("[data-page]");
+        if (pg && !pg.disabled) { setState({ page: pg.dataset.page }, true); document.querySelector(".dir-main").scrollIntoView({ block: "start" }); return; }
+        if (e.target.closest("#dir-clear")) setState(Object.fromEntries(FILTER_KEYS.map(k => [k, ""])));
+      });
+      document.addEventListener("mimic:following", () => { if (state.follow === "1") load(); else if (data) render(); });
 
       // ── Auction House ────────────────────────────────────────────────────
       const MARKET_REFRESH_MS = 60000;
@@ -250,43 +344,11 @@
       ["market-search", "market-sort"].forEach(id =>
         document.getElementById(id).addEventListener("input", renderMarket));
 
-      // ── Live feed ────────────────────────────────────────────────────────
-      function feedItem(e, fresh) {
-        return `
-          <li class="feed-item ${fresh ? "is-new" : ""}">
-            <span class="feed-cat cat-${B.esc(e.category)}">${B.esc(B.categoryLabel(e.category))}</span>
-            <p class="feed-msg">${B.linkName(e)}</p>
-            <time class="feed-time" data-ts="${e.ts}">${B.ago(e.ts)}</time>
-          </li>`;
-      }
 
-      async function loadFeed() {
-        try {
-          const first = feedLast === 0;
-          const d     = await B.getJson(first ? "/api/bots/feed?limit=30" : `/api/bots/feed?since=${feedLast}&limit=50`);
-          const events = d.events || [];
-          if (!events.length) {
-            if (first) document.getElementById("feed-list").innerHTML = `<li class="feed-empty">All quiet for now.</li>`;
-            return;
-          }
-
-          feedLast = Math.max(feedLast, ...events.map(e => e.id));
-          const list = document.getElementById("feed-list");
-          const empty = list.querySelector(".feed-empty");
-          if (empty) empty.remove();
-
-          // Newest first, as the API returns them.
-          list.insertAdjacentHTML("afterbegin", events.map(e => feedItem(e, !first)).join(""));
-          while (list.children.length > FEED_MAX) list.lastElementChild.remove();
-        } catch (e) { /* keep the feed as it is; try again next tick */ }
-      }
-
-      loadBots();
-      loadFeed();
+      load();
       loadMarket();
+      setInterval(load, LIST_REFRESH_MS);
       setInterval(loadMarket, MARKET_REFRESH_MS);
-      setInterval(loadBots, LIST_REFRESH_MS);
-      setInterval(loadFeed, FEED_REFRESH_MS);
       setInterval(() => B.refreshTimes(document), 30000);
     })();
   </script>

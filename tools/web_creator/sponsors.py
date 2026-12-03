@@ -109,12 +109,19 @@ _CREATE_TABLES = [
     '  PRIMARY KEY (id),'
     '  KEY charid (charid, id)'
     ') ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci',
+    'CREATE TABLE IF NOT EXISTS account_bot_slots ('
+    '  accid int(10) unsigned NOT NULL,'
+    '  extra tinyint(3) unsigned NOT NULL DEFAULT 0,'
+    '  PRIMARY KEY (accid)'
+    ') ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci',
 ]
 _tables_ready = False
 
 # How many bots one account may sponsor - the ones it created and any an admin
 # granted, together (asked for 2026-11-25: 3 per account).
 BOTS_PER_ACCOUNT = 3
+# Extra slots bought in the Shard shop (shop.py, 2026-12-03) - never past 6.
+BOTS_HARD_CAP = 6
 KIND_GRANTED = 'granted'  # an admin assigned the account an existing bot
 KIND_CREATED = 'created'  # the account made the bot itself (bot_create.py)
 
@@ -170,14 +177,36 @@ def _sponsor_of(cur, charid):
 def sponsored_bots(cur, accid):
     """The bots an account sponsors, oldest sponsorship first."""
     cur.execute('SELECT s.charid, c.charname, s.kind, s.granted_at, st.mjob, st.mlvl,'
-                ' (SELECT COUNT(*) FROM accounts_sessions x WHERE x.charid = s.charid)'
+                ' (SELECT COUNT(*) FROM accounts_sessions x WHERE x.charid = s.charid),'
+                ' st.sjob, st.slvl, cl.race, cl.face'
                 ' FROM world_bot_sponsors s INNER JOIN chars c ON c.charid = s.charid'
                 ' LEFT JOIN char_stats st ON st.charid = s.charid'
+                ' LEFT JOIN char_look cl ON cl.charid = s.charid'
                 ' WHERE s.accid = ? ORDER BY s.granted_at, s.charid', (accid,))
+    abbr = lambda j: JOB_ABBR[j] if j and 0 < j < len(JOB_ABBR) else None
     return [{'charid': cid, 'name': name, 'kind': kind, 'since': since,
-             'job': JOB_ABBR[mjob] if mjob and 0 < mjob < len(JOB_ABBR) else None, 'level': mlvl or 0,
-             'online': bool(online)}
-            for cid, name, kind, since, mjob, mlvl, online in cur.fetchall()]
+             'job': abbr(mjob), 'level': mlvl or 0, 'online': bool(online),
+             'sub': abbr(sjob), 'sub_level': slvl or 0, 'race': race, 'face': face}
+            for cid, name, kind, since, mjob, mlvl, online, sjob, slvl, race, face in cur.fetchall()]
+
+
+def bot_limit(cur, accid):
+    """How many bots this account may have: 3, plus slots bought, at most 6."""
+    try:
+        cur.execute('SELECT extra FROM account_bot_slots WHERE accid = ?', (accid,))
+        row = cur.fetchone()
+    except Exception:
+        row = None  # (no table until the first page that creates it)
+    return min(BOTS_HARD_CAP, BOTS_PER_ACCOUNT + (row[0] if row else 0))
+
+
+def add_bot_slot(cur, accid):
+    """One more slot; returns the new limit, or None at the hard cap."""
+    if bot_limit(cur, accid) >= BOTS_HARD_CAP:
+        return None
+    cur.execute('INSERT INTO account_bot_slots (accid, extra) VALUES (?, 1)'
+                ' ON DUPLICATE KEY UPDATE extra = extra + 1', (accid,))
+    return bot_limit(cur, accid)
 
 
 def sponsor_count(cur, accid):
@@ -573,9 +602,9 @@ def api_my_sponsorship():
     if not _signed_in():
         return jsonify(sponsoring=None, bots=[], limit=BOTS_PER_ACCOUNT)
 
-    bots = _with_cursor(lambda cur: sponsored_bots(cur, session['accid']))
+    bots, limit = _with_cursor(lambda cur: (sponsored_bots(cur, session['accid']), bot_limit(cur, session['accid'])))
     first = {'charid': bots[0]['charid'], 'name': bots[0]['name']} if bots else None
-    return jsonify(sponsoring=first, bots=bots, limit=BOTS_PER_ACCOUNT)
+    return jsonify(sponsoring=first, bots=bots, limit=limit)
 
 
 @sponsors.route('/api/sponsor/options')
@@ -1061,6 +1090,13 @@ def api_sponsor_action(charid):
         cur.execute('INSERT INTO world_bot_sponsor_actions (ts, accid, account, charid, action, detail, command_id)'
                     ' VALUES (?, ?, ?, ?, ?, ?, ?)', (now, session['accid'], account, charid,
                                                      str(data.get('action'))[:16], detail[:255], command_id))
+        # The day's "set a campaign" task (wallet.py) - for its own sponsor.
+        if data.get('action') in ('campaign', 'queue') and role == 'sponsor':
+            import wallet
+            try:
+                wallet._with_cursor(lambda c: wallet.claim_campaign(c, session['accid']))
+            except Exception:
+                pass  # (a reward must never stop the campaign)
         return 201, {'ok': True, 'command_id': command_id, 'saved': not online and bool(offline_vars),
                      'detail': detail}
 
@@ -1120,8 +1156,9 @@ def api_console_sponsor_add():
         accid = row[0]
         if not _is_bot(cur, charid):
             return 400, {'error': 'That is not a world bot'}
-        if sponsor_count(cur, accid) >= BOTS_PER_ACCOUNT:
-            return 409, {'error': '%s already sponsors %d bots - end one first' % (login, BOTS_PER_ACCOUNT)}
+        limit = bot_limit(cur, accid)
+        if sponsor_count(cur, accid) >= limit:
+            return 409, {'error': '%s already sponsors %d bots - end one first' % (login, limit)}
         if _sponsor_of(cur, charid):
             return 409, {'error': 'That bot already has a sponsor'}
         cur.execute('INSERT INTO world_bot_sponsors (accid, charid, granted_by, granted_at, kind) VALUES (?, ?, ?, ?, ?)',

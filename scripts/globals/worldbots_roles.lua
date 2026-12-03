@@ -22,6 +22,7 @@ local roles = xi.worldbots.roles
 local HEAL_IN_FIGHT_HPP     = 70  -- healer cures party members below this in a fight
 local HEAL_BETWEEN_HPP      = 85  -- ...and below this between fights
 local EMERGENCY_HPP         = 40  -- support/anyone with Cure steps in below this
+local TANK_EMERGENCY_HPP    = 50  -- a resting healer gets up for its tank below this (nobody else covering)
 local RAISE_IN_FIGHT_HPP    = 50  -- a healer raises mid-fight only above this itself
 local TANK_REGEN_HPP        = 85
 local PROVOKE_OPEN_SEC      = 4   -- tank provokes within this long of engaging
@@ -327,6 +328,16 @@ local function hasLivingTank(members, charId)
     return false
 end
 
+-- A party's healer: a White Mage / Scholar, or the stand-in its party named
+-- (worldbots_party.lua HEALER_STANDINS - a Red Mage first).
+local function healsFor(charId, mainJob)
+    if xi.worldbots.jobs.roleOf(mainJob) == 'healer' then
+        return true
+    end
+    local p = GetPlayerByID(charId)
+    return p ~= nil and xi.worldbots.party.role(p, charId, GetSystemTime()) == 'healer'
+end
+
 -- Who the bot's current target is attacking (nil if nothing).
 local function mobTargetId(bot)
     local mob = bot:getTarget()
@@ -372,6 +383,185 @@ local function spellReadyNow(charId, spellId)
 end
 
 local allianceOthers -- (below)
+-----------------------------------
+-- Universal party rules (2026-11-27, the user's: "healers should try and
+-- rest outside of damage radius, tanks are responsible for moving the enemy
+-- to a safe spot so as not to cleave others, and dps need to manage their
+-- hate to allow the tank to keep hold"). Boss fights have their own
+-- versions (worldbots_strategy.lua).
+-----------------------------------
+local REAIM_PARTY_SEC   = 15  -- a party tank turns its mob at most this often...
+local REAIM_PARTY_WALK  = 3   -- ...walking round for this long
+local REAIM_CONE        = math.rad(50)
+local REAIM_REACH       = 12  -- allies this close in its front count
+local REAIM_BUNCH       = 3   -- ...this many of them (or one resting) and it's turned
+local HOLD_GAP_STRICT   = 3000 -- a damage dealer holds its weapon skills this close to the tank's hate (NM / +3 levels)...
+local HOLD_GAP_NORMAL   = 800  -- ...or this close on anything else
+local COVER_MPP         = 20   -- a healer with this much MP can cover someone
+local COVER_YALMS       = 20
+
+-- Is someone else able to cure target - a healer up (not resting), with
+-- MP, in reach? (A resting healer stays down when one is.)
+function roles.coveredBy(bot, charId, target)
+    local states = xi.worldbots._states or {}
+    local lists  = { GetBotParty(charId) or {} }
+    for _, leaderId in ipairs(GetBotAlliance and GetBotAlliance(charId) or {}) do
+        table.insert(lists, GetBotParty(leaderId) or {})
+    end
+    for _, list in ipairs(lists) do
+        for _, m in ipairs(list) do
+            if m.charId ~= charId and not m.dead and healsFor(m.charId, m.mainJob) then
+                local h  = GetPlayerByID(m.charId)
+                local st = states[m.charId]
+                if h and not (st and st.healing) and h:getMPP() >= COVER_MPP and h:getZoneID() == target:getZoneID() and
+                    h:checkDistance(target) <= COVER_YALMS
+                then
+                    return true
+                end
+            end
+        end
+    end
+    return false
+end
+
+-- The party's healers in this zone: { entity, resting } (itself left out).
+local function partyHealers(bot, charId)
+    local states, out = xi.worldbots._states or {}, {}
+    for _, m in ipairs(GetBotParty(charId) or {}) do
+        if m.charId ~= charId and not m.dead and m.zoneId == bot:getZoneID() and healsFor(m.charId, m.mainJob) then
+            local h = GetPlayerByID(m.charId)
+            if h then
+                local st = states[m.charId]
+                table.insert(out, { entity = h, resting = (st and st.healing) and true or false })
+            end
+        end
+    end
+    return out
+end
+
+-- Healers rest in turns: may this one sit now? (Another resting already:
+-- not unless it's nearly dry.)
+local TURN_WAIT_MPP = 15
+function roles.mayRest(bot, charId)
+    if xi.worldbots.jobs.roleOf(bot:getMainJob()) ~= 'healer' or bot:getMPP() < TURN_WAIT_MPP then
+        return true
+    end
+    for _, h in ipairs(partyHealers(bot, charId)) do
+        if h.resting then
+            return false
+        end
+    end
+    return true
+end
+
+-- A hand-over: this resting healer is well up on MP and another is low and
+-- standing (waiting its turn) - it gets up so that one can sit.
+local HANDOVER_MPP, HANDOVER_LOW = 60, 25
+function roles.handOver(bot, charId)
+    if xi.worldbots.jobs.roleOf(bot:getMainJob()) ~= 'healer' or bot:getMPP() < HANDOVER_MPP then
+        return false
+    end
+    for _, h in ipairs(partyHealers(bot, charId)) do
+        if not h.resting and h.entity:getMPP() < HANDOVER_LOW then
+            return true
+        end
+    end
+    return false
+end
+
+-- Where a party caster rests: out of its party's mob's reach. Nil = here is
+-- fine; else a spot to walk to first.
+local REST_CLEAR_YALMS = 12
+local REST_AT_YALMS    = 15
+function roles.restSpot(bot, charId)
+    local nearest, best = nil, REST_CLEAR_YALMS
+    for _, m in ipairs(GetBotParty(charId) or {}) do
+        local mob = m.engaged and (m.targetId or 0) ~= 0 and GetMobByID(m.targetId) or nil
+        if mob and mob:isAlive() and mob:getZoneID() == bot:getZoneID() then
+            local d = bot:checkDistance(mob)
+            if d < best then
+                nearest, best = mob, d
+            end
+        end
+    end
+    if nearest == nil then
+        return nil
+    end
+    local dx, dz = bot:getXPos() - nearest:getXPos(), bot:getZPos() - nearest:getZPos()
+    local len = math.max(0.5, math.sqrt(dx * dx + dz * dz))
+    return { x = nearest:getXPos() + dx / len * REST_AT_YALMS, y = bot:getYPos(), z = nearest:getZPos() + dz / len * REST_AT_YALMS }
+end
+
+-- A party tank turns its mob off a resting ally (or a bunch of them): walks
+-- round to the clearest side, the mob turning with it. True while it does.
+local function partyReaim(bot, charId, state, now, members)
+    if state.pReaimUntil then
+        if now < state.pReaimUntil then
+            if now >= (state.pReaimWalkAt or 0) then
+                state.pReaimWalkAt = now + 1
+                local sp = state.pReaimSpot
+                WalkBotTo(charId, sp.x, sp.y, sp.z)
+            end
+            return true
+        end
+        state.pReaimUntil = nil
+        local mob = state.pReaimMob and GetMobByID(state.pReaimMob)
+        if mob and mob:isAlive() then
+            EngageBotTarget(charId, mob:getID())
+        end
+        return true
+    end
+    local mob = bot:getTarget()
+    if mob == nil or mob:isDead() or now < (state.pReaimAt or 0) then
+        return false
+    end
+    local victim = mob:getTarget()
+    if victim == nil or victim:getID() ~= charId then
+        return false
+    end
+    local mobPos = { x = mob:getXPos(), y = mob:getYPos(), z = mob:getZPos() }
+    local facing = utils.rotationToAngle(mob:getRotPos())
+    local states = xi.worldbots._states or {}
+    local bearings, front, resting = {}, 0, false
+    for _, m in ipairs(members) do
+        local e = m.entity
+        if e:getID() ~= charId and not e:isDead() then
+            local d = e:checkDistance(mob)
+            local b = utils.getWorldAngle(mobPos, { x = e:getXPos(), y = e:getYPos(), z = e:getZPos() })
+            if d < 25 then
+                table.insert(bearings, b)
+            end
+            if d < REAIM_REACH and utils.getAngleDifference(facing, b) < REAIM_CONE then
+                front = front + 1
+                local st = states[e:getID()]
+                resting = resting or (st and st.healing) or false
+            end
+        end
+    end
+    if not resting and front < REAIM_BUNCH then
+        return false
+    end
+    state.pReaimAt = now + REAIM_PARTY_SEC
+    local best, bestGap = facing, -1
+    for step = 0, 23 do
+        local a, gap = step * math.pi / 12, math.pi
+        for _, br in ipairs(bearings) do
+            gap = math.min(gap, utils.getAngleDifference(a, br))
+        end
+        if gap > bestGap then
+            best, bestGap = a, gap
+        end
+    end
+    state.pReaimSpot  = utils.getNearPosition(mobPos, 3, best)
+    state.pReaimUntil = now + REAIM_PARTY_WALK
+    state.pReaimMob   = mob:getID()
+    if bot:isEngaged() then
+        bot:disengage()
+    end
+    WalkBotTo(charId, state.pReaimSpot.x, state.pReaimSpot.y, state.pReaimSpot.z)
+    return true
+end
+
 local function tankAct(bot, charId, state, now, members)
     local victim     = mobTargetId(bot)
     local engagedFor = now - (state.engagedAt or now)
@@ -380,6 +570,11 @@ local function tankAct(bot, charId, state, now, members)
     -- An endgame boss: hate is everything (worldbots_strategy.lua) - Provoke
     -- whenever it's ready, Flash on top when it slips or now and then.
     local wants = xi.worldbots.strategy and xi.worldbots.strategy.tankWants(bot, charId, state, now)
+    if not wants and not (xi.worldbots.strategy and xi.worldbots.strategy.inFight(charId)) and
+        partyReaim(bot, charId, state, now, members)
+    then
+        return true -- (turning its mob off the others)
+    end
     if wants and bot:hasStatusEffect(xi.effect.WEAKNESS) then
         return false -- (raised and weak: hate now would only kill it again - Testpldb, twice in 16s)
     end
@@ -409,7 +604,6 @@ local function tankAct(bot, charId, state, now, members)
         end
         if (not breather or not onTank) and spellReadyNow(charId, FLASH_ID) and
            xi.worldbots.magic.castFamily(bot, charId, state, now, 'flash', true) then
-            print(string.format('[hate] %s Flash', bot:getName())) -- (temporary)
             return true
         end
         if not climb and abilityReady(charId, provokeId()) and UseBotAbility(charId, provokeId()) then
@@ -516,7 +710,7 @@ roles.cureClaims = roles.cureClaims or {} -- tank charid -> { by, untilAt }
 local function partyHasHealer(memberId)
     local member = GetPlayerByID(memberId)
     for _, p in ipairs(GetBotParty(memberId) or {}) do
-        if not p.dead and xi.worldbots.jobs.roleOf(p.mainJob) == 'healer' and (p.mpp or 0) >= 15 then
+        if not p.dead and healsFor(p.charId, p.mainJob) and (p.mpp or 0) >= 15 then
             local h  = GetPlayerByID(p.charId)
             local st = xi.worldbots.internal.peekState and xi.worldbots.internal.peekState(p.charId)
             if h and not (st and st.healing) and (member == nil or h:checkDistance(member) <= COVER_YALMS) then
@@ -581,12 +775,15 @@ local function reraiseSelf(bot, charId, state, now)
     state.reraiseAt = now + 20
     for _, name in ipairs({ 'RERAISE_III', 'RERAISE_II', 'RERAISE' }) do
         local id = xi.magic.spell[name]
-        if id and not bot:hasRecast(xi.recast.MAGIC, id) and (CastBotSpell(charId, id, charId) or 0) > 0 then
+        if id and not bot:hasRecast(xi.recast.MAGIC, id) and CastBotSpell(charId, id, charId) == 0 then
             return true
         end
     end
     return false
 end
+
+local RDM_COMPOSURE_LEVEL  = 50
+local RDM_CONVERT_IDLE_MPP = 40 -- (between fights: Convert rather than sit for MP)
 
 local function healerAct(bot, charId, state, now, members, fighting)
     -- A boss fight (worldbots_strategy.lua): the tanks first, in its party
@@ -752,6 +949,28 @@ local function healerAct(bot, charId, state, now, members, fighting)
         end
     end
 
+    -- A Red Mage healing (2026-12-02: conserve MP as much as possible):
+    -- Composure up first (its own Refresh then lasts three times as long),
+    -- its own Refresh, and between fights Convert instead of resting for MP
+    -- (its own cures put the HP back).
+    if bot:getMainJob() == xi.job.RDM then
+        if bot:getMainLvl() >= RDM_COMPOSURE_LEVEL and not bot:hasStatusEffect(xi.effect.COMPOSURE) and
+           abilityReady(charId, xi.jobAbility.COMPOSURE) and UseBotAbility(charId, xi.jobAbility.COMPOSURE, 0)
+        then
+            return true
+        end
+        if xi.worldbots.magic.buffMember(bot, charId, state, now, bot, 'refresh') then
+            return true
+        end
+        local mp = bot:getMaxMP() > 0 and bot:getMP() * 100 / bot:getMaxMP() or 100
+        if not fighting and mp < RDM_CONVERT_IDLE_MPP and bot:getHPP() > 80 and not bot:isEngaged() and
+           abilityReady(charId, xi.jobAbility.CONVERT) and UseBotAbility(charId, xi.jobAbility.CONVERT, 0)
+        then
+            xi.worldbots.abilities.note(bot, 'CONVERT', now)
+            return true
+        end
+    end
+
     if fighting then
         -- Regen on a tank that's taking damage - the alliance's too.
         for _, list in ipairs({ members, allianceOthers(bot, charId) }) do
@@ -802,23 +1021,23 @@ local function supportAct(bot, charId, state, now, members)
         end
     end
 
-    -- A boss fight: Refresh before anything else - itself, then the healers
-    -- (its own party's and the alliance's), then the other casters - MP is
-    -- what a long fight runs out of.
+    -- MP first, the healers' above all (2026-11-27: "rdm and brds priority
+    -- should be to keep the mp refresh on the healers at all times ...
+    -- Refresh on tanks is lower priority than refresh on healers or haste on
+    -- dps"). Its own Refresh first - it keeps nobody up without MP - then the
+    -- healers' (in a boss fight the alliance's too), then Haste on the front
+    -- line, then Refresh on everyone else with MP.
+    local everyone = {}
+    for _, m in ipairs(members) do
+        table.insert(everyone, m)
+    end
     if xi.worldbots.strategy and xi.worldbots.strategy.inFight(charId) then
-        if bot:getMaxMP() > 0 and xi.worldbots.magic.buffMember(bot, charId, state, now, bot, 'refresh') then
-            return true
-        end
-        local everyone = {}
-        for _, m in ipairs(members) do
-            table.insert(everyone, m)
-        end
         for _, m in ipairs(allianceOthers(bot, charId)) do
             table.insert(everyone, m)
         end
-        -- (the tanks first: both Paladins ran dry eight minutes into King
-        -- Behemoth - no Flash, no cures - with 1,000+ MP left on the healers)
-        for _, wanted in ipairs({ 'tank', 'healer', 'support' }) do
+    end
+    local function refreshOn(list)
+        for _, wanted in ipairs(list) do
             for _, m in ipairs(everyone) do
                 if
                     m.role == wanted and m.entity:getID() ~= charId and m.entity:getMaxMP() > 0 and
@@ -828,6 +1047,14 @@ local function supportAct(bot, charId, state, now, members)
                 end
             end
         end
+        return false
+    end
+
+    if bot:getMaxMP() > 0 and xi.worldbots.magic.buffMember(bot, charId, state, now, bot, 'refresh') then
+        return true
+    end
+    if refreshOn({ 'healer' }) then
+        return true
     end
 
     -- Haste on the front line: tank first, then damage dealers.
@@ -842,25 +1069,49 @@ local function supportAct(bot, charId, state, now, members)
         end
     end
 
-    -- Refresh on MP users: healer, support, then anyone with MP.
-    for _, wanted in ipairs({ 'healer', 'support', 'damage', 'tank' }) do
-        for _, m in ipairs(members) do
-            if
-                m.role == wanted and
-                m.entity:getMaxMP() > 0 and
-                xi.worldbots.magic.buffMember(bot, charId, state, now, m.entity, 'refresh')
-            then
-                return true
-            end
-        end
+    -- Refresh on the rest with MP: supports, then tanks, then damage dealers.
+    if refreshOn({ 'support', 'tank', 'damage' }) then
+        return true
     end
 
     return false
 end
 
 -- Damage dealer with the mob on it: hold back so the tank can take it back.
+-- ...and before it takes it (outside boss fights - strategy has those): its
+-- weapon skills, nukes and abilities held while it's close to the tank's
+-- hate. Auto-attacks go on.
 local function damageHold(bot, charId, members)
-    return mobTargetId(bot) == charId and hasLivingTank(members, charId)
+    if not hasLivingTank(members, charId) then
+        return false
+    end
+    if mobTargetId(bot) == charId then
+        return true
+    end
+    local mob = bot:getTarget()
+    if mob == nil or mob:isDead() or GetMobHate == nil or
+        (xi.worldbots.strategy and xi.worldbots.strategy.inFight(charId))
+    then
+        return false
+    end
+    local mine = GetMobHate(mob:getID(), charId)
+    if mine == nil then
+        return false
+    end
+    local tankBest = 0
+    for _, m in ipairs(members) do
+        if m.role == 'tank' and not m.entity:isDead() then
+            local t = GetMobHate(mob:getID(), m.entity:getID())
+            if t and t.mine > tankBest then
+                tankBest = t.mine
+            end
+        end
+    end
+    if tankBest <= 0 then
+        return false
+    end
+    local strict = mob:isNM() or mob:getMainLvl() >= bot:getMainLvl() + 3
+    return tankBest - mine.mine < (strict and HOLD_GAP_STRICT or HOLD_GAP_NORMAL)
 end
 
 -----------------------------------
@@ -885,9 +1136,15 @@ function roles.needsCureWhileResting(bot, charId, state, now)
         return false
     end
 
-    local role = record.roles[charId] or 'damage'
-    local line = (role == 'healer' or role == 'support') and HEAL_IN_FIGHT_HPP or EMERGENCY_HPP
-    return neediest(nearbyMembers(bot, charId, record), line) ~= nil
+    -- (stays down unless it's a real emergency nobody else can cover: a rest
+    -- broken throws its stacked ticks away - 2026-11-27)
+    for _, m in ipairs(nearbyMembers(bot, charId, record)) do
+        local line = m.role == 'tank' and TANK_EMERGENCY_HPP or EMERGENCY_HPP
+        if m.hpp < line and not roles.coveredBy(bot, charId, m.entity) then
+            return true
+        end
+    end
+    return false
 end
 
 local RAISE_WALK_YALMS = 90 -- a fallen party member this far off: the raiser walks over
@@ -944,8 +1201,9 @@ function roles.allianceNeed(bot, charId)
             local b = not m.dead and m.charId ~= charId and GetPlayerByID(m.charId)
             if b and b:getZoneID() == bot:getZoneID() then
                 local d = bot:checkDistance(b)
-                if (xi.worldbots.jobs.roleOf(m.mainJob) == 'tank' and d <= NEED_TANK_YALMS and b:getHPP() < NEED_TANK_HPP) or
-                    (d <= NEED_ANY_YALMS and b:getHPP() < NEED_ANY_HPP)
+                if ((xi.worldbots.jobs.roleOf(m.mainJob) == 'tank' and d <= NEED_TANK_YALMS and b:getHPP() < NEED_TANK_HPP) or
+                    (d <= NEED_ANY_YALMS and b:getHPP() < NEED_ANY_HPP)) and
+                    not roles.coveredBy(bot, charId, b) -- (another healer has them: it rests)
                 then
                     return true
                 end

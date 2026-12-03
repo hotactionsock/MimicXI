@@ -6,16 +6,16 @@
   <title>Hunt Board - MimicXI</title>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:ital,wght@0,400;0,500;0,600;1,400&family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Archivo:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="styles.css">
   <link rel="stylesheet" href="bots.css">
   <script>window.MIMIC_API_BASE = "";</script>
+  <link rel="stylesheet" href="theme.css">
 </head>
 <body data-screen-label="Hunt Board">
 
   <section class="page-hero">
     <div class="container">
-      <a class="back-link" href="chronicle.html">← Chronicle</a>
       <span class="eyebrow">The living world</span>
       <h1>Hunt Board</h1>
       <p class="lede">Who's camping which notorious monster right now, who got the kill, and who watched the claim slip away. At most three adventurers or parties camp one monster - the rest find another.</p>
@@ -24,6 +24,16 @@
 
   <section class="bots-shell">
     <div class="container">
+      <div id="hnm-windows-wrap" style="margin-bottom:28px">
+        <h2 class="boards-section">King HNM &amp; Sky windows</h2>
+        <div class="boards-grid" id="hnm-windows"><div class="bots-loading">Checking HNM windows…</div></div>
+      </div>
+
+      <div id="hnm-races-wrap" hidden style="margin-bottom:28px">
+        <h2 class="boards-section">Linkshell claim races (48h)</h2>
+        <ol class="bz-sales-list" id="hnm-races"></ol>
+      </div>
+
       <h2 class="boards-section">Camping now</h2>
       <div class="boards-grid" id="hunt-camps"><div class="bots-loading">Checking the camps…</div></div>
 
@@ -90,8 +100,49 @@
         }
       }
 
+      async function loadWindows() {
+        try {
+          const d = await B.getJson("/api/endgame/hnm-windows");
+          const now = d.now || Math.floor(Date.now() / 1000);
+          const wins = d.windows || [];
+          const badge = w => {
+            if (w.state === "hq") return `<span class="party-tag is-hnm">HQ UP NOW!</span>`;
+            if (w.state === "up") return `<span class="party-tag is-hnm">UP NOW!</span>`;
+            if (w.state === "due" && w.due) {
+              const m = Math.max(0, Math.round((w.due - now) / 60));
+              return `<span class="party-tag is-called">${m < 60 ? `Window in ${m}m` : `Window in ${Math.floor(m / 60)}h ${m % 60}m`}</span>`;
+            }
+            if (w.state === "ph") return `<span class="console-meta">Placeholders up</span>`;
+            return `<span class="console-meta">Pop / Unknown</span>`;
+          };
+          document.getElementById("hnm-windows").innerHTML = wins.slice(0, 12).map(w => `
+            <section class="board-card hunt-camp">
+              <div style="display:flex;justify-content:space-between;align-items:baseline;gap:8px">
+                <h3 class="board-title" style="margin:0">${B.esc(w.name)}</h3>
+                ${badge(w)}
+              </div>
+              <p class="board-sub" style="margin-top:4px">${B.esc(w.zone || "")}</p>
+              ${(w.campers && w.campers.length) ? `<div class="hunt-campers" style="margin-top:6px">${w.campers.map(c =>
+                `<a class="hunt-camper" href="linkshell.html?id=${c.ls_id}" style="color:${B.esc(c.color || "")}">${B.esc(c.name)} (${B.esc(B.phaseLabel(c.phase))})</a>`
+              ).join("")}</div>` : ""}
+            </section>`).join("") || `<div class="bots-loading">No HNM window data yet.</div>`;
+
+          const races = d.races || [];
+          const rWrap = document.getElementById("hnm-races-wrap");
+          if (races.length) {
+            rWrap.hidden = false;
+            document.getElementById("hnm-races").innerHTML = races.map(r => `
+              <li class="bz-sale-item"><div>${B.esc(r.message)}</div><span class="bz-sale-meta"><time data-ts="${r.ts}">${B.ago(r.ts)}</time></span></li>`
+            ).join("");
+          } else {
+            rWrap.hidden = true;
+          }
+        } catch (_) {}
+      }
+
       load();
-      setInterval(load, 60000);
+      loadWindows();
+      setInterval(() => { load(); loadWindows(); }, 60000);
       setInterval(() => B.refreshTimes(document), 30000);
     })();
   </script>

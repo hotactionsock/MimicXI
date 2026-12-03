@@ -93,6 +93,8 @@ local function usage(player)
     player:printToPlayer('!worldbot party <charid> - its party, roles and camp')
     player:printToPlayer('!worldbot linkshell form [endgame] <id> <id> [id...] - found a linkshell of these bots (social: the most sociable leads; endgame: the first id)')
     player:printToPlayer('!worldbot linkshell list - every bot linkshell, its leader and members')
+    player:printToPlayer('!worldbot linkshell player <social|endgame> <accid> <leader> <other> <Name> - a player-founded linkshell (the website shop)')
+    player:printToPlayer('!worldbot linkshell add|remove <lsId> <charid>, disband <lsId> - the members of a player linkshell (the website)')
     player:printToPlayer('!worldbot linkshell bank <id> - a linkshell bank: its gil and items')
     player:printToPlayer('!worldbot party form <leaderid> <id> [id...] - put bots in a party (first = leader)')
     player:printToPlayer('!worldbot party disband <charid> - break up that bot\'s party')
@@ -2168,6 +2170,33 @@ commandObj.onTrigger = function(player, args)
             local info = ls.info(id)
             player:printToPlayer(string.format('Founded %s (bot linkshell %d), led by %d, %d members.', info and info.name or ('#' .. id), id,
                 info and info.leader or 0, info and #info.members or #ids))
+        elseif action == 'player' then
+            -- !worldbot linkshell player <social|endgame> <accid> <leader> <other> <Name> (shop.py)
+            local kindArg, accid, leader, other, text = (args2 or ''):match('^(%a+)%s+(%d+)%s+(%d+)%s+(%d+)%s+(%a+)$')
+            if not kindArg then
+                player:printToPlayer('player-ls: error usage: linkshell player <social|endgame> <accid> <leader> <other> <Name>')
+                return
+            end
+            local id, why = ls.playerFound(kindArg == 'endgame' and ls.ENDGAME or ls.SOCIAL, tonumber(accid), tonumber(leader), tonumber(other), text, GetSystemTime())
+            player:printToPlayer(id and string.format('player-ls: ok %d', id) or ('player-ls: error ' .. tostring(why)))
+        elseif action == 'add' or action == 'remove' then
+            -- !worldbot linkshell add|remove <lsId> <charid> (friends.py / shop.py)
+            local lsId, charId = (args2 or ''):match('^(%d+)%s+(%d+)$')
+            if not lsId then
+                player:printToPlayer('player-ls: error usage: linkshell ' .. action .. ' <lsId> <charid>')
+                return
+            end
+            local ok, why
+            if action == 'add' then
+                ok, why = ls.playerAdd(tonumber(lsId), tonumber(charId), GetSystemTime())
+            else
+                ok = ls.playerRemove(tonumber(lsId), tonumber(charId))
+                why = 'not a member'
+            end
+            player:printToPlayer(ok and string.format('player-ls: ok %s', lsId) or ('player-ls: error ' .. tostring(why)))
+        elseif action == 'disband' then
+            local lsId = tonumber((args2 or ''):match('^(%d+)$') or '')
+            player:printToPlayer(lsId and ls.playerDisband(lsId) and string.format('player-ls: ok %d', lsId) or 'player-ls: error not a player linkshell')
         elseif action == 'bank' then
             -- !worldbot linkshell bank <id>: its bank's gil and items.
             local id = tonumber(args2 or '')
@@ -2252,6 +2281,32 @@ commandObj.onTrigger = function(player, args)
                 player:printToPlayer(string.format('%d %s - %s, cap %d, %d players, %d seals',
                     entry.id, bcnm.idName(entry.id), GetBotZoneName(entry.zoneId), entry.levelCap, entry.size, entry.seals))
             end
+        elseif action == 'enm' then
+            -- !worldbot bcnm enm <charid>: each ENM - open to it, ready, and the way there
+            local id  = tonumber(args2) or 0
+            local bot = GetPlayerByID(id)
+            if bot == nil then
+                player:printToPlayer('Not online.')
+                return
+            end
+            local now = GetSystemTime()
+            for _, e in pairs(bcnm.catalogue()) do
+                if e.enm then
+                    local route = { walk = 0 }
+                    if bot:getZoneID() ~= e.zoneId then
+                        route = GetBotRouteNextLine(bot:getZoneID(), e.zoneId, id)
+                    end
+                    local n = 0
+                    for _ in pairs(e.drops or {}) do n = n + 1 end
+                    player:printToPlayer(string.format('%s (cap %d): ready %s, key %s, route %s, %d drops, success %.2f',
+                        bcnm.idName(e.id), e.levelCap, tostring(bcnm.enmReady(bot, e, now)), tostring(bot:hasKeyItem(e.keyItem)),
+                        route and tostring(route.walk) or 'none', n, bcnm.successChance(e.id)))
+                end
+            end
+            bcnm._dbgEnm = true
+            local best = bcnm.bestFight(bot, id, now)
+            bcnm._dbgEnm = nil
+            player:printToPlayer(best and string.format('best fight: %s, score %.1f', bcnm.idName(best.entry.id), best.score) or 'best fight: none')
         elseif action == 'probe' then
             for _, line in ipairs(bcnm.probe(tonumber(args2) or 0)) do
                 player:printToPlayer(line)
@@ -2690,6 +2745,16 @@ commandObj.onTrigger = function(player, args)
 
         player:printToPlayer(string.format('Offline: %d rested on standby, %d still resting (%d could come back early).',
             pop.standby, pop.resting, pop.early))
+    elseif sub == 'cheer' then
+        -- !worldbot cheer <charid> <until>: a cheer from the website - +50
+        -- max HP until then (worldbots_cheer.lua, tools/web_creator/wallet.py).
+        local cid, untilTs = rest:match('^(%d+)%s+(%d+)$')
+        if cid == nil or not IsBotCharacter(tonumber(cid)) or xi.worldbots.cheer == nil then
+            player:printToPlayer('Usage: !worldbot cheer <charid> <until> (a world bot).')
+            return
+        end
+        local on = xi.worldbots.cheer.give(tonumber(cid), tonumber(untilTs))
+        player:printToPlayer(string.format('cheer: %s until %d (%s)', cid, tonumber(untilTs), on and 'buff on' or 'saved for later'))
     elseif sub == 'sponsor' then
         sponsorCommand(player, rest)
     elseif sub == 'cast' then
@@ -2759,6 +2824,52 @@ commandObj.onTrigger = function(player, args)
         player:printToPlayer(string.format('cast: %s spell %s -> %s (%s)%s', bot and bot:getName() or id, spell,
             tostring(result), names[result] or '?',
             bot and string.format(' - MP %d, engaged %s, zone %d', bot:getMP(), tostring(bot:isEngaged()), bot:getZoneID()) or ''))
+    elseif sub == 'route' then
+        -- !worldbot route <charid> <zoneId>: its next line toward that zone, from where it stands
+        local id, to = rest:match('^(%d+)%s+(%d+)')
+        local bot = GetPlayerByID(tonumber(id or 0))
+        if bot == nil then
+            player:printToPlayer('Not online.')
+            return
+        end
+        local r = GetBotRouteNextLine(bot:getZoneID(), tonumber(to), bot:getID())
+        local home = GetBotHomePoint(bot:getID())
+        player:printToPlayer(string.format('%s in %d at %.0f %.0f %.0f -> %s: %s; home %s', bot:getName(), bot:getZoneID(), bot:getXPos(), bot:getYPos(), bot:getZPos(),
+            to, r and string.format('line %d to zone %d, %d hops, walk %d', r.id, r.zoneId, r.hops, r.walk) or 'NO ROUTE',
+            home and string.format('zone %d at %.0f %.0f %.0f', home.zoneId, home.x, home.y, home.z) or 'none'))
+    elseif sub == 'endgame' and rest:match('^why%s+%d+') then
+        -- !worldbot endgame why <lsId>: each endgame NM's feasibility for that
+        -- linkshell - code, why, and the counts behind it.
+        local lsId = tonumber(rest:match('^why%s+(%d+)'))
+        local eg   = xi.worldbots.endgame
+        local list, n, feas = eg._options(lsId, os.time(), eg.PLANS.ANY)
+        player:printToPlayer(string.format('cands %d, options %d', n or 0, list and #list or 0))
+        for i, def in ipairs(eg.NMS) do
+            local f = feas and feas[i]
+            if f and (def.sky or rest:match('all')) then
+                local c = f.n or {}
+                player:printToPlayer(string.format('%s: code %s why %s | cands %s barred %s fit %s lowLv %s lowGear %s due %s',
+                    def.key, tostring(f.code), tostring(f.why), tostring(c.cands), tostring(c.barred), tostring(c.fit),
+                    tostring(c.lowLv), tostring(c.lowGear), tostring(f.due)))
+            end
+        end
+    elseif sub == 'endgame' and rest:match('^reach%s+%d+') then
+        -- !worldbot endgame reach <charid>: each Sky NM as the engine sees it
+        -- for that bot (GetBotNMTarget) - why the board says "out of reach".
+        local id  = tonumber(rest:match('^reach%s+(%d+)'))
+        local eg  = xi.worldbots.endgame
+        for _, def in ipairs(eg.NMS) do
+            if def.sky then
+                local zid   = xi.zone[def.zone]
+                local mobId = def.mobId or (zones[zid] and zones[zid].mob[def.mob])
+                local t     = mobId and GetBotNMTarget and GetBotNMTarget(id, mobId)
+                local mob   = mobId and GetMobByID(mobId)
+                local who   = mob and mob:isSpawned() and mob:getTarget()
+                player:printToPlayer(string.format('%s: mob %s, target %s%s', def.key, tostring(mobId),
+                    t and string.format('spawned %s claimed %s respawn %s lottery %s', tostring(t.spawned), tostring(t.claimed), tostring(t.respawnSec), tostring(t.lottery)) or 'NONE',
+                    who and (' - fighting ' .. who:getName()) or ''))
+            end
+        end
     elseif sub == 'endgame' then
         -- !worldbot endgame sky [lsId]: (read-only) each Sky NM - its mob, its
         -- ???, who holds each pop item (that linkshell), the ??? to fetch from.

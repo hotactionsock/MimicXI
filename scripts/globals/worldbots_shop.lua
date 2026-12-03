@@ -58,8 +58,8 @@ end
 -- Consumables kept in stock: item name, how many to keep, when.
 local CONSUMABLES =
 {
-    { item = 'POT_OF_SILENT_OIL', keep = 4,  minLevel = 10 },
-    { item = 'PINCH_OF_PRISM_POWDER', keep = 4,  minLevel = 10 },
+    { item = 'POT_OF_SILENT_OIL', keep = 12, minLevel = 10 },
+    { item = 'PINCH_OF_PRISM_POWDER', keep = 12, minLevel = 10 },
     { item = 'SHIHEI',       keep = 20, needsSpell = 'UTSUSEMI_ICHI' },
     { item = 'FIRE_CARD', keep = 10, minLevel = 40, job = 'COR' }, -- Quick Draw (worldbots_abilities.lua)
     { item = 'ICE_CARD', keep = 10, minLevel = 40, job = 'COR' }, -- Quick Draw (worldbots_abilities.lua)
@@ -113,7 +113,7 @@ local CORE_SCROLLS = {
     'SCROLL_OF_CURE_III', 'SCROLL_OF_CURE_IV', 'SCROLL_OF_CURAGA', 'SCROLL_OF_CURAGA_II', 'SCROLL_OF_CURAGA_III',
     'SCROLL_OF_HASTE', 'SCROLL_OF_RAISE', 'SCROLL_OF_RAISE_II', 'SCROLL_OF_RERAISE', 'SCROLL_OF_REGEN', 'SCROLL_OF_REGEN_II',
     'SCROLL_OF_REFRESH', 'SCROLL_OF_ERASE', 'SCROLL_OF_ESUNA', 'SCROLL_OF_STONESKIN', 'SCROLL_OF_PHALANX',
-    'SCROLL_OF_PROTECTRA_III', 'SCROLL_OF_SHELLRA_III',
+    'SCROLL_OF_PROTECTRA_III', 'SCROLL_OF_SHELLRA_III', 'SCROLL_OF_SNEAK', 'SCROLL_OF_INVISIBLE',
 }
 local CORE_KEEP        = 100            -- gil it keeps even buying one
 local CORE_DEFAULT     = 25000          -- a core scroll nobody has priced yet
@@ -878,19 +878,93 @@ local TOOL_CHECK_SEC  = 120
 local TOOL_TRIP_RETRY = 60 * 60
 local TOOLBAG_SIZE    = 99
 
-local curioPrices = nil -- toolbag -> price (Rhapsody in White's stock)
-local function curioPrice(bag)
+local curioPrices = nil -- item -> price (Rhapsody in White's stock: ninjutsu tools + medicine)
+local function curioPrice(itemId)
     if curioPrices == nil then
         curioPrices = {}
-        local stock = xi.shop and xi.shop.curioVendorMoogleStock and xi.shop.curio and
-            xi.shop.curioVendorMoogleStock[xi.shop.curio.ninjutsuTools] or {}
-        for _, entry in ipairs(stock) do
-            if entry[3] == xi.ki.RHAPSODY_IN_WHITE then
-                curioPrices[entry[1]] = entry[2]
+        local allStock = xi.shop and xi.shop.curioVendorMoogleStock
+        local cats     = xi.shop and xi.shop.curio
+        if allStock and cats then
+            for _, cat in ipairs({ cats.ninjutsuTools, cats.medicine }) do
+                for _, entry in ipairs(cat and allStock[cat] or {}) do
+                    if entry[3] == xi.ki.RHAPSODY_IN_WHITE then
+                        curioPrices[entry[1]] = entry[2]
+                    end
+                end
             end
         end
     end
-    return curioPrices[bag]
+    return curioPrices[itemId]
+end
+
+local STEALTH_ITEMS =
+{
+    { item = xi.item.POT_OF_SILENT_OIL,     name = 'Pot of Silent Oil',     keep = 12, endgameKeep = 16 },
+    { item = xi.item.PINCH_OF_PRISM_POWDER, name = 'Pinch of Prism Powder', keep = 12, endgameKeep = 16 },
+}
+
+local function restockStealthItems(bot, charId, keepOverride, allowLowReserve, lsId)
+    if bot:getMainLvl() < 10 then
+        return false
+    end
+    local bought = false
+    for _, s in ipairs(STEALTH_ITEMS) do
+        local itemId = s.item
+        local price  = itemId and (curioPrice(itemId) or 700)
+        if itemId and price then
+            local want = keepOverride or (bot:getMainLvl() >= 65 and s.endgameKeep or s.keep)
+            local have = bot:getItemCount(itemId)
+            local need = want - have
+            if need > 0 then
+                local gil     = bot:getGil()
+                -- Always keep at least 2,000 gil in pocket for Home Point / Survival Guide travel warps.
+                local reserve = allowLowReserve and 2000 or math.max(RESERVE_MIN, math.floor(gil * RESERVE_FRACTION))
+                local spare   = math.max(0, gil - reserve)
+                local totalCost = need * price
+                local fromBank  = 0
+                if lsId and lsId > 0 and spare < totalCost and xi.worldbots.lsbank and xi.worldbots.lsbank.fundRaidExpense then
+                    fromBank = xi.worldbots.lsbank.fundRaidExpense(lsId, bot, totalCost - spare, 'raid stealth supplies')
+                end
+                local afford  = math.floor((spare + fromBank) / price)
+                local count   = math.min(need, afford)
+                if count > 0 and (have > 0 or bot:getFreeSlotsCount() > 0) then
+                    local cost = count * price
+                    local selfPay = math.max(0, cost - fromBank)
+                    local bankRefund = math.max(0, fromBank - cost)
+                    if bankRefund > 0 and xi.worldbots.lsbank and xi.worldbots.lsbank.addGil then
+                        xi.worldbots.lsbank.addGil(lsId, bankRefund)
+                    end
+                    if selfPay > 0 then
+                        bot:delGil(selfPay)
+                    end
+                    if bot:addItem(itemId, count) then
+                        bought = true
+                        xi.worldbots.log.event(bot, xi.worldbots.log.DETAIL, 'item', 'bought',
+                            string.format('%s bought %dx %s for %d gil', bot:getName(), count, s.name, cost),
+                            { item_id = itemId, count = count, price = cost })
+                    else
+                        if selfPay > 0 then
+                            bot:addGil(selfPay)
+                        end
+                        if fromBank - bankRefund > 0 and xi.worldbots.lsbank and xi.worldbots.lsbank.addGil then
+                            xi.worldbots.lsbank.addGil(lsId, fromBank - bankRefund)
+                        end
+                    end
+                elseif fromBank > 0 and xi.worldbots.lsbank and xi.worldbots.lsbank.addGil then
+                    xi.worldbots.lsbank.addGil(lsId, fromBank)
+                end
+            end
+        end
+    end
+    return bought
+end
+
+-- Restock Silent Oil & Prism Powder before an endgame outing (at muster town).
+function shop.restockStealth(bot, charId, now, keepCount, lsId)
+    if bot == nil or bot:isEngaged() or bot:isDead() then
+        return false
+    end
+    return restockStealthItems(bot, charId, keepCount or 12, true, lsId)
 end
 
 -- The tools of the ninjutsu it can cast now: { { tool, bag, keep, have } }.
@@ -912,8 +986,8 @@ function shop.ninjaTools(bot, charId)
     return out
 end
 
--- In a Curio Moogle's town: a bag for every tool it's short of, gil allowing
--- (it keeps its reserve). True if it bought any.
+-- In a Curio Moogle's town: ninja toolbags + Silent Oil / Prism Powder, gil allowing.
+-- True if it bought any.
 function shop.curioRestock(bot, charId, state, now)
     if CURIO_ZONES[bot:getZoneID()] == nil or now < (state.curioAt or 0) or bot:isEngaged() then
         return false
@@ -941,11 +1015,16 @@ function shop.curioRestock(bot, charId, state, now)
             end
         end
     end
+
+    if restockStealthItems(bot, charId, nil, false) then
+        bought = true
+    end
+
     return bought
 end
 
--- Its Shihei running low and the gil for a bag: the nearest Curio Moogle's
--- town it can reach (its own nation's first). nil = no trip.
+-- Its Shihei or stealth consumables running low and the gil to restock: the nearest
+-- Curio Moogle's town it can reach (its own nation's first). nil = no trip.
 function shop.wantsToolTrip(bot, charId, state, now)
     if now < (state.toolTripAt or 0) then
         return nil
@@ -954,6 +1033,13 @@ function shop.wantsToolTrip(bot, charId, state, now)
     for _, t in ipairs(shop.ninjaTools(bot, charId)) do
         if t.tool == SHIHEI and t.have < TOOL_TRIP_BELOW then
             short = curioPrice(t.bag) ~= nil and bot:getGil() >= curioPrice(t.bag) + RESERVE_MIN
+        end
+    end
+    if not short and bot:getMainLvl() >= 50 then
+        local oils    = xi.item.POT_OF_SILENT_OIL and bot:getItemCount(xi.item.POT_OF_SILENT_OIL) or 99
+        local powders = xi.item.PINCH_OF_PRISM_POWDER and bot:getItemCount(xi.item.PINCH_OF_PRISM_POWDER) or 99
+        if (oils < 2 or powders < 2) and bot:getGil() >= 700 * 6 + RESERVE_MIN then
+            short = true
         end
     end
     if not short then

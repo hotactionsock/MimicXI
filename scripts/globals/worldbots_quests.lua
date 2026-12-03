@@ -58,7 +58,7 @@ local TRIP_GAP_SEC     = 40 * 60       -- after a trip: this long before the nex
 local TRIP_FAIL_SEC    = 20 * 60       -- ...after one it couldn't do
 local TRIP_MAX_SEC     = 3 * 60 * 60   -- a trip not done in this long is dropped (picked up again later)
 local TALK_SEC         = { 8, 20 }     -- at the questgiver
-local ERRAND_MIN       = { 10, 25 }    -- minutes out doing it
+local ERRAND_MIN       = { 5, 12 }     -- minutes out doing it (keeps Rank 6 / Zilart / CoP moving)
 local GIVER_REACH      = 5             -- yalms: at the questgiver
 local GAVE_UP_SEC      = 6 * 60 * 60   -- one it couldn't do: left alone this long
 local MIN_LEVEL        = 5
@@ -73,7 +73,7 @@ local TOP_PICKS        = 6             -- picked among the best few, weighted by
 local ACCESS_RANK      = 6             -- its nation's rank (Zilart needs it too)
 local ACCESS_ZILART    = 12            -- through The Mithra and the Crystal: The Gate of the Gods, the Sky
 local ACCESS_COP       = 29            -- through The Warrior's Path: Garden of Antiquity, the Sea
-local ACCESS_GAP_SEC   = 15 * 60
+local ACCESS_GAP_SEC   = 6 * 60
 -- After that, only when it feels like it.
 local WANT_CHANCE      = 0.5
 local LEISURE_GAP_SEC  = 75 * 60
@@ -464,11 +464,37 @@ local function questOpen(bot, q)
 end
 
 -- Its next nation mission, if its level and rank are enough.
+-- A nation's 2-3 comes in branches (2_3_1..2_3_4): one route of two legs -
+-- the first leg one way (sub 1 or 2), then the other city's second leg (1
+-- then 4, or 2 then 3). Walking them all in order, every bot stopped at the
+-- other route's first leg, which never counts: nobody got past rank 3
+-- (2026-11-27). True: skip this entry.
+local ROUTE_PAIR = { [1] = 4, [2] = 3, [3] = 2, [4] = 1 }
+local function offRoute(bot, list, m)
+    if (m.sub or 0) == 0 then
+        return false
+    end
+    local done = {}
+    for _, o in ipairs(list) do
+        if o.tier == m.tier and o.num == m.num and (o.sub or 0) > 0 and bot:hasCompletedMission(o.areaId or o.obj.areaId, o.obj.missionId) then
+            done[o.sub] = true
+        end
+    end
+    if (done[1] and done[4]) or (done[2] and done[3]) then
+        return true -- (its route's done: the rest are the other route)
+    end
+    if done[1] or done[2] or done[3] or done[4] then
+        local first = done[1] and 1 or done[2] and 2 or done[3] and 3 or 4
+        return m.sub ~= ROUTE_PAIR[first] -- (only its route's other leg)
+    end
+    return m.sub > 2 -- (no leg yet: a first leg, not a second)
+end
+
 local function nationMission(bot)
     local list = quests.catalogue().missions[nationOf(bot)] or {}
     local rank, seen = rankOf(bot), {}
     for _, m in ipairs(list) do
-        if not seen[m.obj.missionId] then
+        if not seen[m.obj.missionId] and not offRoute(bot, list, m) then
             seen[m.obj.missionId] = true
             if not bot:hasCompletedMission(m.obj.areaId, m.obj.missionId) then
                 if bot:getMainLvl() >= m.minLvl and rank >= m.tier and m.giver and not recent(bot, m.key) then
@@ -799,8 +825,12 @@ local GATES =
 {
     -- The Sky: Zilart's The Gate of the Gods (the Shimmering Circle's own check).
     { bit = 1, name = 'the Sky', zones = zonesOf({ 'RUAUN_GARDENS', 'VELUGANNON_PALACE', 'THE_SHRINE_OF_RUAVITAU' }),
+      -- (No Zilart mission at all reads NONE = 65535, which once passed the
+      -- ">= The Gate of the Gods" test: the Sky was open to everyone.)
       open = function(bot)
-          return bot:getCurrentMission(xi.mission.log_id.ZILART) >= xi.mission.id.zilart.THE_GATE_OF_THE_GODS or
+          local cur = bot:getCurrentMission(xi.mission.log_id.ZILART)
+          return (cur ~= xi.mission.id.zilart.NONE and cur >= xi.mission.id.zilart.THE_GATE_OF_THE_GODS) or
+              bot:hasCompletedMission(xi.mission.log_id.ZILART, xi.mission.id.zilart.THE_GATE_OF_THE_GODS) or
               lineDone(bot, 'zilart') >= 12
       end },
     -- Lufaise and Tavnazia: Promathia's An Invitation West.
@@ -820,16 +850,37 @@ local GATES =
           'ARRAPAGO_REEF', 'TALACCA_COVE', 'NASHMAU', 'ARRAPAGO_REMNANTS', 'ALZADAAL_UNDERSEA_RUINS', 'HAZHALM_TESTING_GROUNDS',
           'LEUJAOAM_SANCTUM', 'MAMOOL_JA_TRAINING_GROUNDS', 'PERIQIA', 'ILRUSI_ATOLL', 'NYZUL_ISLE', 'BHAFLAU_REMNANTS',
           'ZHAYOLM_REMNANTS', 'SILVER_SEA_REMNANTS', 'JADE_SEPULCHER', 'TALACCA_COVE', 'HALVUNG' }),
-      open = function(bot) return lineDone(bot, 'toau') >= 1 end },
+      open = function(bot) return bot:getMainLvl() >= 50 or lineDone(bot, 'toau') >= 1 end },
 }
 quests.GATES = GATES
 
 -- May it go into zoneId (to level there, warp there, fight there)? Gated
 -- zones need their mission - or the bot was there before gates existed.
+-- Decided 2026-12-03: when the Sky gate was fixed, everyone then in an endgame
+-- linkshell kept the Sky ('[WB]GateGF' bit 1) - once, for the members of that
+-- day; anyone joining later goes through Zilart.
+local SKY_GRANT_VAR = 'WB_SkyGrantEndgameLS'
+
+local function grantSkyToEndgameMembers()
+    if GetServerVariable(SKY_GRANT_VAR) ~= 0 or xi.worldbots.linkshell == nil or GetBotList == nil then
+        return
+    end
+    SetServerVariable(SKY_GRANT_VAR, GetSystemTime())
+    local n = 0
+    for _, b in ipairs(GetBotList() or {}) do
+        if xi.worldbots.linkshell.endgameOf(b.charId) ~= 0 then
+            SetCharVar(b.charId, '[WB]GateGF', bit.bor(GetCharVar(b.charId, '[WB]GateGF'), 1))
+            n = n + 1
+        end
+    end
+    print(string.format('[worldbots] Sky access kept by %d endgame linkshell members', n))
+end
+
 function quests.mayEnter(bot, zoneId)
     if bot == nil or zoneId == nil then
         return true
     end
+    grantSkyToEndgameMembers()
     for _, g in ipairs(GATES) do
         if g.zones[zoneId] then
             if bit.band(bot:getCharVar('[WB]GateGF'), g.bit) ~= 0 then
@@ -968,6 +1019,31 @@ local function dropTrip(bot, state, why, failed)
     end
 end
 
+-- Called from worldbots.lua when the route planner finds no way to the questgiver:
+-- drop the trip right away instead of re-assigning the same unreachable goal for hours.
+function quests.dropUnreachable(bot, state, why)
+    if state and state.questTrip then
+        dropTrip(bot, state, why or 'no route to questgiver', true)
+    end
+end
+
+local closedQuestZones = nil
+local function isClosedZone(zoneId)
+    if closedQuestZones == nil then
+        closedQuestZones = {}
+        local text = xi.settings.map and xi.settings.map.WORLDBOTS_CLOSED_ZONES or ''
+        for id in tostring(text):gmatch('%d+') do
+            closedQuestZones[tonumber(id)] = true
+        end
+    end
+    return closedQuestZones[zoneId] == true
+end
+
+local function isNoRouteZone(charId, zoneId, now)
+    local nr = xi.worldbots._noRouteTo and xi.worldbots._noRouteTo[charId]
+    return nr ~= nil and (nr[zoneId] or 0) > now
+end
+
 -- Story categories (a sponsor's story campaign, worldbots_campaign.lua STORY):
 -- 1 nation missions, 2 Zilart, 3 Promathia, 4 Aht Urhgan, 5 quests.
 quests.CATEGORIES = { 'nation', 'zilart', 'cop', 'toau', 'quests' }
@@ -1000,7 +1076,7 @@ function quests.storyBlocked(bot, cat)
     elseif cat == 'nation' then
         local list = quests.catalogue().missions[nationOf(bot)] or {}
         for _, m in ipairs(list) do
-            if not bot:hasCompletedMission(m.obj.areaId, m.obj.missionId) then
+            if not offRoute(bot, list, m) and not bot:hasCompletedMission(m.obj.areaId, m.obj.missionId) then
                 return nil
             end
         end
@@ -1092,6 +1168,10 @@ function quests.consider(bot, charId, state, zoneId, now, focus)
             quests.startBattlefield(bot, charId, state, now)
             return state.questTrip ~= nil
         end
+        if t.entry and t.entry.giver and (isClosedZone(t.entry.giver.zone) or isNoRouteZone(charId, t.entry.giver.zone, now)) then
+            dropTrip(bot, state, 'questgiver zone unreachable', true)
+            return false
+        end
         headTo(charId, state, t)
         return true
     end
@@ -1139,7 +1219,12 @@ end
 -- Off on a trip for pick ({ entry, kind, why, score }). False if its
 -- questgiver can't be reached (left alone a while).
 function quests.startTrip(bot, charId, state, pick, now)
-    if pick.entry.giver == nil or not quests.mayEnter(bot, pick.entry.giver.zone) then
+    if
+        pick.entry.giver == nil or
+        isClosedZone(pick.entry.giver.zone) or
+        isNoRouteZone(charId, pick.entry.giver.zone, now) or
+        not quests.mayEnter(bot, pick.entry.giver.zone)
+    then
         gaveUp[charId .. ':' .. pick.entry.key] = now
         return false
     end
@@ -1343,7 +1428,41 @@ function quests.startBattlefield(bot, charId, state, now, fixedIds)
             add(b.charId)
         end
     end
-    if #ids < math.min(BF_MIN_PARTY, entry.size) then
+
+    -- For Rank / Zilart Sky-unlock battlefields, allow higher-level (70-75) friends
+    -- and linkshell mates who already cleared it to step in as helpers so newer 75s
+    -- aren't blocked waiting for 3 solo bots at the exact same mission step.
+    local wantMin = math.min(BF_MIN_PARTY, entry.size)
+    if fixedIds == nil and #ids < wantMin and (t.kind == 'mission' or (t.entry and (t.entry.line == 'zilart' or t.entry.line == 'cop'))) then
+        local function addHelper(id)
+            if #ids >= wantMin or seen[id] or not IsBotCharacter(id) then
+                return
+            end
+            local other = GetPlayerByID(id)
+            if other == nil or other:isDead() or other:getMainLvl() < math.max(70, t.entry.minLvl or 1) or other:getPartySize() > 1 then
+                return
+            end
+            local st = xi.worldbots.internal.peekState(id)
+            if st == nil or st.questTrip ~= nil or not free(other, id, st) then
+                return
+            end
+            seen[id] = true
+            table.insert(ids, id)
+        end
+        for _, id in ipairs(lsIds) do
+            addHelper(id)
+        end
+        for _, id in ipairs(GetBotFriendIds(charId, BF_FRIEND_AFFINITY * 10, 20) or {}) do
+            addHelper(id)
+        end
+        for _, b in ipairs(GetBotList and GetBotList() or {}) do
+            if b.spawned then
+                addHelper(b.charId)
+            end
+        end
+    end
+
+    if #ids < wantMin then
         -- Not enough at the same point yet: wait here a while (others on
         -- their way for it join), then give up for now.
         if fixedIds == nil and t.phase ~= 'gather' then
@@ -1526,3 +1645,4 @@ function quests.describe(state)
 end
 
 return quests
+

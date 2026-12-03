@@ -73,8 +73,22 @@ function botcam.onGameIn(player)
     player:setGMHidden(true)
     player:setVisibleGMLevel(math.min(7, player:getGMLevel() + 3))
     player:setCharVar('GMCostume', 50)
-    -- (no arena's gate carried over from before - see setGate)
+    -- (no arena's gate carried over from before - see setGate; also clear cached w.gate
+    -- so setGate re-applies CONFRONTATION immediately when zoning into another Area 1 fight)
     player:delStatusEffectSilent(xi.effect.CONFRONTATION)
+    local curW = botcam.watchers[player:getID()]
+    if curW then
+        curW.gate = 0
+        local watchedBot = curW.botId and GetPlayerByID(curW.botId)
+        if watchedBot and watchedBot:getZoneID() == player:getZoneID() then
+            local bf = watchedBot:getBattlefield()
+            local g = bf and bf:getArea() or 0
+            if g > 0 then
+                curW.gate = g
+                player:addStatusEffect(xi.effect.CONFRONTATION, { power = 0, subPower = g, silent = true, origin = player })
+            end
+        end
+    end
 
     -- God mode (!godmode): it stands in fights, battlefields and NM camps all
     -- day. Once on (char var GodMode 1), xi.player.onGameIn puts it back on

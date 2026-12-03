@@ -200,9 +200,13 @@ function items.step(bot, charId, state, now)
         return false
     end
 
-    -- Out of a fight, out levelling: be ready for the next one.
+    -- Out of a fight, settled at a hunting camp outside town: be ready for the next one.
     local goal = state.goal
-    if goal == nil or goal.kind ~= 'level' or state.healing then
+    if
+        goal == nil or goal.kind ~= 'level' or not goal.settled or
+        goal.zoneId ~= bot:getZoneID() or state.healing or
+        (xi.worldbots.isTown and xi.worldbots.isTown(bot:getZoneID()))
+    then
         return false
     end
 

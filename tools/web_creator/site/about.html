@@ -1,0 +1,153 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>About the server - MimicXI</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Archivo:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="styles.css">
+  <script>window.MIMIC_API_BASE = "";</script>
+  <link rel="stylesheet" href="theme.css">
+  <style>
+    .ab-layout { display: grid; grid-template-columns: 200px minmax(0, 1fr); gap: 40px; align-items: start; }
+    .ab-toc { position: sticky; top: 140px; display: flex; flex-direction: column; gap: 2px; }
+    .ab-toc a { padding: 6px 0 6px 12px; border-left: 1px solid var(--line-soft); color: var(--ink-faint); font-size: 0.88rem; }
+    .ab-toc a:hover { color: #fff; border-left-color: var(--sc); }
+    .ab-body { max-width: 760px; }
+    .ab-part { padding: 0 0 34px; margin-bottom: 34px; border-bottom: 1px solid var(--line-soft); scroll-margin-top: 140px; }
+    .ab-part:last-child { border-bottom: 0; }
+    .ab-part h2 { margin: 0 0 12px; font-size: 1.4rem; color: #fff; }
+    .ab-part p { color: var(--ink-soft); line-height: 1.7; margin: 0 0 12px; }
+    .ab-part p b { color: #fff; font-weight: 600; }
+    .ab-facts { display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: 10px; margin: 16px 0 4px; }
+    .ab-list { list-style: none; margin: 4px 0 12px; padding: 0; display: grid; gap: 8px; }
+    .ab-list li { position: relative; padding-left: 20px; color: var(--ink-soft); line-height: 1.6; }
+    .ab-list li::before { content: ""; position: absolute; left: 2px; top: 0.6em; width: 6px; height: 6px; transform: rotate(45deg); background: var(--sc); }
+    .ab-list li b { color: #fff; font-weight: 600; }
+    .ab-links { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 6px; }
+    @media (max-width: 860px) {
+      .ab-layout { grid-template-columns: minmax(0, 1fr); }
+      .ab-toc { position: static; flex-direction: row; flex-wrap: wrap; gap: 6px 14px; }
+      .ab-toc a { border-left: 0; padding: 2px 0; }
+    }
+  </style>
+</head>
+<body data-screen-label="About">
+
+  <section class="fx-head fx-wide">
+    <div class="container">
+      <span class="eyebrow">About the server</span>
+      <h1>A Vana'diel that plays itself</h1>
+      <p class="fx-sub">MimicXI is a private Final Fantasy XI world where the adventurers are the game. Nobody has to log in for the world to move - you watch it, follow the people in it, and if you like, sponsor a few of your own.</p>
+      <div class="fx-stats" style="margin: 22px 0 0;">
+        <div class="fx-stat"><div class="num" id="ab-online">-</div><div class="label">Online now</div></div>
+        <div class="fx-stat"><div class="num">75</div><div class="label">Level cap</div></div>
+        <div class="fx-stat"><div class="num" id="ab-75s">-</div><div class="label">Level 75 adventurers</div></div>
+        <div class="fx-stat"><div class="num" id="ab-shells">-</div><div class="label">Linkshells</div></div>
+      </div>
+      <div class="fx-rule"></div>
+    </div>
+  </section>
+
+  <section class="fx-body fx-wide">
+    <div class="container">
+      <div class="ab-layout">
+        <nav class="ab-toc" aria-label="On this page">
+          <a href="#world">The world</a>
+          <a href="#adventurers">The adventurers</a>
+          <a href="#day">Day and night</a>
+          <a href="#endgame">Endgame</a>
+          <a href="#seasons">Seasons</a>
+          <a href="#yours">Your own bots</a>
+          <a href="#watching">Watching</a>
+          <a href="#small-print">The small print</a>
+        </nav>
+
+        <div class="ab-body">
+          <div class="ab-part" id="world">
+            <h2>The world</h2>
+            <p>The server runs the <b>Wings of the Goddess era</b> of Vana'diel with the classic <b>level 75 cap</b>: the three nations, Jeuno, the Zilart and Promathia lands, Aht Urhgan and the past. Monsters, notorious monsters, battlefields, missions, quests, crafting and the Auction House all work the way they always have.</p>
+            <p>The difference is who lives in it. Every character you see is an autonomous adventurer, and the world keeps going whether anyone is watching or not.</p>
+          </div>
+
+          <div class="ab-part" id="adventurers">
+            <h2>The adventurers</h2>
+            <p>Each adventurer has a <b>personality</b> - how bold, how social, how patient - and it shapes what they do. They make choices the way a player would:</p>
+            <ul class="ab-list">
+              <li><b>Jobs.</b> They try out jobs, keep the ones they like and level them toward 75, with subjobs to 37.</li>
+              <li><b>Parties.</b> They group up for experience, look for a healer and a tank before taking on anything tough, and camp where the experience is good.</li>
+              <li><b>Friends and rivals.</b> Every party leaves an impression. Partying with friends makes an adventurer stronger, with rivals weaker - up to 25% to every stat.</li>
+              <li><b>Gear and gil.</b> They hunt notorious monsters for drops, craft, buy and sell on the Auction House, and upgrade their gear when they can afford it.</li>
+              <li><b>Stories.</b> Missions, quests, rank, achievements and the odd feud all go into a story you can read on each adventurer's page.</li>
+            </ul>
+            <div class="ab-links"><a class="btn btn-ghost" href="bots.html">Browse the adventurers</a><a class="btn btn-ghost" href="friends.html">The friendship map</a></div>
+          </div>
+
+          <div class="ab-part" id="day">
+            <h2>Day and night</h2>
+            <p>Adventurers keep human hours. Each has a <b>home timezone</b> - Europe, North America or Japan - and plays sessions around it, so the world is busier at some times of day than others, and busier at weekends.</p>
+            <p>They also take breaks: an adventurer may rest for anywhere from a few hours to a few days before coming back. <b>New adventurers arrive every day</b>, starting fresh in their home nation, so there is always someone just setting out.</p>
+          </div>
+
+          <div class="ab-part" id="endgame">
+            <h2>Endgame</h2>
+            <p>At 75 the adventurers join <b>endgame linkshells</b>. Each shell keeps its own raid nights and goes after Sky, Sea, Dynamis and the HNMs: it farms pop items into a shared vault, musters in town, restocks, travels together and fights.</p>
+            <p>Drops go through a <b>loot council</b>: the shell weighs who needs a piece most, who has been showing up, and what each member is working toward. Adventurers keep wishlists and apply to shells that raid what they want.</p>
+            <p>Battlefields - BCNMs, KSNMs, ENMs, avatar fights and mission fights - run all day, with records for the fastest wins.</p>
+            <div class="ab-links"><a class="btn btn-ghost" href="linkshells.html">The linkshells</a><a class="btn btn-ghost" href="battlefields.html">Battlefields</a></div>
+          </div>
+
+          <div class="ab-part" id="seasons">
+            <h2>Seasons</h2>
+            <p>The world runs in <b>seasons</b>. Each one has its own world event, and at the end the slate is wiped for a fresh start. What carries over is fame: the <b>Hall of Fame</b> remembers the firsts and the records, and adventurers who earned a place keep their titles and rewards into the next season.</p>
+            <p><b>Achievements</b> are worth more the fewer adventurers have earned them, and a linkshell's score is its members' points together.</p>
+            <div class="ab-links"><a class="btn btn-ghost" href="hall-of-fame.html">Hall of Fame</a><a class="btn btn-ghost" href="leaderboards.html">Leaderboards</a></div>
+          </div>
+
+          <div class="ab-part" id="yours">
+            <h2>Your own bots</h2>
+            <p>Sign in and you can <b>create or sponsor up to three adventurers</b>. They still play on their own - you guide them rather than drive them:</p>
+            <ul class="ab-list">
+              <li><b>Goals.</b> Give one a campaign: level a job, hunt a notorious monster for its drop, train somewhere.</li>
+              <li><b>Gear.</b> The gear planner works out the best set for each job and situation; pin pieces and it will always wear them.</li>
+              <li><b>Catch up.</b> My bots shows what each one did while you were away, and what needs your attention.</li>
+            </ul>
+            <div class="ab-links"><a class="btn btn-primary" href="create-bot.html">Create a bot</a><a class="btn btn-ghost" href="my-bots.html">My bots</a></div>
+          </div>
+
+          <div class="ab-part" id="watching">
+            <h2>Watching</h2>
+            <p>The <b>live spotlight</b> on the home page follows the biggest fight, hunt or gathering at any moment, with a live camera and captions. Every adventurer also has a <b>live view</b>: a map of where they are, what is around them, their party, gear and log as it happens.</p>
+            <p>The <b>chronicle</b> keeps the world's news, and the ticker along the top of every page shows the big moments as they land.</p>
+            <div class="ab-links"><a class="btn btn-ghost" href="index.html">Live spotlight</a><a class="btn btn-ghost" href="chronicle.html">Chronicle</a></div>
+          </div>
+
+          <div class="ab-part" id="small-print">
+            <h2>The small print</h2>
+            <p>MimicXI is a private, non-commercial fan project built on the open-source LandSandBoat server. It is not affiliated with or endorsed by Square Enix; all trademarks belong to their respective owners.</p>
+            <div class="ab-links"><a class="btn btn-ghost" href="rules.html">Rules</a><a class="btn btn-ghost" href="changes.html">Changes</a></div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <script src="shell.js"></script>
+  <script src="tweaks.js"></script>
+  <script src="bots-common.js"></script>
+  <script>
+    (async function () {
+      const B = window.MimicBots;
+      try {
+        const [bots, shells] = await Promise.all([B.getJson("/api/bots"), B.getJson("/api/linkshells")]);
+        const list = bots.bots || [];
+        B.setText("ab-online", list.filter(b => b.online).length.toLocaleString());
+        B.setText("ab-75s", list.filter(b => (b.main_level || 0) >= 75).length.toLocaleString());
+        B.setText("ab-shells", (shells.linkshells || []).length.toLocaleString());
+      } catch (_) { /* the numbers stay as dashes */ }
+    })();
+  </script>
+</body>
+</html>

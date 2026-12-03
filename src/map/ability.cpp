@@ -239,9 +239,33 @@ void CAbility::setCE(int32 CE)
     m_CE = CE;
 }
 
+// MimicXI: the tanks' enmity tools scaled by map.TANK_ENMITY_MULTIPLIER
+// (1 = retail) - Provoke, Shield Bash, Sentinel, Rampart, Animated
+// Flourish and Rune Fencer's Vallation / Pflug / Valiance / Gambit /
+// Liement. Flash is scaled where spells apply their enmity (battle_entity).
+static float tankEnmityMultiplier(uint16 id)
+{
+    switch (id)
+    {
+        case 35:  // Provoke
+        case 46:  // Shield Bash
+        case 48:  // Sentinel
+        case 92:  // Rampart
+        case 204: // Animated Flourish
+        case 366: // Vallation
+        case 369: // Pflug
+        case 371: // Valiance
+        case 372: // Gambit
+        case 373: // Liement
+            return settings::get<float>("map.TANK_ENMITY_MULTIPLIER");
+        default:
+            return 1.0f;
+    }
+}
+
 int32 CAbility::getCE() const
 {
-    return m_CE;
+    return static_cast<int32>(m_CE * tankEnmityMultiplier(m_ID));
 }
 
 void CAbility::setVE(int32 VE)
@@ -251,7 +275,7 @@ void CAbility::setVE(int32 VE)
 
 int32 CAbility::getVE() const
 {
-    return m_VE;
+    return static_cast<int32>(m_VE * tankEnmityMultiplier(m_ID));
 }
 
 /************************************************************************

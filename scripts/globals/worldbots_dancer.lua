@@ -318,7 +318,9 @@ local function stepFor(bot, state, target, ready)
     return step
 end
 
--- One step, a few stacks, then left alone until it's about to wear off.
+-- One step, a few stacks, then left alone until it's about to wear off —
+-- OR keep building up to 5 Finishing Moves when Reverse Flourish is ready
+-- (100 TP step -> 150-450+ TP net gain from Reverse Flourish).
 local function tryStep(bot, charId, state, ready, now)
     local target = bot:getTarget()
     if target == nil or bot:getTP() < 100 or target:getHPP() < STEP_MIN_HPP then
@@ -332,7 +334,8 @@ local function tryStep(bot, charId, state, ready, now)
 
     local stacks = bot:getMainJob() == xi.job.DNC and DAZE_STACKS or DAZE_STACKS_SUB
     local level, left = dazeOf(target, step.daze)
-    if level >= stacks and left >= DAZE_REFRESH_MS then
+    local buildingForReverse = ja.REVERSE_FLOURISH and ready[ja.REVERSE_FLOURISH] and finishingMoves(bot) < FM_FULL
+    if level >= stacks and left >= DAZE_REFRESH_MS and not buildingForReverse then
         return false -- (enough on it: TP for the weapon skill)
     end
 
@@ -344,10 +347,15 @@ local function tryStep(bot, charId, state, ready, now)
     return false
 end
 
+local everyoneHealthy
+
 -- Spending finishing moves mid-fight (Building Flourish waits for the weapon
--- skill - beforeWeaponSkill): Violent Flourish with moves to spare, Reverse
--- Flourish at a full five when Building Flourish can't take them.
-local function tryFlourish(bot, charId, ready)
+-- skill - beforeWeaponSkill):
+--   1. Violent Flourish to stun a mob readying a TP move or casting.
+--   2. Emergency Reverse Flourish when healing is needed and TP is short.
+--   3. Active Reverse Flourish TP battery when TP <= 700 with 3+ FMs, or at
+--      full 5 FMs whenever TP < 2500.
+local function tryFlourish(bot, charId, ready, healer, reserve)
     local target = bot:getTarget()
     local fm     = finishingMoves(bot)
     if target == nil or fm == 0 then
@@ -355,17 +363,22 @@ local function tryFlourish(bot, charId, ready)
     end
 
     -- Violent Flourish is a stun: only to interrupt - the target readying a TP
-    -- move (action 34, its mob skill) or casting (30). Otherwise the moves are
-    -- saved for Reverse Flourish (Helena spent hers stunning King Arthro's
-    -- plain swings).
+    -- move (action 34, its mob skill) or casting (30).
     local action = target.getCurrentAction and target:getCurrentAction() or 0
     if (action == 34 or action == 30) and ja.VIOLENT_FLOURISH and ready[ja.VIOLENT_FLOURISH] then
         return use(bot, charId, ja.VIOLENT_FLOURISH, 'Violent Flourish')
     end
 
-    local buildingSoon = ja.BUILDING_FLOURISH and ready[ja.BUILDING_FLOURISH]
-    if fm >= FM_FULL and not buildingSoon and ja.REVERSE_FLOURISH and ready[ja.REVERSE_FLOURISH] then
-        return use(bot, charId, ja.REVERSE_FLOURISH, 'Reverse Flourish')
+    if ja.REVERSE_FLOURISH and ready[ja.REVERSE_FLOURISH] then
+        local tp = bot:getTP()
+        -- Emergency Waltz TP: party healer (or anyone hurt) short on TP -> convert 2+ FMs immediately.
+        if fm >= 2 and ((healer and tp < (reserve or 350)) or (tp < 350 and not everyoneHealthy(bot, charId))) then
+            return use(bot, charId, ja.REVERSE_FLOURISH, 'Reverse Flourish')
+        end
+        -- Normal TP battery: spend 3+ FMs when low on TP (<= 700), or dump 5 FMs anytime TP < 2500.
+        if (fm >= 3 and tp <= 700) or (fm >= FM_FULL and tp < 2500) then
+            return use(bot, charId, ja.REVERSE_FLOURISH, 'Reverse Flourish')
+        end
     end
 
     return false
@@ -466,7 +479,7 @@ function dancer.reservesTp(charId)
     return bot ~= nil and onlyHealer(bot, charId)
 end
 
-local function everyoneHealthy(bot, charId)
+everyoneHealthy = function(bot, charId)
     for _, t in ipairs(waltzTargets(bot, charId)) do
         if t.hpp < STEP_HEALTHY_HPP then
             return false
@@ -501,7 +514,7 @@ function dancer.act(bot, charId, state, now)
         return true
     end
 
-    if tryFlourish(bot, charId, ready) then
+    if tryFlourish(bot, charId, ready, healer, reserve) then
         return true
     end
 

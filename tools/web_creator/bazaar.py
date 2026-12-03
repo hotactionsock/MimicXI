@@ -58,6 +58,71 @@ def _label(raw):
     return ' '.join(w.capitalize() for w in (raw or '').replace('_', ' ').split())
 
 
+_mod_map_cache = None
+_base_stats_cache = {}
+
+
+def _get_mod_map():
+    global _mod_map_cache
+    if _mod_map_cache is None:
+        import gear_tab
+        _mod_map_cache = (gear_tab._mod_names(), gear_tab.STAT_LABEL)
+    return _mod_map_cache
+
+
+def _format_mod(mod_name, val, labels):
+    if mod_name == 'DEF':
+        return f'DEF:{val}'
+    label = labels.get(mod_name, mod_name)
+    if mod_name == 'HASTE_GEAR':
+        pct = round(val / 100.0)
+        return f'{label}{pct:+d}%' if pct else ''
+    if mod_name in ('DMG', 'DMGPHYS', 'DMGMAGIC'):
+        pct = round(val / 100.0) if abs(val) >= 100 else val
+        return f'{label}{pct:+d}%' if pct else ''
+    return f'{label}{val:+d}'
+
+
+def _base_stats_for(cur, item_ids):
+    missing = [iid for iid in set(item_ids) if iid not in _base_stats_cache]
+    if missing:
+        mod_names, labels = _get_mod_map()
+        marks = ','.join('?' * len(missing))
+        weap = {}
+        cur.execute(f'SELECT itemId, dmg, delay FROM item_weapon WHERE itemId IN ({marks})', tuple(missing))
+        for iid, dmg, delay in cur.fetchall():
+            parts = []
+            if dmg:
+                parts.append(f'DMG:{int(dmg)}')
+            if delay:
+                parts.append(f'Delay:{int(delay)}')
+            if parts:
+                weap[int(iid)] = parts
+        mods_by_item = {}
+        if mod_names:
+            mmarks = ','.join('?' * len(mod_names))
+            cur.execute(
+                f'SELECT itemId, modId, value FROM item_mods WHERE itemId IN ({marks}) AND modId IN ({mmarks})',
+                tuple(missing) + tuple(mod_names.keys()),
+            )
+            for iid, mid, val in cur.fetchall():
+                val = int(val or 0)
+                if val != 0:
+                    mods_by_item.setdefault(int(iid), []).append((mod_names[int(mid)], val))
+        for iid in missing:
+            out = list(weap.get(iid, []))
+            raw_mods = mods_by_item.get(iid, [])
+            # Put DEF first, then HP/MP, then remaining stats.
+            prio = {'DEF': 0, 'HP': 1, 'MP': 2}
+            raw_mods.sort(key=lambda x: (prio.get(x[0], 10), x[0]))
+            for mname, val in raw_mods:
+                s = _format_mod(mname, val, labels)
+                if s:
+                    out.append(s)
+            _base_stats_cache[iid] = out
+    return {iid: _base_stats_cache.get(iid, []) for iid in item_ids}
+
+
 def _rows(cur, where, params, order, limit):
     cur.execute(
         'SELECT l.id, l.seller, l.seller_name, l.seller_bot, l.itemid, l.extra, l.finder, l.price, l.listed_at, l.status,'
@@ -65,14 +130,17 @@ def _rows(cur, where, params, order, limit):
         ' FROM world_bazaar_listings l JOIN item_basic b ON b.itemid = l.itemid'
         ' LEFT JOIN item_equipment e ON e.itemId = l.itemid'
         ' WHERE ' + where + ' ORDER BY ' + order + ' LIMIT ?', tuple(params) + (limit,))
+    fetched = cur.fetchall()
+    base_map = _base_stats_for(cur, [int(r[4]) for r in fetched]) if fetched else {}
     out = []
     for (lid, seller, seller_name, seller_bot, itemid, extra, finder, price, listed_at, status,
-         buyer, buyer_name, closed_at, junk, name, level, slot, jobs) in cur.fetchall():
+         buyer, buyer_name, closed_at, junk, name, level, slot, jobs) in fetched:
         slot, jobs = int(slot or 0), int(jobs or 0)
         out.append({
             'id': lid, 'item_id': itemid, 'name': _label(name), 'level': int(level or 0),
             'slots': [n for bit, n in SLOTS if slot & (1 << bit)],
             'jobs': [j for i, j in enumerate(JOBS) if jobs & (1 << i)],
+            'base_stats': base_map.get(int(itemid), []),
             'augments': augment_stats(cur, extra) if augment_stats and extra else {},
             # Unsigned: its seller found it (augmented gear couldn't change hands before the bazaar).
             'finder': finder or decode_signature(extra) or seller_name,

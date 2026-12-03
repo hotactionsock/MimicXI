@@ -447,6 +447,9 @@ void init(IPP mapIPP, bool isRunningInCI)
     lua.set_function("SetBotAway", &luautils::SetBotAway);
     lua.set_function("LogOffBot", &luautils::LogOffBot);
     lua.set_function("ReserveBotLogOff", &luautils::ReserveBotLogOff);
+    lua.set_function("SetBotSleep", &luautils::SetBotSleep);
+    lua.set_function("WakeBot", &luautils::WakeBot);
+    lua.set_function("GetBotSleep", &luautils::GetBotSleep);
     lua.set_function("GetBotPopulation", &luautils::GetBotPopulation);
     lua.set_function("PlanBotGear", &luautils::PlanBotGear);
     lua.set_function("EquipBotGearSet", &luautils::EquipBotGearSet);
@@ -3942,6 +3945,21 @@ void LogOffBot(uint32 charId, uint32 offlineSec, const std::string& where)
 
 // May this bot end its play session now, given the online population
 // (see botutils::ReserveBotLogOff)? A yes holds its place until it logs off.
+void SetBotSleep(uint32 charId, uint32 until)
+{
+    botutils::SetBotSleep(charId, until);
+}
+
+void WakeBot(uint32 charId)
+{
+    botutils::WakeBot(charId);
+}
+
+uint32 GetBotSleep(uint32 charId)
+{
+    return botutils::GetBotSleep(charId);
+}
+
 bool ReserveBotLogOff(uint32 charId)
 {
     TracyZoneScoped;
@@ -4321,11 +4339,25 @@ sol::table GetBotNMTargets(uint32 charId, uint8 maxHops)
 
 // One chosen NM (a sponsor's campaign) - see botutils::GetBotNMTarget. nil if
 // it isn't an NM or the bot can't get there.
-sol::object GetBotNMTarget(uint32 charId, uint32 mobId)
+sol::object GetBotNMTarget(uint32 charId, uint32 mobId, sol::optional<sol::table> via)
 {
     TracyZoneScoped;
 
-    const auto nm = botutils::GetBotNMTarget(charId, mobId);
+    // (via: zones it can warp into - worldbots_nm.lua passes the Sky's Ru'Aun
+    // Gardens to bots its story lets in)
+    std::vector<uint16> viaZones;
+    if (via)
+    {
+        for (const auto& [_, value] : *via)
+        {
+            if (value.is<uint16>())
+            {
+                viaZones.push_back(value.as<uint16>());
+            }
+        }
+    }
+
+    const auto nm = botutils::GetBotNMTarget(charId, mobId, viaZones);
     if (!nm)
     {
         return sol::lua_nil;

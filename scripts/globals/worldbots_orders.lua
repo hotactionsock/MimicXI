@@ -128,6 +128,55 @@ local function recipeFor(itemId)
     return nil
 end
 
+-- Place a commission for a Cursed item (reqLvl 0, so not in craftableGear)
+-- when a bot holds the matching Abjuration and the AH is out of stock.
+local cursedRecipeCache = {}
+function orders.placeCursed(bot, charId, itemId, now)
+    if board[charId] or FindBotRecipes == nil or itemId == nil or itemId <= 0 then
+        return false
+    end
+    local entry = cursedRecipeCache[itemId]
+    if entry == nil then
+        entry = false
+        for idx = 1, 8 do
+            for _, r in ipairs(FindBotRecipes(idx, 1, 110) or {}) do
+                if r.result == itemId then
+                    local it = GetReadOnlyItem(itemId)
+                    entry = { itemId = itemId, recipe = r, name = it and it:getName() or tostring(itemId) }
+                    break
+                end
+            end
+            if entry then
+                break
+            end
+        end
+        cursedRecipeCache[itemId] = entry
+    end
+    if not entry then
+        return false
+    end
+    local price = math.max(priceOf(itemId), math.ceil(materialsValue(entry.recipe) * MATERIALS_MARGIN), 25000)
+    if bot:getGil() < price then
+        return false
+    end
+    bot:delGil(price)
+    SetServerVariable(ESCROW_VAR .. charId, price)
+    board[charId] = {
+        itemId       = itemId,
+        recipe       = entry.recipe,
+        name         = entry.name,
+        price        = price,
+        at           = now,
+        customer     = charId,
+        customerName = bot:getName(),
+        cursed       = true,
+    }
+    xi.worldbots.log.event(bot, xi.worldbots.log.NOTABLE, 'item', 'order_placed',
+        string.format('%s commissioned %s from crafters (%d gil) to uncurse an abjuration', bot:getName(), entry.name, price),
+        { item_id = itemId, gil = price, recipe = entry.recipe.id, cursed = true })
+    return true
+end
+
 -- Its sponsor's order (the gear planner's "Have it crafted"): this item,
 -- now - replacing an open one (refunded). Returns ok, message.
 function orders.place(bot, charId, itemId, now)

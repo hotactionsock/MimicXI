@@ -45,6 +45,14 @@ namespace botutils
 // Writes snapshots for every bot being watched (map engine timer).
 void UpdateBotWatch();
 
+// The live stream (website botstream.py - the 3D viewer): for every watched
+// bot, a frame of everything around it - position, facing, HP, animation,
+// status - as a JSON datagram to 127.0.0.1:BOT_STREAM_PORT, with the look
+// (race, face, gear models / monster model) of anything new or changed. Combat
+// packets (CaptureBotBattlePacket) go out the moment they happen, too.
+// Fire and forget: nothing listening costs nothing.
+void UpdateBotStream();
+
 // Is this bot being watched right now (as of the last update)? Lets the Lua
 // AI spend effort on a debug note only for watched bots.
 auto IsBotWatched(uint32 charId) -> bool;

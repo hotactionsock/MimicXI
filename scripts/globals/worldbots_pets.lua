@@ -367,10 +367,11 @@ end
 -- Beastmaster
 -----------------------------------
 --
--- Jug pets first: from 23 it keeps a couple of the best jugs for its level
+-- Jug pets first: from 23 it keeps JUG_KEEP of the best jugs for its level
 -- (bought at the Auction House - worldbots_ah.lua ah.buyJugs), equips one in
--- the ammo slot and uses Call Beast. Below 23, or with no jug, it Charms the
--- mob it's fighting when the odds are good. In a fight: Fight to send the pet
+-- the ammo slot and uses Call Beast. Below 23, or with no jug at all, it
+-- Charms the mob it's fighting when the odds are good - never while it has a
+-- jug (it waits out Call Beast's recast instead). In a fight: Fight to send the pet
 -- in, Sic for its TP move, Snarl when the mob turns on the BST, Heel to save
 -- a pet that's nearly dead, Familiar (2-hour) for a big fight.
 
@@ -392,7 +393,8 @@ local JUGS =
     { 17884, 75 },
 }
 
-local JUG_KEEP         = 2
+local JUG_KEEP         = 6   -- (2 ran out: Call Beast uses one, and a pet's gone at every zone line - Charm 11146 to Call Beast 321, 2026-11-27)
+local JUG_LOW          = 2   -- below this it goes to the AH for more
 local JUG_PRICE_MAX    = 60000
 local CHARM_MIN_CHANCE = 60   -- % (getCharmChance) before it tries Charm
 local CHARM_RETRY_SEC  = 30
@@ -444,7 +446,14 @@ end
 
 -- A BST that could call a jug pet but has none to call.
 function pets.needsJug(bot)
-    return bstLevel(bot) >= 23 and jugInBag(bot) == nil
+    if bstLevel(bot) < 23 then
+        return false
+    end
+    local have = 0
+    for _, j in ipairs(usableJugs(bstLevel(bot))) do
+        have = have + bot:getItemCount(j[1])
+    end
+    return have < JUG_LOW
 end
 
 -- Containers gear can be equipped from: the bag and the wardrobes. (Jugs end
@@ -519,8 +528,12 @@ function bst.act(bot, charId, state, now, ready)
             return true
         end
 
-        -- Charm the mob in front of it when the odds are good (not an NM).
+        -- Charm the mob in front of it when the odds are good (not an NM) -
+        -- only without a jug to call: jug pets are its damage, Charm the
+        -- fallback (2026-11-27). With one, it fights on while Call Beast
+        -- comes back (a 5-minute recast).
         if
+            jugInBag(bot) == nil and
             not mob:isNM() and
             now >= (ps.charmAt or 0) and
             xi.job_utils.beastmaster.getCharmChance(bot, mob, true) >= CHARM_MIN_CHANCE

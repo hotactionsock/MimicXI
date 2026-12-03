@@ -980,6 +980,37 @@ void CZoneEntities::syncSpawnListWithGrid(CCharEntity*                     PChar
     }
 }
 
+namespace
+{
+auto battlefieldVisible(CCharEntity* PChar, CBaseEntity* entity) -> bool
+{
+    if (entity == nullptr || entity->PBattlefield == nullptr)
+    {
+        return true;
+    }
+    if (PChar->PBattlefield == entity->PBattlefield)
+    {
+        return true;
+    }
+    // Spectator camera (botcam.lua) mirrors the watched bot's battlefield area via CONFRONTATION.
+    if (PChar->PBattlefield == nullptr && PChar->StatusEffectContainer != nullptr)
+    {
+        const uint16 gate = PChar->StatusEffectContainer->GetConfrontationEffect();
+        if (gate != 0)
+        {
+            return gate == entity->PBattlefield->GetArea() || gate == entity->PBattlefield->GetID();
+        }
+        // Hidden GM spectator zoning in before botcam.lua applies CONFRONTATION: allow visibility
+        // immediately so characters and mobs render without delay.
+        if (PChar->m_isGMHidden && PChar->m_GMlevel > 0)
+        {
+            return true;
+        }
+    }
+    return false;
+}
+} // namespace
+
 void CZoneEntities::SpawnMOBs(CCharEntity* PChar)
 {
     TracyZoneScoped;
@@ -992,6 +1023,7 @@ void CZoneEntities::SpawnMOBs(CCharEntity* PChar)
         /*Fn: visible*/ [&](CBaseEntity* entity)
         {
             return entity->status != xi::Status::Disappear &&
+                   battlefieldVisible(PChar, entity) &&
                    isWithinVerticalDistance(PChar, entity) &&
                    isWithinDistance(PChar->loc.p, entity->loc.p, ENTITY_RENDER_DISTANCE);
         },
@@ -1019,6 +1051,7 @@ void CZoneEntities::SpawnPETs(CCharEntity* PChar)
         /*Fn: visible*/ [&](CBaseEntity* entity)
         {
             return (entity->status == xi::Status::Normal || entity->status == xi::Status::Update) &&
+                   battlefieldVisible(PChar, entity) &&
                    isWithinVerticalDistance(PChar, entity) &&
                    isWithinDistance(PChar->loc.p, entity->loc.p, ENTITY_RENDER_DISTANCE);
         });
@@ -1054,7 +1087,7 @@ void CZoneEntities::SpawnNPCs(CCharEntity* PChar)
             const bool visibleStatus = PEntity->status == xi::Status::Normal || PEntity->status == xi::Status::Update;
             const bool inRange       = isWithinDistance(PChar->loc.p, PEntity->loc.p, ENTITY_RENDER_DISTANCE);
             const bool alwaysRel     = static_cast<CNpcEntity*>(PEntity)->alwaysRelevant();
-            return visibleStatus && (inRange || alwaysRel);
+            return visibleStatus && battlefieldVisible(PChar, PEntity) && (inRange || alwaysRel);
         },
         /*Fn: onAdd (empty)*/ {},
         /*Fn: onUpdate (empty)*/ {},
@@ -1073,6 +1106,7 @@ void CZoneEntities::SpawnTRUSTs(CCharEntity* PChar)
         /*Fn: visible*/ [&](CBaseEntity* entity)
         {
             return (entity->status == xi::Status::Normal || entity->status == xi::Status::Update) &&
+                   battlefieldVisible(PChar, entity) &&
                    isWithinVerticalDistance(PChar, entity) &&
                    isWithinDistance(PChar->loc.p, entity->loc.p, ENTITY_RENDER_DISTANCE);
         });
@@ -1136,9 +1170,10 @@ void CZoneEntities::SpawnPCs(CCharEntity* PChar)
 
     FOR_EACH_PAIR_CAST_SECOND(CCharEntity*, PCurrentChar, PChar->SpawnPCList)
     {
-        // Despawn character if it's a hidden GM that isn't PChar, is in a different mog house, or if player is in a conflict while other is not, or too far up/down
+        // Despawn character if it's a hidden GM that isn't PChar, is in a different mog house or battlefield, or too far up/down
         if (((PChar != PCurrentChar) && PCurrentChar->m_isGMHidden) ||
             PChar->m_moghouseID != PCurrentChar->m_moghouseID ||
+            !battlefieldVisible(PChar, PCurrentChar) ||
             !isWithinVerticalDistance(PChar, PCurrentChar))
         {
             toRemove.emplace_back(PCurrentChar);
@@ -1188,7 +1223,8 @@ void CZoneEntities::SpawnPCs(CCharEntity* PChar)
     {
         if (PCurrentChar != nullptr && PChar != PCurrentChar && PChar->SpawnPCList.find(PCurrentChar->id) == PChar->SpawnPCList.end())
         {
-            if (PCurrentChar->m_isGMHidden || PChar->m_moghouseID != PCurrentChar->m_moghouseID)
+            if (PCurrentChar->m_isGMHidden || PChar->m_moghouseID != PCurrentChar->m_moghouseID ||
+                !battlefieldVisible(PChar, PCurrentChar))
             {
                 return;
             }
@@ -1593,6 +1629,10 @@ void CZoneEntities::PushPacket(CBaseEntity* PEntity, GLOBAL_MESSAGE_TYPE message
                 {
                     if (PEntity != PCurrentChar)
                     {
+                        if (!battlefieldVisible(PCurrentChar, PEntity))
+                        {
+                            continue;
+                        }
                         if (isWithinDistance(PEntity->loc.p, PCurrentChar->loc.p, checkDistance) &&
                             (PEntity->objtype != TYPE_PC || static_cast<CCharEntity*>(PEntity)->m_moghouseID == PCurrentChar->m_moghouseID))
                         {

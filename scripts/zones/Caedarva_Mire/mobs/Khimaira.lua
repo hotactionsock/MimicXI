@@ -2,6 +2,7 @@
 -- Area: Caedarva Mire
 --   NM: Khimaira
 -----------------------------------
+require('scripts/globals/worldbots_hnm')
 mixins =
 {
     require('scripts/mixins/families/khimaira'),
@@ -187,7 +188,7 @@ entity.onMobDeath = function(mob, player, optParams)
 end
 
 entity.onMobDespawn = function(mob)
-    mob:setRespawnTime(math.randomInt(48, 72) * 3600) -- 48 to 72 hours, in 1-hour increments
+    mob:setRespawnTime(xi.worldbots.hnmRespawn('Khimaira', math.randomInt(48, 72) * 3600)) -- 48 to 72 hours, in 1-hour increments
     xi.mob.updateNMSpawnPoint(mob)
 end
 

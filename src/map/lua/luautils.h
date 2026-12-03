@@ -420,6 +420,9 @@ auto CountRealPlayersNear(uint16 zoneId, float x, float y, float z, float radius
 void SetBotAway(uint32 charId, bool away);
 void LogOffBot(uint32 charId, uint32 offlineSec, const std::string& where);
 bool ReserveBotLogOff(uint32 charId);
+void SetBotSleep(uint32 charId, uint32 until);
+void WakeBot(uint32 charId);
+uint32 GetBotSleep(uint32 charId);
 auto GetBotPopulation() -> sol::table;
 auto PlanBotGear(uint32 charId, sol::table sets, std::string const& weaponSet) -> uint8;
 auto EquipBotGearSet(uint32 charId, std::string const& name) -> uint8;
@@ -455,7 +458,7 @@ void UpdateBotThread(uint32 id, std::string const& stage, std::string const& tit
 auto GetBotThreads(uint32 charId, bool openOnly, uint16 limit) -> sol::table;
 void RecordBotSuccess(uint32 charId, uint8 kind, uint32 ref, uint32 exp);
 auto GetBotNMTargets(uint32 charId, uint8 maxHops) -> sol::table;
-auto GetBotNMTarget(uint32 charId, uint32 mobId) -> sol::object;
+auto GetBotNMTarget(uint32 charId, uint32 mobId, sol::optional<sol::table> via) -> sol::object;
 auto GetBotNearbyNMs(uint32 charId, float radius) -> sol::table;
 auto IsRealPlayerNearMob(uint32 mobId, uint16 zoneId, float radius) -> bool;
 auto GetBotMobStatus(uint32 charId, uint32 mobId) -> sol::table;

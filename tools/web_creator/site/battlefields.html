@@ -6,95 +6,119 @@
   <title>Battlefields - MimicXI</title>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:ital,wght@0,400;0,500;0,600;1,400&family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Archivo:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="styles.css">
   <link rel="stylesheet" href="bots.css">
   <script>window.MIMIC_API_BASE = "";</script>
   <style>
-    .sp-sub { color: var(--ink-faint); font-size: 0.8rem; font-family: var(--mono); }
-    .bf-panel { margin-bottom: 18px; }
-    .bf-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 10px; }
-    .bf-card { border: 1px solid var(--crystal-amber-deep); border-radius: var(--radius-lg); background: var(--paper); padding: 12px 14px; display: flex; flex-direction: column; gap: 8px; min-width: 0; }
-    .bf-card.is-watching { box-shadow: 0 0 0 2px var(--crystal-amber) inset; }
-    .bf-head { display: flex; justify-content: space-between; gap: 10px; align-items: baseline; }
-    .bf-title { font-family: var(--serif); font-size: 1.3rem; line-height: 1.15; }
-    .bf-clock { font-family: var(--mono); font-size: 0.85rem; color: var(--crystal-amber); white-space: nowrap; }
-    .bf-where { color: var(--ink-faint); font-size: 0.8rem; font-family: var(--mono); }
-    .bf-team { display: flex; flex-wrap: wrap; gap: 6px; }
-    .bf-m { display: inline-flex; gap: 6px; align-items: center; border: 1px solid var(--line); border-radius: 999px; padding: 2px 9px 2px 2px; font-size: 0.78rem; color: var(--ink); text-decoration: none; background: var(--bg-2); }
-    .bf-m .follow-av img, .bf-m .follow-av .avatar-initial { width: 24px; height: 24px; border-radius: 50%; }
-    .bf-m.is-fallen { opacity: 0.45; text-decoration: line-through; }
-    .bf-m b { font-weight: 600; }
-    .bf-actions { display: flex; gap: 6px; flex-wrap: wrap; }
-    .bf-actions .btn, .bf-actions .filter-chip { min-height: 34px; display: inline-flex; align-items: center; margin: 0; padding: 5px 12px; font-size: 0.82rem; }
-    .bf-quiet { color: var(--ink-faint); font-size: 0.9rem; }
-    .bf-rows { display: grid; gap: 4px; margin-top: 8px; }
-    .bf-row { display: flex; flex-wrap: wrap; gap: 4px 10px; align-items: baseline; font-size: 0.85rem; border-bottom: 1px solid var(--line); padding: 5px 0; }
-    .bf-tag { font-family: var(--mono); font-size: 0.72rem; text-transform: uppercase; letter-spacing: 0.08em; }
-    .bf-tag.won { color: #6fae6a; } .bf-tag.lost { color: #c7655a; } .bf-tag.abandoned, .bf-tag.travelling { color: var(--ink-faint); }
-    .bf-cols { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 0 24px; }
-    .bf-cols h3 { font-size: 0.75rem; letter-spacing: 0.14em; text-transform: uppercase; color: var(--ink-faint); margin: 14px 0 0; font-weight: 500; }
-    .bf-watch { margin: 14px 0 6px; }
-    .bf-watch-bar { display: flex; justify-content: space-between; align-items: center; gap: 10px; margin-bottom: 8px; }
-    .bf-frame { width: 100%; height: 78vh; min-height: 480px; border: 1px solid var(--line); border-radius: var(--radius-lg); background: var(--bg-2); display: block; }
-    /* Records */
-    .rec-totals { display: flex; flex-wrap: wrap; gap: 18px; margin: 4px 0 14px; }
-    .rec-total b { font-family: var(--serif); font-size: 1.6rem; display: block; line-height: 1; }
-    .rec-total span { color: var(--ink-faint); font-size: 0.72rem; letter-spacing: 0.12em; text-transform: uppercase; }
-    .rec-tools { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 12px; }
-    .rec-tools input { flex: 1 1 220px; max-width: 340px; min-height: 38px; padding: 6px 12px; border-radius: 999px; border: 1px solid var(--line); background: var(--bg-2); color: var(--ink); font: inherit; }
-    .rec-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); gap: 12px; }
-    .rec-card { border: 1px solid var(--line); border-radius: var(--radius-lg); background: var(--paper); padding: 14px; display: flex; flex-direction: column; gap: 10px; min-width: 0; }
-    .rec-score { display: flex; gap: 14px; align-items: baseline; font-family: var(--mono); font-size: 0.85rem; }
-    .rec-bar { height: 5px; border-radius: 3px; background: #c7655a55; overflow: hidden; }
-    .rec-bar i { display: block; height: 100%; background: #6fae6a; }
-    .rec-label { font-size: 0.7rem; letter-spacing: 0.14em; text-transform: uppercase; color: var(--ink-faint); margin-bottom: 4px; }
-    .rec-line { font-size: 0.85rem; color: var(--ink-soft); }
-    .rec-line a { color: var(--ink); }
-    .rec-drops { display: flex; flex-wrap: wrap; gap: 4px; }
-    .rec-drop { border: 1px solid var(--line); border-radius: 999px; padding: 2px 9px; font-size: 0.76rem; background: var(--bg-2); }
-    .rec-drop em { font-style: normal; color: var(--ink-faint); font-family: var(--mono); }
-    .rec-lineup { display: flex; justify-content: space-between; gap: 8px; font-family: var(--mono); font-size: 0.78rem; padding: 2px 0; }
-    @media (max-width: 700px) { .bf-frame { height: 70vh; min-height: 400px; } }
-  </style>
-</head>
-<body data-screen-label="Battlefields">
+    /* Battlefields (Theme F): the catalogue table, live fights alongside. */
+    .bf-clock { font-variant-numeric: tabular-nums; color: #fff; font-weight: 600; }
+    .bf-live-head { display: flex; justify-content: space-between; align-items: baseline; gap: 10px; }
+    .bf-live-title { color: #fff; font-weight: 600; }
+    .bf-team { display: flex; flex-wrap: wrap; gap: 4px 12px; margin: 8px 0 10px; font-size: 0.82rem; }
+    .bf-team a { color: var(--ink-soft); white-space: nowrap; }
+    .bf-team a:hover { color: var(--sc); }
+    .bf-team .is-fallen { color: var(--ink-faint); text-decoration: line-through; }
+    .bf-team b { color: #fff; font-weight: 600; }
+    .bf-actions { display: flex; gap: 8px; }
+    .bf-actions .btn { padding: 7px 12px; }
+    .bf-on { display: inline-flex; align-items: center; gap: 7px; font-size: 0.8rem; color: #5CC98A; }
+    .bf-on .dia { background: #5CC98A; box-shadow: 0 0 6px #5CC98A; }
+    .dia { display: inline-block; width: 7px; height: 7px; transform: rotate(45deg); vertical-align: 1px; }
 
-  <section class="page-hero">
+    .bf-watch { margin-bottom: 22px; }
+    .bf-watch-bar { display: flex; justify-content: space-between; align-items: center; gap: 10px; margin-bottom: 8px; }
+    .bf-frame { width: 100%; aspect-ratio: 16 / 9; border: 1px solid var(--line-soft); background: #000; display: block; }
+
+    .bf-name { color: #fff; font-weight: 600; }
+    .bf-chevron { display: inline-block; width: 12px; color: var(--ink-faint); transition: transform 0.15s; }
+    tr.is-open .bf-chevron { transform: rotate(90deg); color: var(--sc); }
+    .bf-rate { min-width: 110px; }
+    .bf-rate .fx-meter { max-width: 120px; }
+    .bf-never td { color: var(--ink-faint); }
+    .bf-never .bf-name { color: var(--ink-soft); font-weight: 500; }
+
+    .bf-detail { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 18px 26px; }
+    .bf-detail .section-label { margin: 0 0 6px; }
+    .bf-detail p { margin: 0; font-size: 0.88rem; color: var(--ink-soft); }
+    .bf-lineup { display: flex; justify-content: space-between; gap: 10px; font-size: 0.85rem; padding: 2px 0; color: var(--ink-soft); }
+    .bf-drops { display: flex; flex-wrap: wrap; gap: 5px; }
+    .bf-drop { font-size: 0.8rem; padding: 2px 7px; border: 1px solid var(--line); color: var(--ink-soft); white-space: nowrap; }
+    .bf-drop em { font-style: normal; color: var(--ink-faint); margin-left: 4px; }
+    .bf-more { margin-top: 12px; }
+    @media (max-width: 700px) {
+      .bf-sub-drops { display: none; }
+      .fx-table td:first-child { min-width: 160px; }
+      .fx-table td, .fx-table th { padding-left: 10px; padding-right: 10px; }
+    }
+  </style>
+  <link rel="stylesheet" href="theme.css">
+</head>
+<body data-screen-label="Battlefields" class="fx-wide">
+
+  <section class="fx-head">
     <div class="container">
-      <a class="back-link" href="bots.html">&larr; Adventurers</a>
-      <span class="eyebrow">The living world</span>
+      <span class="eyebrow">Endgame</span>
       <h1>Battlefields</h1>
-      <p class="lede">Bot teams trading Beastmen's Seals for an orb and taking on the burning circles. Watch a fight as it happens, see how each one went, and check the records: who won fastest, which lineups work, and what the Armoury Crates gave up.</p>
-      <p class="bots-hero-links"><a class="btn btn-ghost" href="chronicle.html">Chronicle &rarr;</a> <a class="btn btn-ghost" href="spotlight.html">&#9733; Spotlight &rarr;</a></p>
+      <p class="fx-sub">Bot teams trade Beastmen's Seals for an orb and take on the burning circles; endgame linkshells run the Kindred's Seal fights.
+        Click a battlefield for its records: the fastest win, who wins most, which lineups work and what the Armoury Crate gives.</p>
+      <div class="fx-rule"></div>
     </div>
   </section>
 
-  <section class="bots-shell">
+  <section class="fx-body">
     <div class="container">
-      <div class="bf-panel">
-        <h2 class="section-label">In the arena</h2>
-        <div class="bf-list" id="bf-live"><p class="bf-quiet">Checking the battlefields...</p></div>
-        <div class="bf-watch" id="bf-watch" hidden>
-          <div class="bf-watch-bar"><span class="sp-sub" id="bf-watch-who"></span>
-            <button type="button" class="filter-chip" id="bf-watch-close">Close &times;</button></div>
-          <iframe id="bf-frame" class="bf-frame" title="Live view"></iframe>
-        </div>
-        <div class="bf-cols">
-          <div><h3>On the way</h3><div class="bf-rows" id="bf-way"></div></div>
-          <div><h3>Recent results</h3><div class="bf-rows" id="bf-results"></div></div>
-        </div>
-      </div>
+      <div class="fx-stats" id="bf-stats"></div>
 
-      <h2 class="section-label">Records</h2>
-      <div class="rec-totals" id="rec-totals"></div>
-      <div class="rec-tools">
-        <input type="search" id="rec-q" placeholder="Find a fight, a zone or a drop..." aria-label="Find a fight">
-        <button type="button" class="filter-chip is-active" data-sort="attempts">Most fought</button>
-        <button type="button" class="filter-chip" data-sort="rate">Best win rate</button>
-        <button type="button" class="filter-chip" data-sort="cap">Level cap</button>
+      <div class="fx-two">
+        <div>
+          <div class="bf-watch" id="bf-watch" hidden>
+            <div class="bf-watch-bar"><span class="fx-faint" id="bf-watch-who"></span>
+              <button type="button" class="filter-chip" id="bf-watch-close">Close &times;</button></div>
+            <iframe id="bf-frame" class="bf-frame" title="Live view"></iframe>
+          </div>
+
+          <div class="fx-filters">
+            <label class="fx-field" style="flex:1 1 240px"><span class="section-label">Find</span>
+              <input type="search" class="fx-input" id="bf-q" placeholder="Fight, arena or crate drop - e.g. Royal Jelly"></label>
+            <div class="fx-field"><span class="section-label">Type</span><div class="fx-chips" id="bf-types"></div></div>
+            <label class="fx-field"><span class="section-label">Level cap</span>
+              <select class="fx-select" id="bf-cap">
+                <option value="">Any</option><option value="20">20</option><option value="30">30</option><option value="40">40</option>
+                <option value="50">50</option><option value="60">60</option><option value="75">75</option><option value="0">Uncapped</option>
+              </select></label>
+            <label class="fx-field"><span class="section-label">Sort</span>
+              <select class="fx-select" id="bf-sort">
+                <option value="week">Most run this week</option><option value="attempts">Most run, all time</option>
+                <option value="rate">Best win rate</option><option value="cap">Level cap</option><option value="name">Name</option>
+              </select></label>
+          </div>
+          <div class="fx-bar"><span class="fx-count" id="bf-count"></span>
+            <label class="dir-check" style="font-size:0.85rem"><input type="checkbox" id="bf-never"> Include ones nobody has fought</label></div>
+          <div class="fx-table-wrap">
+            <table class="fx-table">
+              <thead><tr><th>Battlefield</th><th>Type</th><th class="num hide-sm">Cap</th><th class="num hide-sm">Size</th>
+                <th class="num">This week</th><th class="hide-sm">Win rate</th><th class="hide-sm">Fastest win</th></tr></thead>
+              <tbody id="bf-rows"><tr><td colspan="7" class="fx-empty">Reading the records...</td></tr></tbody>
+            </table>
+          </div>
+        </div>
+
+        <aside class="fx-side">
+          <div>
+            <div class="bf-live-head"><h2 class="section-label">In a battlefield now</h2><span id="bf-live-n"></span></div>
+            <ul class="fx-list" id="bf-live"><li class="fx-faint">Checking the battlefields...</li></ul>
+          </div>
+          <div>
+            <h2 class="section-label">On the way</h2>
+            <ul class="fx-list" id="bf-way"></ul>
+          </div>
+          <div>
+            <h2 class="section-label">Recent results</h2>
+            <ul class="fx-list" id="bf-results"></ul>
+          </div>
+        </aside>
       </div>
-      <div class="rec-grid" id="rec-grid"><p class="bf-quiet">Reading the records...</p></div>
     </div>
   </section>
 
@@ -104,14 +128,133 @@
   <script>
     (function () {
       const B = window.MimicBots;
+      const esc = B.esc;
       const clock = sec => { sec = Math.max(0, Math.floor(sec)); return `${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, "0")}`; };
-      const teamHtml = run => run.members.map(m => `
-        <a class="bf-m${m.fallen ? " is-fallen" : ""}" href="bot.html?id=${m.charid}" title="${m.fallen ? "Fallen" : ""}">
-          ${B.avatar(m, "follow-av")}<span><b>${B.esc(m.name)}</b> ${B.esc(m.job || "")}${m.level ? m.level : ""}${m.leader ? " &#9733;" : ""}</span></a>`).join("");
-      const where = run => [run.zone, run.area ? `arena ${run.area}` : "", run.cap ? `cap ${run.cap}` : "", run.size ? `${run.members.length}/${run.size}` : ""].filter(Boolean).join(" · ");
-      const nameLink = p => p ? `<a href="bot.html?id=${p.charid}">${B.esc(p.name)}</a>` : "?";
+      const nameLink = p => p ? `<a href="bot.html?id=${p.charid}">${esc(p.name)}</a>` : "?";
+      const TYPES = ["All", "BCNM", "KSNM", "ENM", "Mission", "Quest", "Avatar"];
+      const TYPE_NOTE = { BCNM: "Beastmen's Seal orb", KSNM: "Kindred's Seal orb - endgame linkshells",
+        ENM: "Promathia key item", Mission: "a mission fight", Quest: "a quest fight", Avatar: "an avatar trial", Other: "" };
 
-      // ── Live: in the arena, on the way, recent results ────────────────
+      // ── State in the URL: ?q=&type=&cap=&sort=&never=1 ────────────
+      const params = new URLSearchParams(location.search);
+      const state = {
+        q: params.get("q") || "", type: params.get("type") || "All", cap: params.get("cap") || "",
+        sort: params.get("sort") || "week", never: params.get("never") === "1",
+      };
+      const open = new Set();
+      function saveState() {
+        const q = new URLSearchParams();
+        if (state.q) q.set("q", state.q);
+        if (state.type !== "All") q.set("type", state.type);
+        if (state.cap !== "") q.set("cap", state.cap);
+        if (state.sort !== "week") q.set("sort", state.sort);
+        if (state.never) q.set("never", "1");
+        history.replaceState(null, "", `${location.pathname}${q.toString() ? "?" + q : ""}`);
+      }
+      document.getElementById("bf-q").value = state.q;
+      document.getElementById("bf-cap").value = state.cap;
+      document.getElementById("bf-sort").value = state.sort;
+      document.getElementById("bf-never").checked = state.never;
+
+      // ── Records: the catalogue table ─────────────────────────────
+      let records = [], unfought = [], totals = {};
+
+      async function fetchRecords() {
+        try {
+          const d = await B.getJson("/api/chronicle/battlefield-records");
+          records = d.fights || [];
+          unfought = (d.unfought || []).map(f => Object.assign({ never: true, attempts: 0, week: 0, week_won: 0, won: 0, lost: 0, abandoned: 0 }, f));
+          totals = d.totals || {};
+        } catch (_) {
+          document.getElementById("bf-rows").innerHTML = `<tr><td colspan="7" class="fx-empty">The records are unavailable right now.</td></tr>`;
+          return;
+        }
+        drawStats();
+        drawTypes();
+        drawRecords();
+      }
+
+      function drawStats() {
+        const t = totals;
+        const decided = (t.won || 0) + (t.lost || 0);
+        const stat = (num, label, note) => `<div class="fx-stat"><div class="num">${num}</div><div class="label">${label}</div>${note ? `<div class="note">${note}</div>` : ""}</div>`;
+        document.getElementById("bf-stats").innerHTML =
+          stat((t.week || 0).toLocaleString(), "Runs this week", `${(t.week_won || 0).toLocaleString()} won`) +
+          stat(decided ? `${Math.round(100 * t.won / decided)}%` : "-", "Win rate", `${(t.won || 0).toLocaleString()} won, ${(t.lost || 0).toLocaleString()} lost, all time`) +
+          stat((t.drops || 0).toLocaleString(), "Crate drops", "all time") +
+          stat(t.fights || 0, "Battlefields fought", `of ${t.catalogue || "?"} in the game`);
+      }
+
+      function drawTypes() {
+        const all = records.concat(state.never ? unfought : []);
+        const n = t => t === "All" ? all.length : all.filter(f => f.type === t).length;
+        document.getElementById("bf-types").innerHTML = TYPES.filter(t => t === "All" || n(t) || state.type === t).map(t => `
+          <button type="button" class="filter-chip${state.type === t ? " is-active" : ""}" data-type="${t}">${t} <span class="faint">${n(t)}</span></button>`).join("");
+      }
+
+      function rateCell(f) {
+        const decided = f.won + f.lost;
+        if (!decided) return `<span class="fx-faint">-</span>`;
+        const pct = Math.round(100 * f.won / decided);
+        return `<span class="fx-strong">${pct}%</span> <span class="fx-faint">${f.won}W ${f.lost}L</span><div class="fx-meter"><i style="width:${pct}%"></i></div>`;
+      }
+
+      function detailHtml(f) {
+        if (f.never) return `<p class="fx-faint">No bot team has fought this one yet${TYPE_NOTE[f.type] ? ` - ${TYPE_NOTE[f.type]}` : ""}.</p>`;
+        const fast = f.fastest;
+        const parts = [];
+        parts.push(`<div><h3 class="section-label">Results</h3><p>${f.won} won · ${f.lost} lost${f.abandoned ? ` · ${f.abandoned} called off` : ""}
+          <span class="fx-also">${f.week} this week${f.week ? `, ${f.week_won} won` : ""}${f.seals ? ` · ${f.seals} seals` : ""}${TYPE_NOTE[f.type] ? ` · ${TYPE_NOTE[f.type]}` : ""}</span></p></div>`);
+        if (fast) parts.push(`<div><h3 class="section-label">Fastest win</h3><p><span class="fx-strong">${clock(fast.secs)}</span> by ${fast.members.map(nameLink).join(", ")}
+          ${fast.lineup ? `<span class="fx-also">${esc(fast.lineup)}</span>` : ""}<span class="fx-also">${B.ago(fast.ts)}</span></p></div>`);
+        if (f.top.length) parts.push(`<div><h3 class="section-label">Most wins</h3><p>${f.top.map(p => `${nameLink(p)} <span class="fx-faint">${p.wins}</span>`).join(", ")}</p></div>`);
+        if (f.lineups.length) parts.push(`<div><h3 class="section-label">Lineups</h3>${f.lineups.map(l => `
+          <div class="bf-lineup"><span>${esc(l.lineup)}</span><span class="fx-nowrap"><span class="fx-tag is-won">${l.won}W</span> <span class="fx-tag is-lost">${l.lost}L</span></span></div>`).join("")}</div>`);
+        if (f.focus.length) parts.push(`<div><h3 class="section-label">Went in for</h3><p>${f.focus.map(x => `${esc(x.item)} <span class="fx-faint">${x.runs}</span>`).join(", ")}</p></div>`);
+        if (f.last) parts.push(`<div><h3 class="section-label">Last run</h3><p><span class="fx-tag ${f.last.phase === "won" ? "is-won" : f.last.phase === "lost" ? "is-lost" : "is-off"}">${esc(f.last.phase)}</span>
+          ${f.last.leader ? `${nameLink(f.last.leader)}'s team, ` : ""}${B.ago(f.last.ts)}</p></div>`);
+        const drops = f.drops.length ? `<div class="bf-more"><h3 class="section-label">Crate drops <span class="fx-faint" style="letter-spacing:0.04em;text-transform:none">per win</span></h3>
+          <div class="bf-drops">${f.drops.slice(0, 24).map(d => `<span class="bf-drop">${esc(d.item)}<em>${f.won > 1 ? `${d.rate}%` : d.count}</em></span>`).join("")}${f.drops.length > 24 ? `<span class="bf-drop"><em>+${f.drops.length - 24} more</em></span>` : ""}</div></div>` : "";
+        return `<div class="bf-detail">${parts.join("")}</div>${drops}`;
+      }
+
+      function drawRecords() {
+        const q = state.q.trim().toLowerCase();
+        const cap = state.cap;
+        let shown = records.concat(state.never ? unfought : []).filter(f =>
+          (state.type === "All" || f.type === state.type) &&
+          (cap === "" || (cap === "0" ? !f.cap || f.cap >= 99 : f.cap === Number(cap))) &&
+          (!q || f.title.toLowerCase().includes(q) || (f.zone || "").toLowerCase().includes(q)
+            || (f.drops || []).some(d => d.item.toLowerCase().includes(q))));
+        const rate = f => (f.won + f.lost) ? f.won / (f.won + f.lost) : -1;
+        const by = {
+          week: (a, b) => b.week - a.week || b.attempts - a.attempts,
+          attempts: (a, b) => b.attempts - a.attempts,
+          rate: (a, b) => rate(b) - rate(a) || b.attempts - a.attempts,
+          cap: (a, b) => (a.cap || 99) - (b.cap || 99),
+          name: () => 0,
+        }[state.sort] || (() => 0);
+        shown.sort((a, b) => by(a, b) || a.title.localeCompare(b.title));
+
+        document.getElementById("bf-count").innerHTML = `<b>${shown.length}</b> battlefield${shown.length === 1 ? "" : "s"}`;
+        document.getElementById("bf-rows").innerHTML = shown.map(f => {
+          const isOpen = open.has(f.key);
+          const fast = f.fastest;
+          return `
+            <tr class="fx-tr${isOpen ? " is-open" : ""}${f.never ? " bf-never" : ""}" data-key="${esc(f.key)}" aria-expanded="${isOpen}">
+              <td><span class="bf-chevron">&#9656;</span> <span class="bf-name">${esc(f.title)}</span><span class="fx-also" style="margin-left:16px">${esc(f.zone || "")}${f.drops && f.drops.length ? `<span class="bf-sub-drops"> · ${f.drops.slice(0, 2).map(d => esc(d.item)).join(", ")}</span>` : ""}</span></td>
+              <td><span class="fx-tag${f.type === "KSNM" ? " is-sc" : ""}">${esc(f.type || "?")}</span></td>
+              <td class="num hide-sm">${f.cap && f.cap < 99 ? f.cap : "-"}</td>
+              <td class="num hide-sm">${f.size || "-"}</td>
+              <td class="num">${f.week ? `<span class="fx-strong">${f.week}</span>` : `<span class="fx-faint">0</span>`}</td>
+              <td class="bf-rate hide-sm">${rateCell(f)}</td>
+              <td class="hide-sm fx-nowrap">${fast ? `<span class="fx-strong">${clock(fast.secs)}</span>` : `<span class="fx-faint">-</span>`}</td>
+            </tr>
+            ${isOpen ? `<tr class="fx-detail"><td colspan="7">${detailHtml(f)}</td></tr>` : ""}`;
+        }).join("") || `<tr><td colspan="7" class="fx-empty">${records.length ? "No battlefield matches that." : "No battlefield has been fought yet."}</td></tr>`;
+      }
+
+      // ── Live: in the arena, on the way, recent results ───────────
       let fights = { live: [], results: [] }, watching = null;
 
       async function fetchFights() {
@@ -119,102 +262,61 @@
         drawFights();
       }
 
+      const teamHtml = run => `<div class="bf-team">${run.members.map(m => `
+        <a class="${m.fallen ? "is-fallen" : ""}" href="bot.html?id=${m.charid}" title="${m.fallen ? "Fallen" : ""}">${B.jobDia(m.job)}<b>${esc(m.name)}</b> ${esc(m.job || "")}${m.level || ""}${m.leader ? " &#9733;" : ""}</a>`).join("")}</div>`;
+
       function drawFights() {
         const fighting = fights.live.filter(r => r.phase === "fighting");
         const way = fights.live.filter(r => r.phase !== "fighting");
-        document.getElementById("bf-live").innerHTML = fighting.map(r => `
-          <div class="bf-card${watching === r.leader ? " is-watching" : ""}">
-            <div class="bf-head"><span class="bf-title">${B.esc(r.title)}</span>
+        document.getElementById("bf-live-n").innerHTML = fighting.length ? `<span class="bf-on"><span class="dia"></span>${fighting.length} live</span>` : "";
+        document.getElementById("bf-live").innerHTML = fighting.map(r => {
+          const m = r.members.find(x => !x.fallen) || r.members[0];
+          return `
+          <li>
+            <div class="bf-live-head"><span class="bf-live-title">${esc(r.title)}</span>
               <span class="bf-clock" data-since="${r.entered}">${clock(Date.now() / 1000 - r.entered)}</span></div>
-            <div class="bf-where">${B.esc(where(r))}</div>
-            <div class="bf-team">${teamHtml(r)}</div>
+            <span class="fx-also">${esc([r.zone, r.area ? `arena ${r.area}` : "", r.cap ? `cap ${r.cap}` : ""].filter(Boolean).join(" · "))}</span>
+            ${teamHtml(r)}
             <div class="bf-actions">
-              <button type="button" class="filter-chip" data-watch-fight="${r.leader}">&#9654; Watch</button>
-              <a class="btn btn-ghost" href="watch.html?id=${(r.members.find(m => !m.fallen) || r.members[0]).charid}">Full view</a>
+              <button type="button" class="btn ${watching === r.leader ? "btn-primary" : "btn-ghost"}" data-watch-fight="${r.leader}">&#9654; Watch</button>
+              ${m ? `<a class="btn btn-ghost" href="watch.html?id=${m.charid}">Full view</a>` : ""}
             </div>
-          </div>`).join("") || `<p class="bf-quiet">No bot team is in a battlefield right now${way.length ? ` - ${way.length} on the way` : ""}.</p>`;
+          </li>`;
+        }).join("") || `<li class="fx-faint">No bot team is in a battlefield right now.</li>`;
         document.getElementById("bf-way").innerHTML = way.map(r => `
-          <div class="bf-row"><span class="bf-tag travelling">on the way</span><b>${B.esc(r.title)}</b>
-            <span class="sp-sub">${B.esc(r.zone || "")} · ${r.members.length} · ${B.esc(r.members[0] ? r.members[0].name : "")}'s team</span></div>`).join("")
-          || `<p class="bf-quiet">Nobody.</p>`;
+          <li><span class="fx-strong">${esc(r.title)}</span>
+            <span class="fx-also">${esc(r.zone || "")} · ${r.members[0] ? `${esc(r.members[0].name)}'s team of ${r.members.length}` : ""}</span></li>`).join("")
+          || `<li class="fx-faint">Nobody.</li>`;
         document.getElementById("bf-results").innerHTML = fights.results.map(r => `
-          <div class="bf-row"><span class="bf-tag ${r.phase}">${r.phase}</span><b>${B.esc(r.title)}</b>
-            <span class="sp-sub">${B.esc(r.members[0] ? r.members[0].name : "")}'s team${r.phase === "won" && r.minutes != null ? ` · ${r.minutes} min` : ""}${r.reason && r.phase !== "won" ? ` · ${B.esc(r.reason)}` : ""} · <time data-ts="${r.ended}">${B.ago(r.ended)}</time></span>${(r.spoils || []).length ? `
-            <span class="sp-sub">Crate: ${r.spoils.map(s => `${B.esc(s.item)} (${B.esc(s.name)})`).join(", ")}</span>` : ""}</div>`).join("")
-          || `<p class="bf-quiet">None yet.</p>`;
+          <li><span class="fx-tag ${r.phase === "won" ? "is-won" : r.phase === "lost" ? "is-lost" : "is-off"}">${esc(r.phase === "abandoned" ? "called off" : r.phase)}</span>
+            <span class="fx-strong">${esc(r.title)}</span>
+            <span class="fx-also">${r.members[0] ? `${esc(r.members[0].name)}'s team` : ""}${r.phase === "won" && r.minutes != null ? ` · ${r.minutes} min` : ""}${r.reason && r.phase !== "won" ? ` · ${esc(r.reason)}` : ""} · <time data-ts="${r.ended}">${B.ago(r.ended)}</time></span>
+            ${(r.spoils || []).length ? `<span class="fx-also">Crate: ${r.spoils.map(s => esc(s.item)).join(", ")}</span>` : ""}</li>`).join("")
+          || `<li class="fx-faint">None yet.</li>`;
       }
 
       function watchFight(leader) {
         const r = fights.live.find(x => x.leader === leader);
-        if (!r) { return; }
+        if (!r) return;
         const m = r.members.find(x => !x.fallen) || r.members[0];
         watching = leader;
         const frame = document.getElementById("bf-frame");
-        if (!frame.src.includes(`id=${m.charid}&`)) { frame.src = `watch.html?id=${m.charid}&embed=1`; }
-        document.getElementById("bf-watch-who").textContent = `Watching ${m.name} in ${r.title} (${r.zone}, arena ${r.area})`;
+        if (!frame.src.includes(`id=${m.charid}&`)) frame.src = `watch.html?id=${m.charid}&embed=1`;
+        document.getElementById("bf-watch-who").textContent = `Watching ${m.name} in ${r.title} (${r.zone}${r.area ? `, arena ${r.area}` : ""})`;
         const box = document.getElementById("bf-watch");
         box.hidden = false;
         drawFights();
-        window.scrollTo({ top: box.offsetTop - 90, behavior: "smooth" });
+        window.scrollTo({ top: box.getBoundingClientRect().top + window.scrollY - 120, behavior: "smooth" });
       }
 
-      // ── Records ────────────────────────────────────────────────────────
-      let records = [], sort = "attempts";
-
-      async function fetchRecords() {
-        try {
-          const d = await B.getJson("/api/chronicle/battlefield-records");
-          records = d.fights || [];
-          const t = d.totals || {};
-          document.getElementById("rec-totals").innerHTML = [
-            [t.runs, "runs"], [t.won, "won"], [t.lost, "lost"], [t.fights, "fights tried"], [t.drops, "crate drops"],
-          ].map(([n, l]) => `<div class="rec-total"><b>${Number(n || 0).toLocaleString()}</b><span>${l}</span></div>`).join("");
-          drawRecords();
-        } catch (_) {
-          document.getElementById("rec-grid").innerHTML = `<p class="bf-quiet">The records are unavailable right now.</p>`;
-        }
-      }
-
-      function drawRecords() {
-        const q = document.getElementById("rec-q").value.trim().toLowerCase();
-        let shown = records.filter(f => !q || f.title.toLowerCase().includes(q) || (f.zone || "").toLowerCase().includes(q)
-          || f.drops.some(d => d.item.toLowerCase().includes(q)));
-        const rate = f => f.win_rate == null ? -1 : f.win_rate;
-        shown = shown.slice().sort(sort === "rate" ? (a, b) => rate(b) - rate(a) || b.attempts - a.attempts
-          : sort === "cap" ? (a, b) => (a.cap || 0) - (b.cap || 0) || a.title.localeCompare(b.title)
-          : (a, b) => b.attempts - a.attempts || a.title.localeCompare(b.title));
-        document.getElementById("rec-grid").innerHTML = shown.map(f => {
-          const decided = f.won + f.lost;
-          const fast = f.fastest;
-          return `
-          <article class="rec-card">
-            <div>
-              <div class="bf-head"><span class="bf-title">${B.esc(f.title)}</span>
-                ${f.win_rate != null ? `<span class="bf-clock">${f.win_rate}% won</span>` : ""}</div>
-              <div class="bf-where">${B.esc([f.zone, f.cap ? `cap ${f.cap}` : "", f.size ? `${f.size} members` : "", f.seals ? `${f.seals} seals` : ""].filter(Boolean).join(" · "))}</div>
-            </div>
-            <div>
-              <div class="rec-score"><span class="bf-tag won">${f.won} won</span><span class="bf-tag lost">${f.lost} lost</span>${f.abandoned ? `<span class="bf-tag abandoned">${f.abandoned} called off</span>` : ""}</div>
-              ${decided ? `<div class="rec-bar" style="margin-top:6px"><i style="width:${Math.round(100 * f.won / decided)}%"></i></div>` : ""}
-            </div>
-            ${fast ? `<div><div class="rec-label">Fastest win</div>
-              <div class="rec-line"><b>${clock(fast.secs)}</b> by ${fast.members.map(nameLink).join(", ")}${fast.lineup ? `<br><span class="sp-sub">${B.esc(fast.lineup)}</span>` : ""}
-              <span class="sp-sub"> · <time data-ts="${fast.ts}">${B.ago(fast.ts)}</time></span></div></div>` : ""}
-            ${f.top.length ? `<div><div class="rec-label">Most wins</div>
-              <div class="rec-line">${f.top.map(p => `${nameLink(p)} (${p.wins})`).join(", ")}</div></div>` : ""}
-            ${f.lineups.length ? `<div><div class="rec-label">Lineups</div>
-              ${f.lineups.map(l => `<div class="rec-lineup"><span>${B.esc(l.lineup)}</span><span><span class="bf-tag won">${l.won}W</span> <span class="bf-tag lost">${l.lost}L</span></span></div>`).join("")}</div>` : ""}
-            ${f.drops.length ? `<div><div class="rec-label">Crate drops</div>
-              <div class="rec-drops">${f.drops.map(d => `<span class="rec-drop">${B.esc(d.item)} <em>${d.count}${f.won > 1 ? ` · ${d.rate}%` : ""}</em></span>`).join("")}</div></div>` : ""}
-            ${f.focus.length ? `<div><div class="rec-label">Went in for</div>
-              <div class="rec-line">${f.focus.map(x => `${B.esc(x.item)} (${x.runs})`).join(", ")}</div></div>` : ""}
-            ${f.last ? `<div class="sp-sub">Last: <span class="bf-tag ${f.last.phase}">${f.last.phase}</span> · ${f.last.leader ? `${B.esc(f.last.leader.name)}'s team · ` : ""}<time data-ts="${f.last.ts}">${B.ago(f.last.ts)}</time></div>` : ""}
-          </article>`;
-        }).join("") || `<p class="bf-quiet">${records.length ? "No fight matches that." : "No battlefield has been fought yet."}</p>`;
-      }
-
-      document.getElementById("rec-q").addEventListener("input", drawRecords);
+      // ── Events ───────────────────────────────────────────────────
+      document.getElementById("bf-q").addEventListener("input", e => { state.q = e.target.value; saveState(); drawRecords(); });
+      document.getElementById("bf-cap").addEventListener("change", e => { state.cap = e.target.value; saveState(); drawRecords(); });
+      document.getElementById("bf-sort").addEventListener("change", e => { state.sort = e.target.value; saveState(); drawRecords(); });
+      document.getElementById("bf-never").addEventListener("change", e => { state.never = e.target.checked; saveState(); drawTypes(); drawRecords(); });
       document.addEventListener("click", ev => {
+        const t = ev.target.closest("[data-type]");
+        if (t) { state.type = t.dataset.type; saveState(); drawTypes(); drawRecords(); return; }
         const fight = ev.target.closest("[data-watch-fight]");
         if (fight) { watchFight(Number(fight.dataset.watchFight)); return; }
         if (ev.target.closest("#bf-watch-close")) {
@@ -224,10 +326,10 @@
           drawFights();
           return;
         }
-        const s = ev.target.closest("[data-sort]");
-        if (s) {
-          sort = s.dataset.sort;
-          document.querySelectorAll("[data-sort]").forEach(b => b.classList.toggle("is-active", b === s));
+        const row = ev.target.closest("tr.fx-tr");
+        if (row && !ev.target.closest("a")) {
+          const k = row.dataset.key;
+          if (open.has(k)) open.delete(k); else open.add(k);
           drawRecords();
         }
       });

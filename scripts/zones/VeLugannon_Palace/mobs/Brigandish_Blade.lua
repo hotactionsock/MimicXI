@@ -40,6 +40,28 @@ entity.onMobFight = function(mob, target)
         mob:setMod(xi.mod.UDMGRANGE, -10000)
         mob:setMod(xi.mod.UDMGMAGIC, -10000)
         mob:setMod(xi.mod.UDMGBREATH, -10000)
+        mob:setLocalVar('botLockAt', GetSystemTime())
+    elseif
+        mob:getHPP() == 1 and
+        killable == 0 and
+        target ~= nil and
+        IsBotCharacter ~= nil and
+        IsBotCharacter(target:getID())
+    then
+        -- Bots with a THF try to Steal/equip Buccaneer's Knife first; if no THF or
+        -- Steal didn't land within 45s at 1% HP, release the invulnerability lock
+        -- so bot parties never deadlock for hours.
+        local lockAt = mob:getLocalVar('botLockAt')
+        if lockAt == 0 then
+            mob:setLocalVar('botLockAt', GetSystemTime())
+        elseif GetSystemTime() >= lockAt + 45 then
+            mob:setLocalVar('killable', 1)
+            mob:setUnkillable(false)
+            mob:setMod(xi.mod.UDMGPHYS, 0)
+            mob:setMod(xi.mod.UDMGRANGE, 0)
+            mob:setMod(xi.mod.UDMGMAGIC, -1250)
+            mob:setMod(xi.mod.UDMGBREATH, 0)
+        end
     end
 
     mob:setMod(xi.mod.ATT, mob:getLocalVar('defaultAttack') + power)

@@ -735,6 +735,8 @@ auto isStockedKeeper(uint16 itemId) -> bool
     switch (itemId)
     {
         case 1179:  // Shihei
+        case 1194:  // Shinobi-tabi (Tonko)
+        case 2553:  // Sanjaku-tenugui (Monomi)
         case 4164:  // Prism Powder
         case 4165:  // Silent Oil
         case 4181:  // Scroll of Instant Warp (worldbots_warp.lua - home in one go)
@@ -870,6 +872,19 @@ auto disposables(CCharEntity* PChar) -> const std::unordered_set<uint16>&
             continue;
         }
 
+        // Never discard or vendor HNM / endgame / Rare-Ex / augmented equipment
+        // (e.g. Dryad Staff, Ridill, Crimson Blade, Velocious Belt, Rajas Ring,
+        // Sky/Sea/AF2/Abjuration/Relic drops, Gold Casket augmented gear).
+        const bool protectedGear =
+            !isFishingGear(PItem) &&
+            (PEquip->getAugment(0) != 0 ||
+             (PItem->hasFlag(ItemFlag::Rare) && PItem->hasFlag(ItemFlag::Exclusive) && PEquip->getReqLvl() >= 30) ||
+             (PItem->hasFlag(ItemFlag::Rare) && PEquip->getReqLvl() >= 50));
+        if (protectedGear)
+        {
+            continue;
+        }
+
         bool useful = false;
         for (const auto& [job, reach] : jobs)
         {
@@ -930,6 +945,21 @@ auto isKeeper(CCharEntity* PChar, CItem* PItem, const std::unordered_set<CItem*>
     if (isStockedKeeper(PItem->getID()))
     {
         return true;
+    }
+
+    // Protect HNM / endgame Rare-Ex and augmented gear from vendor/cleanup
+    // unless the sponsor explicitly marked it as junk.
+    if (sponsorTag(PChar->id, PItem->getID()) != kTagJunk)
+    {
+        if (auto* PEquip = dynamic_cast<CItemEquipment*>(PItem); PEquip != nullptr && !isFishingGear(PItem))
+        {
+            if (PEquip->getAugment(0) != 0 ||
+                (PItem->hasFlag(ItemFlag::Rare) && PItem->hasFlag(ItemFlag::Exclusive) && PEquip->getReqLvl() >= 30) ||
+                (PItem->hasFlag(ItemFlag::Rare) && PEquip->getReqLvl() >= 50))
+            {
+                return true;
+            }
+        }
     }
 
     // Gear it has outgrown or can't use, quest items (see disposables).
@@ -3874,7 +3904,9 @@ auto StowBotKeepers(uint32 charId, uint8 wantFree, bool insideMogHouse) -> uint8
 
         // Gear: always into the wardrobes - its own first in the ones it
         // reaches first, other gear (other jobs, the Auction House) after.
-        if (gear && (keeper || kept))
+        // Exception: Curtana (16575, Brigandish Blade pop item) and Buccaneer's
+        // Knife (17615) stay in inventory so pop/combat code finds them directly.
+        if (gear && (keeper || kept) && itemId != 16575 && itemId != 17615)
         {
             if (moveToAny(LOC_INVENTORY, slot, keeper ? kOwnGear : kOtherGear))
             {

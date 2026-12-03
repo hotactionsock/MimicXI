@@ -1,0 +1,145 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Live stream - MimicXI</title>
+  <link rel="stylesheet" href="styles.css">
+  <style>
+    :root { --bg:#0e1116; --panel:#161b22; --line:#2a313b; --text:#e6e6e6; --muted:#8b949e;
+            --me:#f2c14e; --char:#58a6ff; --mob:#f85149; --ally:#3fb950; }
+    body { background: var(--bg); color: var(--text); margin: 0; font-family: Inter, system-ui, sans-serif; }
+    .wrap { max-width: 1200px; margin: 0 auto; padding: 16px; }
+    h1 { font-size: 20px; margin: 0 0 4px; }
+    .sub { color: var(--muted); font-size: 13px; margin: 0 0 12px; }
+    .grid { display: grid; grid-template-columns: 1fr 320px; gap: 12px; }
+    @media (max-width: 860px) { .grid { grid-template-columns: 1fr; } }
+    .panel { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; }
+    canvas { width: 100%; aspect-ratio: 1 / 1; display: block; border-radius: 8px; }
+    .side { padding: 12px; font-size: 13px; }
+    .bar { height: 6px; background: #222; border-radius: 3px; margin: 3px 0 8px; overflow: hidden; }
+    .bar > i { display: block; height: 100%; }
+    .feed { max-height: 420px; overflow-y: auto; font-family: "JetBrains Mono", monospace; font-size: 12px; }
+    .feed div { padding: 2px 0; border-bottom: 1px solid #1d232b; }
+    .stat { color: var(--muted); font-size: 12px; }
+    .legend span { margin-right: 10px; }
+    .legend i { display: inline-block; width: 9px; height: 9px; border-radius: 50%; margin-right: 4px; vertical-align: middle; }
+  </style>
+  <link rel="stylesheet" href="theme.css">
+</head>
+<body>
+  <div class="wrap">
+    <h1 id="name">Live stream</h1>
+    <p class="sub"><span id="zone">-</span> - <span id="conn">connecting</span> - <span id="rate" class="stat"></span></p>
+    <div class="grid">
+      <div class="panel"><canvas id="cv" width="900" height="900"></canvas></div>
+      <div class="panel side">
+        <div class="legend"><span><i style="background:var(--me)"></i>it</span><span><i style="background:var(--char)"></i>players</span><span><i style="background:var(--mob)"></i>monsters</span><span><i style="background:var(--ally)"></i>pets/trusts</span></div>
+        <p style="margin:10px 0 0">HP <span id="hpt"></span></p><div class="bar"><i id="hp" style="background:#3fb950;width:0"></i></div>
+        <p style="margin:0">MP <span id="mpt"></span></p><div class="bar"><i id="mp" style="background:#58a6ff;width:0"></i></div>
+        <p style="margin:0">TP <span id="tpt"></span></p><div class="bar"><i id="tp" style="background:#f2c14e;width:0"></i></div>
+        <p class="stat" style="margin:10px 0 4px">Combat, as it happens</p>
+        <div class="feed" id="feed"></div>
+      </div>
+    </div>
+  </div>
+<script>
+(function () {
+  const id = new URLSearchParams(location.search).get("id");
+  const cv = document.getElementById("cv"), ctx = cv.getContext("2d");
+  const looks = new Map();          // id -> look
+  let prev = null, cur = null;      // frames, for interpolation
+  let prevAt = 0, curAt = 0;
+  let frames = 0, rateAt = performance.now();
+  const RANGE = 50;                 // yalms shown, centre to edge
+  const KIND = ["--me", "--char", "--mob", "--ally"].map(v => getComputedStyle(document.documentElement).getPropertyValue(v).trim());
+  const ANIM = { 1: "fighting", 3: "dead", 33: "resting", 47: "sitting" };
+
+  if (!id) { document.getElementById("conn").textContent = "no bot - add ?id=<charid>"; return; }
+  fetch(`/api/bots/${id}/live`).then(r => r.ok ? r.json() : null).then(d => {
+    if (d) { document.getElementById("name").textContent = d.name; if (d.snapshot) document.getElementById("zone").textContent = d.snapshot.zone; }
+  }).catch(() => {});
+
+  const es = new EventSource(`/api/bots/${id}/stream`);
+  es.onopen = () => document.getElementById("conn").textContent = "live";
+  es.onerror = () => document.getElementById("conn").textContent = "reconnecting";
+  es.addEventListener("looks", e => { for (const l of JSON.parse(e.data)) looks.set(l.id, l); });
+  es.addEventListener("frame", e => {
+    const f = JSON.parse(e.data);
+    for (const l of f.l || []) looks.set(l.id, l);
+    prev = cur; prevAt = curAt; cur = f; curAt = performance.now(); frames++;
+    const me = f.me || {};
+    const set = (bar, txt, v, m) => { document.getElementById(bar).style.width = (m ? Math.min(100, 100 * v / m) : 0) + "%"; document.getElementById(txt).textContent = m ? `${v} / ${m}` : v; };
+    set("hp", "hpt", me.hp, me.mhp); set("mp", "mpt", me.mp, me.mmp); set("tp", "tpt", me.tp, 3000);
+  });
+  es.addEventListener("event", e => {
+    const r = JSON.parse(e.data), feed = document.getElementById("feed");
+    const div = document.createElement("div");
+    if (r.k === "a") {
+      const hits = (r.tg || []).map(t => `${t.n}${t.r && t.r[0] ? " " + t.r[0][1] : ""}`).join(", ");
+      div.textContent = `${r.an} -> ${hits}  (cat ${r.cmd})`;
+    } else {
+      div.textContent = `${r.an} -> ${r.tn}: msg ${r.msg} ${r.d}`;
+    }
+    div.style.color = r.af ? "#3fb950" : "#f85149";
+    feed.prepend(div);
+    while (feed.children.length > 80) feed.lastChild.remove();
+  });
+
+  function lerpAngle(a, b, t) { let d = ((b - a + 384) % 256) - 128; return a + d * t; }
+
+  function draw() {
+    requestAnimationFrame(draw);
+    const W = cv.width, H = cv.height;
+    ctx.fillStyle = "#0b0e13"; ctx.fillRect(0, 0, W, H);
+    if (!cur) return;
+    // (render 250 ms behind: always between two frames)
+    const span = Math.max(1, curAt - prevAt);
+    const t = prev ? Math.min(1, (performance.now() - curAt) / span) : 1;
+    const before = new Map((prev ? prev.e : []).map(e => [e[0], e]));
+    const pos = e => {
+      const p = before.get(e[0]);
+      if (!p) return [e[2], e[4], e[5]];
+      return [p[2] + (e[2] - p[2]) * t, p[4] + (e[4] - p[4]) * t, lerpAngle(p[5], e[5], t)];
+    };
+    const self = cur.e.find(e => e[1] === 0) || cur.e[0];
+    const [cx, cz] = pos(self);
+    const k = (W / 2) / RANGE;
+    const sx = x => W / 2 + (x - cx) * k, sy = z => H / 2 - (z - cz) * k;
+
+    ctx.strokeStyle = "#1c232c"; ctx.lineWidth = 1;
+    for (let r = 10; r <= RANGE; r += 10) { ctx.beginPath(); ctx.arc(W / 2, H / 2, r * k, 0, Math.PI * 2); ctx.stroke(); }
+
+    const at = new Map(cur.e.map(e => [e[0], pos(e)]));
+    // target lines
+    for (const e of cur.e) {
+      if (!e[10] || !at.has(e[10])) continue;
+      const [x, z] = at.get(e[0]), [tx, tz] = at.get(e[10]);
+      ctx.strokeStyle = e[1] === 2 ? "rgba(248,81,73,.45)" : "rgba(88,166,255,.35)";
+      ctx.beginPath(); ctx.moveTo(sx(x), sy(z)); ctx.lineTo(sx(tx), sy(tz)); ctx.stroke();
+    }
+    ctx.font = "13px Inter, sans-serif"; ctx.textAlign = "center";
+    for (const e of cur.e) {
+      const [x, z, rot] = at.get(e[0]);
+      const X = sx(x), Y = sy(z), r = e[1] === 0 ? 8 : 6;
+      const dead = e[6] === 0 || e[7] === 3;
+      ctx.globalAlpha = dead ? 0.35 : 1;
+      ctx.fillStyle = KIND[e[1]] || "#aaa";
+      ctx.beginPath(); ctx.arc(X, Y, r, 0, Math.PI * 2); ctx.fill();
+      const a = -(rot / 256) * Math.PI * 2;      // FFXI: 0 = east, counter-clockwise
+      ctx.strokeStyle = ctx.fillStyle; ctx.lineWidth = 2;
+      ctx.beginPath(); ctx.moveTo(X, Y); ctx.lineTo(X + Math.cos(a) * (r + 8), Y + Math.sin(a) * (r + 8)); ctx.stroke();
+      if (e[6] < 100 && !dead) { ctx.fillStyle = "#222"; ctx.fillRect(X - 12, Y + r + 3, 24, 3); ctx.fillStyle = "#3fb950"; ctx.fillRect(X - 12, Y + r + 3, 24 * e[6] / 100, 3); }
+      const l = looks.get(e[0]);
+      const label = (l ? l.n : e[0]) + (ANIM[e[7]] && e[1] !== 2 ? ` (${ANIM[e[7]]})` : "");
+      ctx.fillStyle = "#c9d1d9"; ctx.fillText(label, X, Y - r - 6);
+      ctx.globalAlpha = 1;
+    }
+    const now = performance.now();
+    if (now - rateAt > 2000) { document.getElementById("rate").textContent = `${(frames * 1000 / (now - rateAt)).toFixed(1)} frames/s, ${cur.e.length} around`; frames = 0; rateAt = now; }
+  }
+  draw();
+})();
+</script>
+</body>
+</html>

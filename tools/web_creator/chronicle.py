@@ -587,7 +587,10 @@ def _bcnm_finished(cur, since):
     spoils: [{charid, item, item_id, focus}]} - what the Armoury Crate gave
     (the items its members obtained between entering and just after the
     result: nothing drops in an arena but the crate)."""
-    cur.execute('SELECT ts, charid, event, data FROM world_bot_log WHERE ts >= ? AND event IN (%s) ORDER BY id'
+    # (FORCE INDEX: through the few thousand 'bcnm' rows by time, not the whole
+    # multi-million-row log - all-time records took seconds)
+    cur.execute("SELECT ts, charid, event, data FROM world_bot_log FORCE INDEX (category_ts) "
+                "WHERE category = 'bcnm' AND ts >= ? AND event IN (%s) ORDER BY ts, id"
                 % ','.join('?' * len(BCNM_EVENTS)), (since - BCNM_RUN_MAX_SEC,) + BCNM_EVENTS)
     current, finished = {}, []
     for ts, leader, event, raw in cur.fetchall():
@@ -614,6 +617,11 @@ def _bcnm_finished(cur, since):
     for r in finished:
         if r['phase'] != 'won' or not r['entered'] or not r['members']:
             continue
+        # (a finished run's crate never changes: read once, then remembered)
+        known = _SPOILS.get((r['leader'], r['ended']))
+        if known is not None:
+            r['spoils'] = [dict(x) for x in known]
+            continue
         cur.execute("SELECT charid, JSON_VALUE(data, '$.item'), JSON_VALUE(data, '$.item_id') FROM world_bot_log "
                     "WHERE event = 'obtained' AND ts BETWEEN ? AND ? AND charid IN (%s) ORDER BY id" % ','.join('?' * len(r['members'])),
                     (r['entered'], r['ended'] + CRATE_AFTER_SEC) + tuple(r['members']))
@@ -622,7 +630,12 @@ def _bcnm_finished(cur, since):
             if item:
                 r['spoils'].append({'charid': cid, 'item': item, 'item_id': int(item_id or 0),
                                     'focus': bool(focus) and item.lower() == focus})
+        if r['ended'] < time.time() - CRATE_AFTER_SEC:  # (its lotting is over)
+            _SPOILS[(r['leader'], r['ended'])] = [dict(x) for x in r['spoils']]
     return finished
+
+
+_SPOILS = {}  # (leader, ended) -> a finished win's spoils
 
 
 def _lineup(run):
@@ -638,16 +651,71 @@ def _lineup(run):
 LINEUP_ORDER = [7, 13, 3, 5, 10, 20, 15, 4, 17, 19]
 
 
+# Every battlefield in the game (scripts/battlefields/<zone>/<fight>.lua), read
+# once: its type, level cap, size and arena - the records' type filter, and the
+# battlefields nobody has fought yet.
+BF_BEASTMEN_ORBS = {'CLOUDY_ORB', 'SKY_ORB', 'STAR_ORB', 'COMET_ORB', 'MOON_ORB'}
+BF_KINDRED_ORBS  = {'CLOTHO_ORB', 'LACHESIS_ORB', 'ATROPOS_ORB', 'THEMIS_ORB'}
+_bf_catalogue = None
+
+
+def bf_catalogue():
+    """{KEY: {key, title, zone, type, cap, size}} - KEY as the records' (ROYAL_JELLY)."""
+    global _bf_catalogue
+    if _bf_catalogue is None:
+        import glob
+        import os
+        import re
+        root = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..', 'scripts', 'battlefields'))
+        out = {}
+        for path in glob.glob(os.path.join(root, '*', '*.lua')):
+            try:
+                with open(path, encoding='utf-8', errors='replace') as f:
+                    text = f.read()
+            except OSError:
+                continue
+            kind = re.search(r'local content = (\w+):new', text)
+            key = re.search(r'battlefieldId\s*=\s*xi\.battlefield\.id\.(\w+)', text)
+            if not kind or not key:
+                continue
+            zone = os.path.basename(os.path.dirname(path)).replace('_', ' ')
+            cap = re.search(r'levelCap\s*=\s*(\d+)', text)
+            size = re.search(r'maxPlayers\s*=\s*(\d+)', text)
+            orb = re.search(r'requiredItems\s*=\s*\{\s*xi\.item\.(\w+)', text)
+            orb = orb.group(1) if orb else ''
+            if kind.group(1) == 'BattlefieldMission':
+                typ = 'Mission'
+            elif kind.group(1) == 'BattlefieldQuest':
+                typ = 'Avatar' if zone.startswith('Cloister') else 'Quest'
+            elif orb in BF_BEASTMEN_ORBS:
+                typ = 'BCNM'
+            elif orb in BF_KINDRED_ORBS:
+                typ = 'KSNM'
+            elif 'requiredKeyItems' in text:
+                typ = 'ENM'
+            else:
+                typ = 'Other'
+            k = key.group(1)
+            out[k] = {'key': k, 'title': _bf_title(k), 'zone': zone, 'type': typ,
+                      'cap': int(cap.group(1)) if cap else 0, 'size': int(size.group(1)) if size else 0}
+        _bf_catalogue = out
+    return _bf_catalogue
+
+
 def _bcnm_records(cur):
     """Every battlefield bots have tried, all time: results, the fastest win
     (and who), the lineups that won and lost, and what the crate gave."""
     runs = _bcnm_finished(cur, 0)
+    week_ago = int(time.time()) - 7 * 86400
     fights = {}
     for r in runs:
         f = fights.setdefault(r['key'], {'key': r['key'], 'title': r['title'], 'zone': r['zone'], 'cap': r['cap'], 'size': r['size'],
                                          'seals': r['seals'], 'won': 0, 'lost': 0, 'abandoned': 0, 'fastest': None, 'last': None,
-                                         'drops': {}, 'lineups': {}, 'winners': {}, 'focus': {}})
+                                         'drops': {}, 'lineups': {}, 'winners': {}, 'focus': {}, 'week': 0, 'week_won': 0})
         f[r['phase']] = f.get(r['phase'], 0) + 1
+        if r['ended'] >= week_ago:
+            f['week'] += 1
+            f['week_won'] += r['phase'] == 'won'
         f['last'] = {'phase': r['phase'], 'ts': r['ended'], 'leader': r['leader']}
         if r['focus']:
             f['focus'][r['focus']] = f['focus'].get(r['focus'], 0) + 1
@@ -693,9 +761,18 @@ def _bcnm_records(cur):
         del f['winners']
         out.append(f)
     out.sort(key=lambda f: (-f['attempts'], f['title']))
+    # Its type (and arena) from the game's own definition; the rest of the
+    # game's battlefields, never fought, for the catalogue.
+    cat = bf_catalogue()
+    for f in out:
+        c = cat.get(f['key'])
+        f['type'] = c['type'] if c else ('BCNM' if f.get('seals') else 'Other')
+    fought = {f['key'] for f in out}
+    unfought = sorted((dict(c) for k, c in cat.items() if k not in fought), key=lambda c: (c['type'], c['cap'] or 99, c['title']))
     totals = {'runs': sum(f['attempts'] for f in out), 'won': sum(f['won'] for f in out), 'lost': sum(f['lost'] for f in out),
-              'fights': len(out), 'drops': sum(d['count'] for f in out for d in f['drops'])}
-    return {'fights': out, 'totals': totals, 'now': int(time.time())}
+              'fights': len(out), 'drops': sum(d['count'] for f in out for d in f['drops']),
+              'week': sum(f['week'] for f in out), 'week_won': sum(f['week_won'] for f in out), 'catalogue': len(cat)}
+    return {'fights': out, 'unfought': unfought, 'totals': totals, 'now': int(time.time())}
 
 
 def _crate_drops(cur, since):

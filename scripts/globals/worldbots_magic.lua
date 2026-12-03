@@ -107,8 +107,8 @@ local FAMILY_DEFS =
     water     = { kind = 'nuke', spells = { 'WATER', 'WATER_II', 'WATER_III', 'WATER_IV', 'WATER_V', 'WATER_VI' } },
     banish    = { kind = 'nuke', undeadOnly = true, spells = { 'BANISH', 'BANISH_II', 'BANISH_III', 'BANISH_IV', 'BANISH_V' } },
 
-    sneak     = { kind = 'travel', effect = 'SNEAK',     spells = { 'SNEAK' } },
-    invisible = { kind = 'travel', effect = 'INVISIBLE', spells = { 'INVISIBLE' } },
+    sneak     = { kind = 'travel', effect = 'SNEAK',     spells = { 'MONOMI_ICHI', 'SNEAK' } },
+    invisible = { kind = 'travel', effect = 'INVISIBLE', spells = { 'TONKO_ICHI', 'TONKO_NI', 'INVISIBLE' } },
 
     flash     = { kind = 'enmity', spells = { 'FLASH' } },
 
@@ -752,8 +752,9 @@ function magic.combat(bot, charId, state, now)
         return true
     end
 
-    -- Magic burst beats everything but a cure.
-    if tryBurst(bot, charId, m, profile, now) then
+    -- Magic burst beats everything but a cure (not for a party's healer).
+    local healing = bot:getPartySize() > 1 and xi.worldbots.party.role and xi.worldbots.party.role(bot, charId, now) == 'healer'
+    if not healing and tryBurst(bot, charId, m, profile, now) then
         return true
     end
 
@@ -775,7 +776,11 @@ function magic.combat(bot, charId, state, now)
     -- most-cast spells were Blink and Paralyze, ahead of every cure): enfeebles
     -- only with MP to spare and nobody hurt, never on a boss; its own Blink
     -- and Stoneskin only with plenty.
-    local partyHealer = bot:getPartySize() > 1 and (bot:getMainJob() == xi.job.WHM or bot:getMainJob() == xi.job.SCH)
+    -- (Its party's healer: a White Mage / Scholar, or the stand-in its party
+    -- named - a Red Mage first. 2026-12-02: a healer conserves MP as much as
+    -- it can - no nukes or bursts at all, the rest only with MP to spare.)
+    local partyHealer = bot:getPartySize() > 1 and (bot:getMainJob() == xi.job.WHM or bot:getMainJob() == xi.job.SCH or
+        (xi.worldbots.party.role and xi.worldbots.party.role(bot, charId, now) == 'healer'))
     local hurt = false
     if partyHealer then
         for _, p in ipairs(GetBotParty(charId) or {}) do
@@ -793,7 +798,7 @@ function magic.combat(bot, charId, state, now)
         -- (A boss fight: only once the tank's hate has settled, MP to spare -
         -- worldbots_strategy.lua.)
         local strat = xi.worldbots.strategy
-        if (strat == nil or strat.mayNuke(bot, charId, now)) and tryNuke(bot, charId, m, profile, target, now) then
+        if not partyHealer and (strat == nil or strat.mayNuke(bot, charId, now)) and tryNuke(bot, charId, m, profile, target, now) then
             if strat then
                 strat.noteNuke(charId, now)
             end
@@ -884,6 +889,22 @@ function magic.castFamily(bot, charId, state, now, name, fresh)
     return id ~= nil and cast(bot, charId, m, id, now)
 end
 
+-- Casts party-targetable Sneak or Invisible (White Magic only - never self-only
+-- Ninjutsu) on a nearby party member during group travel.
+function magic.castPartyCover(bot, charId, state, now, name, targetId)
+    local spellName = name == 'sneak' and 'SNEAK' or name == 'invisible' and 'INVISIBLE' or nil
+    local id        = spellName and xi.magic.spell[spellName]
+    if id == nil or targetId == nil or targetId == 0 then
+        return false
+    end
+    local m     = magicState(state)
+    local spell = m.spells[id]
+    if spell == nil or now < (m.blocked[id] or 0) or bot:getMP() < (spell.mpCost or 0) then
+        return false
+    end
+    return cast(bot, charId, m, id, now, targetId)
+end
+
 -- A pure caster in a party, low on MP, steps out of the fight and rests
 -- instead of meleeing. True if it disengaged (the caller starts /heal).
 -- A pure caster in a party that's low on MP: it stays out of melee and rests
@@ -909,7 +930,9 @@ function magic.partyRest(bot, charId, state, now)
         not inParty(bot) or
         not bot:isEngaged() or
         bot:getMPP() >= REST_BELOW_MPP or
-        bot:getHPP() < COMBAT_CURE_HPP
+        bot:getHPP() < COMBAT_CURE_HPP or
+        -- (healers rest in turns: another resting already - it waits, unless nearly dry)
+        (xi.worldbots.roles.mayRest and not xi.worldbots.roles.mayRest(bot, charId))
     then
         return false
     end
@@ -1049,6 +1072,7 @@ function magic.crowdControl(bot, charId, state, now)
     end
 
     m.ccTried = m.ccTried or {}
+    local awakeAdds = {}
     for _, mobId in ipairs(GetBotPartyAdds(charId, CC_RADIUS) or {}) do
         local mob = GetMobByID(mobId)
         if
@@ -1056,23 +1080,52 @@ function magic.crowdControl(bot, charId, state, now)
             now >= (m.ccTried[mobId] or 0) and
             not mob:hasStatusEffect(xi.effect.SLEEP_I) and
             not mob:hasStatusEffect(xi.effect.SLEEP_II) and
+            not mob:hasStatusEffect(xi.effect.LULLABY) and
             not mob:hasStatusEffect(xi.effect.BIND)
         then
-            for _, name in ipairs({ 'sleep', 'bind' }) do
-                local id = bestOf(bot, m, families()[name], now)
-                if id and cast(bot, charId, m, id, now, mobId) then
-                    m.ccTried[mobId] = now + CC_RETRY_SEC
-                    if xi.worldbots.abilities and xi.worldbots.abilities.note then
-                        xi.worldbots.abilities.note(bot, 'CC_' .. name:upper(), now)
-                    end
-                    return true
-                end
-            end
-
-            m.ccTried[mobId] = now + CC_RETRY_SEC
+            table.insert(awakeAdds, mobId)
         end
     end
 
+    if #awakeAdds == 0 then
+        return false
+    end
+
+    -- Multi-mob link or BCNM pack (2+ awake adds): if SCH has Dark Arts and
+    -- Manifestation ready, pop Manifestation so Sleep becomes AoE Sleepga!
+    if
+        #awakeAdds >= 2 and
+        knowsAny(m, families().sleep) and
+        (bot:hasStatusEffect(xi.effect.DARK_ARTS) or bot:hasStatusEffect(xi.effect.ADDENDUM_BLACK)) and
+        not bot:hasStatusEffect(xi.effect.MANIFESTATION) and
+        xi.jobAbility.MANIFESTATION
+    then
+        for _, a in ipairs(GetBotAbilities(charId) or {}) do
+            if a.id == xi.jobAbility.MANIFESTATION and a.ready then
+                if UseBotAbility(charId, xi.jobAbility.MANIFESTATION, 0) then
+                    if xi.worldbots.abilities and xi.worldbots.abilities.note then
+                        xi.worldbots.abilities.note(bot, 'MANIFESTATION_SLEEP', now)
+                    end
+                    return true -- next tick casts AoE Sleep!
+                end
+                break
+            end
+        end
+    end
+
+    local mobId = awakeAdds[1]
+    for _, name in ipairs({ 'sleep', 'bind' }) do
+        local id = bestOf(bot, m, families()[name], now)
+        if id and cast(bot, charId, m, id, now, mobId) then
+            m.ccTried[mobId] = now + CC_RETRY_SEC
+            if xi.worldbots.abilities and xi.worldbots.abilities.note then
+                xi.worldbots.abilities.note(bot, 'CC_' .. name:upper(), now)
+            end
+            return true
+        end
+    end
+
+    m.ccTried[mobId] = now + CC_RETRY_SEC
     return false
 end
 

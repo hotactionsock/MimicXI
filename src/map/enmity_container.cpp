@@ -443,7 +443,8 @@ void CEnmityContainer::UpdateEnmityFromAttack(CBattleEntity* PEntity, int32 Dama
     if (auto enmity_obj = m_EnmityList.find(PEntity->id); enmity_obj != m_EnmityList.end())
     {
         float reduction = (100.0f - std::min<int16>(PEntity->getMod(xi::Mod::ENMITY_LOSS_REDUCTION), 100)) / 100.0f;
-        int32 CE        = (int32)(-1800.0f * Damage / PEntity->GetMaxHP() * reduction);
+        // (MimicXI: map.ENMITY_LOSS_ON_HIT scales it - 1 = retail)
+        int32 CE        = (int32)(-1800.0f * Damage / PEntity->GetMaxHP() * reduction * settings::get<float>("map.ENMITY_LOSS_ON_HIT"));
 
         enmity_obj->second.CE = std::clamp(enmity_obj->second.CE + CE, 0, EnmityCap);
     }

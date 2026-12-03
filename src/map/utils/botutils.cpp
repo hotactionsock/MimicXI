@@ -73,6 +73,7 @@
 #include <unordered_map>
 #include <unordered_set>
 #include <cmath>
+#include <ctime>
 #include <format>
 
 namespace botutils
@@ -558,7 +559,28 @@ auto populationTarget() -> uint32
         return overrideTarget;
     }
 
-    return settings::get<uint32>("map.WORLDBOTS_POPULATION");
+    // MimicXI (2026-11-27): the online count swings round the setting through
+    // the day - most in the evening, least in the morning (server time) - by
+    // map.WORLDBOTS_POPULATION_VARIANCE, never over map.WORLDBOTS_POPULATION_MAX.
+    const uint32 base     = settings::get<uint32>("map.WORLDBOTS_POPULATION");
+    const float  variance = settings::get<float>("map.WORLDBOTS_POPULATION_VARIANCE");
+    const uint32 hardCap  = settings::get<uint32>("map.WORLDBOTS_POPULATION_MAX");
+    if (base == 0 || variance <= 0.0f)
+    {
+        return hardCap > 0 ? std::min(base, hardCap) : base;
+    }
+
+    const std::time_t t = std::time(nullptr);
+    std::tm           local{};
+#ifdef _WIN32
+    localtime_s(&local, &t);
+#else
+    localtime_r(&t, &local);
+#endif
+    const double hour   = local.tm_hour + local.tm_min / 60.0;
+    const double wave   = std::sin((hour - 14.0) / 24.0 * 2.0 * 3.14159265358979); // (peaks 20:00, lowest 08:00)
+    const auto   target = static_cast<uint32>(std::lround(base * (1.0 + variance * wave)));
+    return hardCap > 0 ? std::min(target, hardCap) : target;
 }
 
 // How far below the target log-offs may take the online count while it waits
@@ -575,11 +597,11 @@ auto countBotPopulation(uint32 now) -> BotPopulation
 {
     BotPopulation population{};
     const auto    rset = db::preparedStmt("SELECT CAST(COALESCE(SUM(s.charid IS NOT NULL), 0) AS UNSIGNED) AS online, "
-                                          "CAST(COALESCE(SUM(s.charid IS NULL AND w.logged_out_until <= ?), 0) AS UNSIGNED) AS standby, "
-                                          "CAST(COALESCE(SUM(s.charid IS NULL AND w.logged_out_until > ?), 0) AS UNSIGNED) AS resting, "
-                                          "CAST(COALESCE(SUM(s.charid IS NULL AND w.logged_out_until > ? AND w.logged_out_at + ? <= ?), 0) AS UNSIGNED) AS early "
+                                          "CAST(COALESCE(SUM(s.charid IS NULL AND w.logged_out_until <= ? AND w.sleep_until <= ?), 0) AS UNSIGNED) AS standby, "
+                                          "CAST(COALESCE(SUM(s.charid IS NULL AND (w.logged_out_until > ? OR w.sleep_until > ?)), 0) AS UNSIGNED) AS resting, "
+                                          "CAST(COALESCE(SUM(s.charid IS NULL AND w.logged_out_until > ? AND w.logged_out_at + ? <= ? AND w.sleep_until <= ?), 0) AS UNSIGNED) AS early "
                                           "FROM world_bots w LEFT JOIN accounts_sessions s ON s.charid = w.charid WHERE w.active = 1",
-                                          now, now, now, kMinRestSec, now);
+                                          now, now, now, now, now, kMinRestSec, now, now);
     FOR_DB_SINGLE_RESULT(rset)
     {
         population.online  = rset->get<uint32>("online");
@@ -592,6 +614,31 @@ auto countBotPopulation(uint32 now) -> BotPopulation
 }
 
 } // namespace
+
+// MimicXI (2026-11-27): a bot asleep - out of the world until `until`, not
+// woken early to fill a gap (worldbots_lifecycle.lua: newbies come in, the
+// non-HNM crowd takes turns sleeping 8-72 hours). WakeBot: up now - a friend
+// or an event calling it back; it logs in at the next gap.
+void SetBotSleep(uint32 charId, uint32 until)
+{
+    db::preparedStmt("UPDATE world_bots SET sleep_until = ? WHERE charid = ?", until, charId);
+}
+
+void WakeBot(uint32 charId)
+{
+    const uint32 now = earth_time::timestamp();
+    db::preparedStmt("UPDATE world_bots SET sleep_until = 0, logged_out_until = LEAST(logged_out_until, ?) WHERE charid = ?", now, charId);
+}
+
+auto GetBotSleep(uint32 charId) -> uint32
+{
+    const auto rset = db::preparedStmt("SELECT sleep_until FROM world_bots WHERE charid = ? LIMIT 1", charId);
+    FOR_DB_SINGLE_RESULT(rset)
+    {
+        return rset->get<uint32>("sleep_until");
+    }
+    return 0;
+}
 
 auto ReserveBotLogOff(uint32 charId) -> bool
 {
@@ -866,15 +913,15 @@ void UpdateBotLogins()
     const auto rset = target > 0
                           ? db::preparedStmt("SELECT w.charid, c.pos_zone FROM world_bots w JOIN chars c ON c.charid = w.charid "
                                              "LEFT JOIN accounts_sessions s ON s.charid = w.charid "
-                                             "WHERE w.active = 1 AND s.charid IS NULL AND (w.logged_out_until <= ? OR w.logged_out_at + ? <= ?) "
+                                             "WHERE w.active = 1 AND s.charid IS NULL AND w.sleep_until <= ? AND (w.logged_out_until <= ? OR w.logged_out_at + ? <= ?) "
                                              "ORDER BY w.logged_out_until > ? ASC, IF(w.logged_out_until > ?, w.logged_out_at, w.logged_out_until) ASC, RAND() "
                                              "LIMIT 200",
-                                             now, kMinRestSec, now, now, now)
+                                             now, now, kMinRestSec, now, now, now)
                           : db::preparedStmt("SELECT w.charid, c.pos_zone FROM world_bots w JOIN chars c ON c.charid = w.charid "
                                              "LEFT JOIN accounts_sessions s ON s.charid = w.charid "
-                                             "WHERE w.active = 1 AND s.charid IS NULL AND w.logged_out_until <= ? "
+                                             "WHERE w.active = 1 AND s.charid IS NULL AND w.logged_out_until <= ? AND w.sleep_until <= ? "
                                              "ORDER BY w.logged_out_until ASC LIMIT 20",
-                                             now);
+                                             now, now);
     FOR_DB_MULTIPLE_RESULTS(rset)
     {
         if (due.size() >= wanted)
@@ -940,7 +987,6 @@ void WalkBotTo(uint32 charId, float x, float y, float z)
     auto* controller = dynamic_cast<CWorldBotController*>(session->PChar->PAI->GetController());
     if (controller == nullptr)
     {
-        ShowError("botutils::WalkBotTo: charid %u has no CWorldBotController", charId);
         return;
     }
 
@@ -1140,6 +1186,13 @@ auto isBotUsableZoneLine(const zoneLine_t& line) -> bool
         return false;
     }
 
+    // East Ronfaure -> King Ranperre's Tomb south-east cliff ledge (z2t8):
+    // one-way drop exit from KRT (z5a2), inaccessible from East Ronfaure.
+    if (tag[0] == 'z' && tag[1] == '2' && tag[2] == 't' && tag[3] == '8')
+    {
+        return false;
+    }
+
     if (line.destinationZoneId == line.originZoneId)
     {
         return false;
@@ -1332,8 +1385,70 @@ struct BotTransport
 const std::vector<BotTransport>& botTransports()
 {
     static const std::vector<BotTransport> transports = {
-        { 0x74620001, 246, position_t(-24.0f, 12.0f, 112.0f, 0, 0), 250, position_t(-4.0f, -3.0f, 14.0f, 0, 66) },  // Port Jeuno -> Kazham
-        { 0x74620002, 250, position_t(-4.0f, -3.0f, 18.0f, 0, 0), 246, position_t(-24.0f, 12.0f, 116.0f, 0, 128) }, // Kazham -> Port Jeuno
+        // Kazham airship: Port Jeuno <-> Kazham
+        { 0x74620001, 246, position_t(-24.0f, 12.0f, 112.0f, 0, 0), 250, position_t(-4.0f, -3.0f, 14.0f, 0, 66) },     // Port Jeuno -> Kazham
+        { 0x74620002, 250, position_t(-4.0f, -3.0f, 18.0f, 0, 0), 246, position_t(-24.0f, 12.0f, 116.0f, 0, 128) },    // Kazham -> Port Jeuno
+
+        // Swirling Vortices: Mainland <-> Tavnazia Archipelago (CoP)
+        { 0x74620010, 103, position_t(420.057f, 0.0f, -199.905f, 0, 0), 24, position_t(458.847f, 7.999f, 5.519f, 0, 72) },      // Valkurm Dunes -> Lufaise Meadows
+        { 0x74620011, 24, position_t(458.829f, 7.999f, 5.418f, 0, 0), 103, position_t(420.062f, 0.0f, -199.904f, 0, 87) },      // Lufaise Meadows -> Valkurm Dunes
+        { 0x74620012, 126, position_t(-436.0f, -13.499f, 340.117f, 0, 0), 25, position_t(-118.0f, -32.0f, 219.0f, 0, 3) },      // Qufim Island -> Misareaux Coast
+        { 0x74620013, 25, position_t(-118.968f, -32.075f, 219.996f, 0, 0), 126, position_t(-436.0f, -13.499f, 340.117f, 0, 107) }, // Misareaux Coast -> Qufim Island
+
+        // Spatial Displacements: Misareaux Coast <-> Riverne Site #A01 / #B01 <-> Monarch Linn (CoP)
+        { 0x74620020, 25, position_t(-544.310f, -33.300f, 358.0f, 0, 0), 30, position_t(732.55f, -32.5f, -506.544f, 0, 90) },      // Misareaux -> Riverne #A01
+        { 0x74620021, 25, position_t(-544.310f, -33.300f, 358.0f, 0, 0), 29, position_t(729.749f, -20.319f, 407.153f, 0, 90) },    // Misareaux -> Riverne #B01
+        { 0x74620022, 30, position_t(736.210f, -35.180f, -501.400f, 0, 0), 25, position_t(-538.526f, -29.5f, 359.219f, 0, 255) },  // Riverne #A01 -> Misareaux
+        { 0x74620023, 29, position_t(732.750f, -22.180f, 411.960f, 0, 0), 25, position_t(-538.526f, -29.5f, 359.219f, 0, 255) },   // Riverne #B01 -> Misareaux
+        { 0x74620024, 30, position_t(-503.950f, -11.180f, -381.930f, 0, 0), 31, position_t(12.527f, 0.345f, -539.602f, 0, 127) },  // Riverne #A01 -> Monarch Linn
+        { 0x74620025, 29, position_t(-536.860f, -23.180f, 500.0f, 0, 0), 31, position_t(12.527f, 0.345f, -539.602f, 0, 127) },     // Riverne #B01 -> Monarch Linn
+        { 0x74620026, 31, position_t(18.934f, -2.0f, -539.898f, 0, 0), 30, position_t(-508.582f, -8.471f, -387.670f, 0, 92) },     // Monarch Linn -> Riverne #A01
+        { 0x74620027, 31, position_t(18.934f, -2.0f, -539.898f, 0, 0), 29, position_t(-533.690f, -20.5f, 503.656f, 0, 224) },      // Monarch Linn -> Riverne #B01
+        { 0x74620028, 31, position_t(-19.684f, -2.0f, 618.993f, 0, 0), 25, position_t(-538.526f, -29.5f, 359.219f, 0, 255) },      // Monarch Linn SD_Exit -> Misareaux
+
+        // Shattered Telepoints & Hall of Transference <-> Promyvion (CoP)
+        { 0x74620030, 102, position_t(340.0f, 19.104f, -60.0f, 0, 0), 14, position_t(-266.76f, -0.635f, 280.058f, 0, 0) },         // La Theine -> HoT (Holla)
+        { 0x74620031, 14, position_t(-278.5f, -2.5f, 280.5f, 0, 0), 102, position_t(340.082f, 19.103f, -59.979f, 0, 127) },        // HoT (Holla) -> La Theine
+        { 0x74620032, 108, position_t(140.0f, 19.104f, 220.0f, 0, 0), 14, position_t(-267.194f, -40.634f, -280.019f, 0, 0) },      // Konschtat -> HoT (Dem)
+        { 0x74620033, 14, position_t(-279.5f, -42.5f, -279.5f, 0, 0), 108, position_t(139.974f, 19.103f, 219.989f, 0, 128) },      // HoT (Dem) -> Konschtat
+        { 0x74620034, 117, position_t(180.0f, 35.150f, 260.0f, 0, 0), 14, position_t(280.066f, -80.635f, -67.096f, 0, 191) },      // Tahrongi -> HoT (Mea)
+        { 0x74620035, 14, position_t(279.5f, -82.0f, -78.5f, 0, 0), 117, position_t(179.92f, 35.15f, 260.137f, 0, 64) },           // HoT (Mea) -> Tahrongi
+
+        { 0x74620036, 14, position_t(-216.449f, -8.635f, 280.0f, 0, 0), 16, position_t(92.033f, 0.0f, 80.380f, 0, 255) },          // HoT -> Promyvion-Holla
+        { 0x74620037, 16, position_t(80.0f, 0.0f, 80.0f, 0, 0), 14, position_t(-225.682f, -6.459f, 280.002f, 0, 128) },            // Promyvion-Holla -> HoT
+        { 0x74620038, 14, position_t(-216.449f, -48.635f, -280.0f, 0, 0), 18, position_t(185.891f, 0.0f, -52.331f, 0, 128) },      // HoT -> Promyvion-Dem
+        { 0x74620039, 18, position_t(160.0f, 0.0f, -80.0f, 0, 0), 14, position_t(-226.193f, -46.459f, -280.046f, 0, 127) },        // Promyvion-Dem -> HoT
+        { 0x7462003A, 14, position_t(280.0f, -88.659f, -16.450f, 0, 0), 20, position_t(-93.268f, 0.0f, 170.749f, 0, 162) },        // HoT -> Promyvion-Mea
+        { 0x7462003B, 20, position_t(-120.0f, 0.0f, 200.0f, 0, 0), 14, position_t(279.988f, -86.459f, -25.994f, 0, 63) },          // Promyvion-Mea -> HoT
+        { 0x7462003C, 9, position_t(-380.0f, 46.074f, 330.5f, 0, 0), 22, position_t(-14.744f, 0.036f, -119.736f, 0, 1) },          // Pso'Xja -> Promyvion-Vahzl
+        { 0x7462003D, 22, position_t(0.0f, 0.0f, -120.0f, 0, 0), 9, position_t(-379.947f, 48.045f, 334.059f, 0, 192) },            // Promyvion-Vahzl -> Pso'Xja
+
+        // Spire Radiant Aureole exits
+        { 0x74620040, 17, position_t(0.044f, -119.249f, 360.028f, 0, 0), 102, position_t(340.082f, 19.103f, -59.979f, 0, 127) },   // Spire of Holla -> La Theine
+        { 0x74620041, 19, position_t(-0.074f, -119.249f, -359.984f, 0, 0), 108, position_t(139.974f, 19.103f, 219.989f, 0, 128) }, // Spire of Dem -> Konschtat
+        { 0x74620042, 21, position_t(0.062f, -119.249f, -359.975f, 0, 0), 117, position_t(179.92f, 35.15f, 260.137f, 0, 64) },     // Spire of Mea -> Tahrongi
+        { 0x74620043, 23, position_t(-0.074f, -119.249f, -359.957f, 0, 0), 9, position_t(-379.947f, 48.045f, 334.059f, 0, 192) },  // Spire of Vahzl -> Pso'Xja
+
+        // Pso'Xja bottom-of-tower escape pads -> Beaucedine Glacier
+        { 0x74620050, 9, position_t(-20.0f, 29.5f, -22.0f, 0, 0), 111, position_t(-20.0f, -60.250f, -60.0f, 0, 63) },              // Pso'Xja H-8 -> Beaucedine
+        { 0x74620051, 9, position_t(340.0f, 29.5f, -18.0f, 0, 0), 111, position_t(260.0f, -0.25f, -20.0f, 0, 254) },               // Pso'Xja J-8 -> Beaucedine
+        { 0x74620052, 9, position_t(98.0f, 45.0f, -300.0f, 0, 0), 111, position_t(60.0f, -0.250f, -340.0f, 0, 190) },              // Pso'Xja H-10 -> Beaucedine
+        { 0x74620053, 9, position_t(-382.0f, 29.0f, 260.0f, 0, 0), 111, position_t(-340.0f, -100.250f, 140.0f, 0, 63) },           // Pso'Xja F-7 -> Beaucedine
+        { 0x74620054, 9, position_t(-300.0f, 45.0f, -178.0f, 0, 0), 111, position_t(-180.0f, -40.25f, -220.0f, 0, 0) },            // Pso'Xja G-9 -> Beaucedine
+        { 0x74620055, 9, position_t(301.8f, 45.0f, 260.0f, 0, 0), 111, position_t(100.0f, -20.25f, 140.0f, 0, 64) },               // Pso'Xja I-7 -> Beaucedine
+
+        // Aht Urhgan (ToAU) ferries: Mhaura <-> Aht Urhgan Whitegate <-> Nashmau (in lieu of waiting on boats)
+        { 0x74620060, 249, position_t(14.960f, -3.430f, 18.423f, 0, 0), 50, position_t(-11.0f, 2.0f, -142.0f, 0, 192) },           // Mhaura -> Whitegate
+        { 0x74620061, 50, position_t(-11.0f, 2.0f, -142.0f, 0, 0), 249, position_t(14.960f, -3.430f, 18.423f, 0, 192) },           // Whitegate -> Mhaura
+        { 0x74620062, 50, position_t(11.0f, 2.0f, 142.0f, 0, 0), 53, position_t(11.0f, 2.0f, -102.0f, 0, 128) },                   // Whitegate -> Nashmau
+        { 0x74620063, 53, position_t(11.0f, 2.0f, -102.0f, 0, 0), 50, position_t(11.0f, 2.0f, 142.0f, 0, 64) },                    // Nashmau -> Whitegate
+
+        // Aht Urhgan (ToAU) city warp NPCs -> Whitegate (+ Shihu-Danhu return from Al Zahbi -> Ru'Lude Gardens)
+        { 0x74620064, 230, position_t(116.0f, 0.1f, 84.0f, 0, 0), 50, position_t(27.424f, -6.0f, -123.792f, 0, 192) },             // Southern San d'Oria (Amutiyaal) -> Whitegate
+        { 0x74620065, 236, position_t(116.080f, 7.372f, -31.820f, 0, 0), 50, position_t(27.424f, -6.0f, -123.792f, 0, 192) },      // Port Bastok (Alib-Mufalib) -> Whitegate
+        { 0x74620066, 241, position_t(-25.655f, 1.749f, -60.651f, 0, 0), 50, position_t(27.424f, -6.0f, -123.792f, 0, 192) },      // Windurst Woods (Ibwam) -> Whitegate
+        { 0x74620067, 244, position_t(-82.0f, 0.1f, 160.0f, 0, 0), 50, position_t(27.424f, -6.0f, -123.792f, 0, 192) },            // Upper Jeuno (Ajithaam) -> Whitegate
+        { 0x74620068, 48, position_t(62.768f, -1.98f, -51.299f, 0, 0), 243, position_t(-1.015f, 8.999f, -52.962f, 0, 192) },       // Al Zahbi (Shihu-Danhu) -> Ru'Lude Gardens
     };
     return transports;
 }
@@ -2164,14 +2279,9 @@ void ensureGraph()
     });
     // clang-format on
 
-    for (auto& [zoneId, edges] : g_graph)
-    {
-        for (auto& edge : edges)
-        {
-            edge.arrivalIsland = routeIsland(edge.destinationZoneId, edge.arrivalIsland);
-        }
-    }
-
+    // Keep each edge's true navmesh arrivalIsland (never fold isolated islands to 0,
+    // since 0 means "unknown/no navmesh" and would falsely join gated/cliff islands
+    // to every zone line).
     g_graphBuilt = true;
 
     // Walking legs: what's known from last time, the rest queued for measuring.
@@ -2238,7 +2348,7 @@ auto reachableZones(uint16 from, uint8 maxHops, const position_t* start = nullpt
         return a.walk > b.walk;
     };
 
-    const uint32 startIsland = start ? routeIsland(from, islandAt(from, *start)) : 0;
+    const uint32 startIsland = start ? islandAt(from, *start) : 0;
 
     std::unordered_map<uint16, Reach> reached;
     std::unordered_set<int64>         settled;
@@ -2905,8 +3015,8 @@ auto GetBotRouteNextLineToSpot(xi::ZoneId fromZone, xi::ZoneId toZone, const pos
         return a.walk > b.walk;
     };
 
-    const uint32 spotIsland  = routeIsland(to, islandAt(to, spot));
-    const uint32 startIsland = start ? routeIsland(from, islandAt(from, *start)) : 0;
+    const uint32 spotIsland  = islandAt(to, spot);
+    const uint32 startIsland = start ? islandAt(from, *start) : 0;
 
     std::unordered_set<int64>                                       settled;
     std::priority_queue<Node, std::vector<Node>, decltype(cheaper)> open(cheaper);
@@ -3139,7 +3249,7 @@ auto GetBotHuntSpot(xi::ZoneId zoneId, uint8 level, uint8 partySize, const std::
     }
 
     // Only the part of the zone it's in (when it's known where it is).
-    const uint32 here = nearPos ? routeIsland(static_cast<uint16>(zoneId), islandAt(static_cast<uint16>(zoneId), *nearPos)) : 0;
+    const uint32 here = nearPos ? islandAt(static_cast<uint16>(zoneId), *nearPos) : 0;
 
     std::vector<const HuntMob*> suitable;
     std::vector<const HuntMob*> threats;
@@ -3340,7 +3450,16 @@ auto GetBotSocialSpots(xi::ZoneId zoneId) -> std::vector<BotSocialSpot>
         const auto* tag = reinterpret_cast<const char*>(&line->zoneLineId);
         if (tag[0] == 'z' && tag[1] == 'm' && (tag[2] == 'r' || tag[2] == 's'))
         {
-            result.push_back({ "mog", line->originPos });
+            position_t mogPos = line->originPos;
+            if (auto* navMesh = PZone->navMesh())
+            {
+                if (const auto onMesh = navMesh->findClosestValidPoint(line->originPos);
+                    onMesh && distance(*onMesh, line->originPos, true) <= 20.0f && std::abs(onMesh->y - line->originPos.y) <= 8.0f)
+                {
+                    mogPos = *onMesh;
+                }
+            }
+            result.push_back({ "mog", mogPos });
         }
     }
 

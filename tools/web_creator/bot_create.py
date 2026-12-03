@@ -158,8 +158,8 @@ def api_my_bots():
                for k in PRESET_ORDER]
     if not sp._signed_in():
         return jsonify(bots=[], limit=sp.BOTS_PER_ACCOUNT, presets=presets, traits=TRAIT_KEYS)
-    bots = sp._with_cursor(lambda cur: sp.sponsored_bots(cur, session['accid']))
-    return jsonify(bots=bots, limit=sp.BOTS_PER_ACCOUNT, presets=presets, traits=TRAIT_KEYS)
+    bots, limit = sp._with_cursor(lambda cur: (sp.sponsored_bots(cur, session['accid']), sp.bot_limit(cur, session['accid'])))
+    return jsonify(bots=bots, limit=limit, presets=presets, traits=TRAIT_KEYS)
 
 
 @bot_create.route('/api/me/bots', methods=['POST'])
@@ -172,8 +172,10 @@ def api_create_bot():
     accid = session['accid']
 
     def queue(cur):
-        if sp.sponsor_count(cur, accid) >= sp.BOTS_PER_ACCOUNT:
-            return 409, {'error': 'You already have %d bots - retire one first.' % sp.BOTS_PER_ACCOUNT}
+        limit = sp.bot_limit(cur, accid)
+        if sp.sponsor_count(cur, accid) >= limit:
+            return 409, {'error': 'You already have %d bots - retire one first%s.' % (
+                limit, '' if limit >= sp.BOTS_HARD_CAP else ', or buy another slot in the shop')}
         cur.execute('SELECT 1 FROM chars WHERE charname = ?', (asked['name'],))
         if cur.fetchone():
             return 409, {'error': 'That name is already taken.'}

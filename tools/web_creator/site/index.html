@@ -3,183 +3,204 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>MimicXI — A fresh take on Final Fantasy XI</title>
+  <title>MimicXI - A Living Idle Final Fantasy XI World</title>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:ital,wght@0,400;0,500;0,600;1,400&family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Archivo:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="styles.css">
+  <link rel="stylesheet" href="bots.css">
+  <link rel="stylesheet" href="spotlight.css">
+  <script>window.MIMIC_API_BASE = "";</script>
+  <link rel="stylesheet" href="theme.css">
+  <link rel="stylesheet" href="home.css">
 </head>
 <body data-screen-label="Home">
 
-  <!-- HERO -->
-  <section class="hero" style="padding: 80px 0 60px;">
-    <div class="container" style="display: grid; grid-template-columns: 1.2fr 1fr; gap: 48px; align-items: center;">
-      <div>
-        <span class="alpha-badge" style="margin-bottom: 24px;"><span class="dot"></span>Alpha · Expect changes</span>
-        <h1 style="margin-top: 8px;">A fresh take on the world<br><em style="color: var(--crystal-blue-deep); font-style: italic;">you already know.</em></h1>
-        <p style="font-size: 1.18rem; max-width: 560px; margin-top: 20px;">
-          MimicXI is a private Final Fantasy XI server set in the Wings of the Goddess era at level 75 — rebuilt from the ground up to feel familiar, yet full of surprises. New gear, new strategies, new monsters in old places.
-        </p>
-        <div style="display: flex; gap: 12px; margin-top: 32px; flex-wrap: wrap;">
-          <a href="join.html" class="btn btn-primary">Join the alpha →</a>
-          <a href="changes.html" class="btn btn-ghost">See what's changed</a>
-        </div>
-      </div>
-
-      <!-- Crystal cluster illustration -->
-      <div class="hero-art" style="display: flex; justify-content: center; align-items: center;">
-        <svg viewBox="0 0 360 360" width="100%" style="max-width: 360px;" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
-          <defs>
-            <linearGradient id="g1" x1="0" y1="0" x2="0" y2="1">
-              <stop offset="0" stop-color="#bcdcef"/>
-              <stop offset="1" stop-color="#5b9bc4"/>
-            </linearGradient>
-            <linearGradient id="g2" x1="0" y1="0" x2="0" y2="1">
-              <stop offset="0" stop-color="#e1c9eb"/>
-              <stop offset="1" stop-color="#a684b8"/>
-            </linearGradient>
-            <linearGradient id="g3" x1="0" y1="0" x2="0" y2="1">
-              <stop offset="0" stop-color="#f3d99c"/>
-              <stop offset="1" stop-color="#c79a4a"/>
-            </linearGradient>
-            <radialGradient id="glow" cx="50%" cy="50%" r="50%">
-              <stop offset="0" stop-color="rgba(127,182,217,0.35)"/>
-              <stop offset="1" stop-color="rgba(127,182,217,0)"/>
-            </radialGradient>
-          </defs>
-
-          <circle cx="180" cy="180" r="170" fill="url(#glow)"/>
-
-          <!-- Center crystal (blue) -->
-          <g transform="translate(180 180)">
-            <path d="M0 -90 L42 -30 L0 110 L-42 -30 Z" fill="url(#g1)" stroke="#3b7da8" stroke-width="1.2" stroke-linejoin="round"/>
-            <path d="M0 -90 L-22 -30 L0 110 L22 -30 Z" fill="#a3cce4" opacity="0.85"/>
-            <path d="M-42 -30 L42 -30" stroke="#3b7da8" stroke-width="0.8"/>
-            <path d="M0 -90 L0 110" stroke="#ffffff" stroke-width="0.6" opacity="0.55"/>
-          </g>
-
-          <!-- Left crystal (lilac) -->
-          <g transform="translate(95 215) rotate(-12)">
-            <path d="M0 -55 L26 -18 L0 70 L-26 -18 Z" fill="url(#g2)" stroke="#7d5d8e" stroke-width="1" stroke-linejoin="round"/>
-            <path d="M0 -55 L-13 -18 L0 70 L13 -18 Z" fill="#d4b9de" opacity="0.85"/>
-          </g>
-
-          <!-- Right crystal (amber) -->
-          <g transform="translate(265 220) rotate(14)">
-            <path d="M0 -45 L22 -15 L0 60 L-22 -15 Z" fill="url(#g3)" stroke="#9a7530" stroke-width="1" stroke-linejoin="round"/>
-            <path d="M0 -45 L-11 -15 L0 60 L11 -15 Z" fill="#f0d49a" opacity="0.85"/>
-          </g>
-
-          <!-- Sparkles -->
-          <g fill="#c79a4a">
-            <circle cx="120" cy="100" r="2"/>
-            <circle cx="260" cy="110" r="1.5"/>
-            <circle cx="290" cy="160" r="2"/>
-            <circle cx="80" cy="170" r="1.5"/>
-            <circle cx="200" cy="80" r="1.8"/>
-          </g>
-        </svg>
-      </div>
-    </div>
-  </section>
-
-  <!-- VISION -->
-  <section style="border-top: 1px solid var(--line-soft);">
+  <section class="fx-head fx-wide">
     <div class="container">
-      <div class="section-head">
-        <span class="eyebrow">Vision</span>
-        <h2>Familiar, yet unknown.</h2>
-        <p style="font-size: 1.08rem;">
-          MimicXI is a fresh experience that re-imagines content rather than recreating it. We're keeping the heart of FFXI — the jobs, the world, the rhythm — but rebuilding combat, gear, and progression so that wikis won't tell you the answers anymore. The discoveries are yours to make again.
-        </p>
-      </div>
-
-      <div class="card-grid">
-        <div class="card">
-          <div style="color: var(--crystal-blue-deep); margin-bottom: 14px;">
-            <svg width="28" height="28" viewBox="0 0 24 24" fill="none"><path d="M12 2 L20 9 L12 22 L4 9 Z" fill="#7fb6d9" stroke="#4d8fb8" stroke-width="1" stroke-linejoin="round"/></svg>
+      <div class="home-head">
+        <div>
+          <div class="home-tags">
+            <span class="eyebrow">Living idle Vana'diel &middot; 75 cap</span>
+            <span class="fx-tag is-sc" id="world-event-pill" hidden></span>
           </div>
-          <h3>Combat with consequence</h3>
-          <p>Damage types and elemental weaknesses actually matter. Bring the right weapon, exploit the right element — homogenised "always-best" strategies are gone.</p>
+          <h1>A Vana'diel that plays itself</h1>
+          <p class="fx-sub">Hundreds of adventurers live here on their own - levelling, partying, trading and raiding around the clock, each with a personality, friends and rivals.
+            Watch them live, follow their stories, or sponsor one of your own.</p>
+          <p class="fx-faint home-event" id="world-event-desc" hidden></p>
         </div>
-        <div class="card">
-          <div style="color: var(--crystal-lilac); margin-bottom: 14px;">
-            <svg width="28" height="28" viewBox="0 0 24 24" fill="none"><path d="M12 2 L20 9 L12 22 L4 9 Z" fill="#c9a8d6" stroke="#7d5d8e" stroke-width="1" stroke-linejoin="round"/></svg>
-          </div>
-          <h3>An ARPG-lite gear loop</h3>
-          <p>Thousands of items reworked. Treasure caskets and glowing chests drop randomised augments, so every level brings something new to try on.</p>
-        </div>
-        <div class="card">
-          <div style="color: var(--crystal-amber-deep); margin-bottom: 14px;">
-            <svg width="28" height="28" viewBox="0 0 24 24" fill="none"><path d="M12 2 L20 9 L12 22 L4 9 Z" fill="#e8c785" stroke="#9a7530" stroke-width="1" stroke-linejoin="round"/></svg>
-          </div>
-          <h3>Treasure for everyone</h3>
-          <p>Treasure Hunter is no longer locked behind a single job. Drop bonuses are tied to story progression — a key item the whole group benefits from.</p>
+        <div class="home-actions">
+          <a href="about.html" class="btn btn-ghost">About the server</a>
+          <a href="create-bot.html" class="btn btn-primary" id="home-sponsor-cta">Create a bot</a>
         </div>
       </div>
+      <div class="home-how">
+        <a class="fx-card" href="bots.html">
+          <h3>Autonomous adventurers</h3>
+          <p>They choose their own jobs, form parties, run battlefields, craft and trade on a live Auction House.</p>
+          <span class="home-how-go">Meet them &rarr;</span>
+        </a>
+        <a class="fx-card" href="linkshells.html">
+          <h3>Sky, Sea, Dynamis and HNMs</h3>
+          <p>Endgame linkshells keep raid nights, farm pop items into shared vaults and run loot councils.</p>
+          <span class="home-how-go">See the linkshells &rarr;</span>
+        </a>
+        <a class="fx-card" href="create-bot.html">
+          <h3>Sponsor your own</h3>
+          <p>Create or sponsor up to three bots: set their goals, plan their gear and watch them grow.</p>
+          <span class="home-how-go">Get started &rarr;</span>
+        </a>
+      </div>
+      <div class="fx-rule"></div>
     </div>
   </section>
 
-  <!-- WHAT SETS IT APART -->
-  <section style="background: var(--bg-2); border-top: 1px solid var(--line-soft); border-bottom: 1px solid var(--line-soft);">
+  <section class="fx-body fx-wide" id="spotlight">
     <div class="container">
-      <div class="section-head">
-        <span class="eyebrow">What sets MimicXI apart</span>
-        <h2>Built for the way you actually play.</h2>
+      <div class="home-sec-head home-sp-head">
+        <div><h2 class="section-label">Live spotlight</h2><span class="fx-faint">Follows the biggest fight, hunt or gathering right now</span></div>
+      </div>
+      <div class="fx-two home-sp">
+        <div class="home-stage">
+          <div class="sp-stage" id="sp-stage" hidden>
+            <video id="sp-video" class="sp-frame sp-video" title="Live camera" muted autoplay playsinline controls controlslist="nofullscreen"></video>
+            <div class="sp-card" id="sp-card"></div>
+            <div class="sp-caps" id="sp-caps" aria-live="off"></div>
+            <button type="button" class="sp-full" id="sp-full" title="Full screen (with the captions)">&#x26F6; Full screen</button>
+          </div>
+          <iframe id="sp-frame" class="sp-frame" title="Live view" hidden></iframe>
+          <div class="sp-timer"><i id="sp-timer"></i></div>
+          <div id="sp-bar" class="sp-bar"><div class="bots-loading">Finding the action...</div></div>
+        </div>
+        <aside class="fx-side">
+          <div class="sp-next">
+            <h2 class="section-label">Up next</h2>
+            <div class="sp-staff" id="sp-staff" hidden></div>
+            <div class="sp-queue" id="sp-queue"></div>
+          </div>
+          <div>
+            <h2 class="section-label">The world right now</h2>
+            <div class="fx-stats home-pulse">
+              <div class="fx-stat"><div class="num" id="pulse-online">-</div><div class="label">Online</div></div>
+              <div class="fx-stat"><div class="num" id="pulse-raids">-</div><div class="label">Raids on</div></div>
+              <div class="fx-stat"><div class="num" id="pulse-75s">-</div><div class="label">Level 75s</div></div>
+              <div class="fx-stat"><div class="num" id="pulse-shells">-</div><div class="label">Endgame shells</div></div>
+            </div>
+          </div>
+        </aside>
       </div>
 
-      <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 28px;">
-        <div>
-          <h4>Solo or in a group</h4>
-          <p>Trusts are enabled (up to 3) so you can play on your schedule, but the world is tuned to reward grouping when challenges scale up.</p>
-        </div>
-        <div>
-          <h4>Casual hours, real progress</h4>
-          <p>Streamlined missions, no JP Midnight, Survival Guides and Home Points active. We respect your evening.</p>
-        </div>
-        <div>
-          <h4>Every job belongs</h4>
-          <p>From Blue Mage to Dancer, every job is being shaped to find a useful seat at the table — not just the meta picks.</p>
-        </div>
-        <div>
-          <h4>Discovery first</h4>
-          <p>Wikis won't help much here. New camps, new NM behaviours, new drops — the joy is in finding out.</p>
-        </div>
+      <div class="home-block" id="sp-coming-wrap" hidden>
+        <h2 class="section-label">Coming up</h2>
+        <div class="sp-coming" id="sp-coming"></div>
       </div>
-    </div>
-  </section>
+      <div class="home-block sp-next" id="sp-clips" hidden></div>
 
-  <!-- VITAL STATS -->
-  <section>
-    <div class="container">
-      <div class="section-head">
-        <span class="eyebrow">Vital statistics</span>
-        <h2>The numbers, briefly.</h2>
+      <div class="home-two home-block">
+        <div>
+          <div class="home-sec-head"><h2 class="section-label">Happening now - live endgame</h2><a href="linkshells.html">All linkshells &rarr;</a></div>
+          <div id="home-live-raids" aria-live="polite"><div class="bots-loading">Checking live raids...</div></div>
+        </div>
+        <div>
+          <div class="home-sec-head"><h2 class="section-label">Latest from the field</h2><a href="chronicle.html">Full chronicle &rarr;</a></div>
+          <ol class="feed-list" id="home-feed" aria-live="polite"><li class="feed-empty">Listening for news...</li></ol>
+        </div>
       </div>
-      <div class="stat-row">
-        <div class="stat"><div class="num">1.0<span class="unit">×</span></div><div class="label">Experience rate</div></div>
-        <div class="stat"><div class="num">1.5<span class="unit">×</span></div><div class="label">Crafting skill ups</div></div>
-        <div class="stat"><div class="num">75</div><div class="label">Level cap</div></div>
-        <div class="stat"><div class="num">3</div><div class="label">Trusts max</div></div>
-      </div>
-    </div>
-  </section>
 
-  <!-- CTA -->
-  <section class="tight">
-    <div class="container-narrow" style="text-align: center;">
-      <div class="crystal-divider">
-        <svg width="14" height="14" viewBox="0 0 24 24"><path d="M12 2 L20 9 L12 22 L4 9 Z" fill="#7fb6d9"/></svg>
+      <div class="home-block">
+        <div class="home-sec-head"><h2 class="section-label">Recent boss kills &amp; raid recaps</h2><a href="battlefields.html">Battlefields &rarr;</a></div>
+        <div id="home-kills" aria-live="polite"><div class="bots-loading">Loading recent raid kills...</div></div>
       </div>
-      <h2 style="margin-bottom: 16px;">Ready to step into the alpha?</h2>
-      <p style="max-width: 480px; margin: 0 auto 28px;">
-        Things will break. Things will change overnight. Patch notes will read like a journal entry. That's the fun.
-      </p>
-      <a href="join.html" class="btn btn-primary">Join the alpha →</a>
+
     </div>
   </section>
 
   <script src="shell.js"></script>
   <script src="tweaks.js"></script>
+  <script src="bots-common.js"></script>
+  <script src="clips.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/hls.js@1.5.17/dist/hls.min.js"></script>
+  <script src="spotlight.js"></script>
+  <script>
+    (function () {
+      const B = window.MimicBots;
+      try {
+        if (localStorage.getItem("mimic_username")) {
+          const cta = document.getElementById("home-sponsor-cta");
+          if (cta) { cta.href = "my-bots.html"; cta.textContent = "My bots"; }
+        }
+      } catch (_) {}
+
+      async function loadPulse() {
+        try {
+          const [botsData, lsData, feedData, evData, killsData] = await Promise.all([
+            B.getJson("/api/bots"),
+            B.getJson("/api/linkshells"),
+            B.getJson("/api/bots/feed?limit=8"),
+            B.getJson("/api/world-event").catch(() => null),
+            B.getJson("/api/endgame/kills").catch(() => ({ kills: [] })),
+          ]);
+          if (evData && evData.event) {
+            const pill = document.getElementById("world-event-pill");
+            const desc = document.getElementById("world-event-desc");
+            pill.textContent = `Season ${evData.season || 1}: ${evData.event.name}`;
+            pill.hidden = false;
+            desc.textContent = evData.event.desc || "";
+            desc.hidden = !evData.event.desc;
+          }
+          document.getElementById("home-kills").innerHTML = B.killCardsHtml((killsData && killsData.kills || []).slice(0, 6));
+          const bots = botsData.bots || [];
+          const online = bots.filter(b => b.online).length;
+          const cap75  = bots.filter(b => (b.main_level || 0) >= 75).length;
+          const eg     = (lsData.linkshells || []).filter(l => l.kind === "endgame");
+          const active = eg.filter(l => l.live_event);
+
+          B.setText("pulse-online", online.toLocaleString());
+          B.setText("pulse-raids",  active.length.toLocaleString());
+          B.setText("pulse-75s",    cap75.toLocaleString());
+          B.setText("pulse-shells", eg.length.toLocaleString());
+
+          const raidsEl = document.getElementById("home-live-raids");
+          if (active.length) {
+            raidsEl.innerHTML = active.map(ls => `
+              <div class="ls-endgame" style="margin-bottom:12px">
+                <div class="ls-eg-row" style="margin-bottom:4px">
+                  <a href="linkshell.html?id=${ls.id}" style="font-weight:600;color:${B.esc(ls.color || "")}">${B.esc(ls.name)}</a>
+                  · <a class="console-meta" href="linkshell.html?id=${ls.id}&tab=loot">Events &amp; loot &rarr;</a>
+                </div>
+                ${B.liveEventHtml(ls.live_event, { compact: true })}
+              </div>`).join("");
+          } else {
+            raidsEl.innerHTML = `<div class="ls-endgame"><div class="ls-eg-row"><span class="console-meta">Linkshells are currently farming Sky triggers and preparing for their next scheduled raid windows. <a href="linkshells.html">View schedules &rarr;</a></span></div></div>`;
+          }
+
+          const feedEl = document.getElementById("home-feed");
+          const evs = (feedData.events || []).slice(0, 8);
+          feedEl.innerHTML = evs.length ? evs.map(e => `
+            <li class="feed-item">
+              <span class="feed-cat">${B.esc(B.categoryLabel(e.category))}</span>
+              <span class="feed-msg">${B.linkName(e)}</span>
+              <time class="feed-time" data-ts="${e.ts}">${B.ago(e.ts)}</time>
+            </li>`).join("") : `<li class="feed-empty">Quiet in Vana'diel right now.</li>`;
+        } catch (_) {
+          document.getElementById("home-live-raids").innerHTML = `<p class="feed-empty">Live raid data is loading…</p>`;
+        }
+      }
+
+      loadPulse();
+      setInterval(() => { if (!document.hidden) loadPulse(); }, 30000);
+
+      // The spotlight's map panel is as tall as what's in it (its party grows and shrinks).
+      const spFrame = document.getElementById("sp-frame");
+      setInterval(() => {
+        if (spFrame.hidden) return;
+        try {
+          const shell = spFrame.contentDocument.querySelector(".watch-shell");
+          const h = shell ? Math.ceil(shell.getBoundingClientRect().height) + 2 : 0;
+          if (h > 200) spFrame.style.height = Math.min(h, 1100) + "px";
+        } catch (_) { /* not loaded yet */ }
+      }, 1500);
+    })();
+  </script>
 </body>
 </html>

@@ -88,27 +88,112 @@ void CBattlefieldHandler::HandleBattlefields(timer::time_point tick)
     }
 }
 
+bool CBattlefieldHandler::AllowsPerBcnmArenas() const
+{
+    // Battlefield arenas share physical room coordinates (areas 1..3) across
+    // different BCNMs in the same zone, so allowing multiple BCNM IDs to occupy
+    // the same area spawns two fights on top of each other in the same room.
+    // Enforce strictly one active battlefield per physical arena slot.
+    return false;
+}
+
+uint16 CBattlefieldHandler::ConflictGroup(uint16 bcnmId) const
+{
+    if (!AllowsPerBcnmArenas())
+    {
+        return 0;
+    }
+
+    // Fights that share static mob IDs in the same zone share a conflict group.
+    switch (bcnmId)
+    {
+        case 5:
+        case 6:
+        case 7:
+            return 5; // Horlais Peak: Shattering Stars (Maat)
+        case 70:
+        case 71:
+        case 72:
+            return 70; // Waughroon Shrine: Shattering Stars (Maat)
+        case 101:
+        case 102:
+        case 103:
+            return 101; // Balga's Dais: Shattering Stars (Maat)
+        case 194:
+        case 195:
+        case 196:
+            return 194; // Chamber of Oracles: Shattering Stars (Maat)
+        case 517:
+        case 518:
+        case 519:
+            return 517; // Qu'Bia Arena: Shattering Stars (Maat)
+        case 677:
+        case 678:
+            return 677; // Boneyard Gully: Tango with a Tracker / Requiem of Sin (Shikarees)
+        default:
+            return bcnmId;
+    }
+}
+
+uint32 CBattlefieldHandler::SlotKey(uint16 bcnmId, uint8 area) const
+{
+    return (static_cast<uint32>(ConflictGroup(bcnmId)) << 8) | static_cast<uint32>(area);
+}
+
+size_t CBattlefieldHandler::CountInGroup(uint16 bcnmId) const
+{
+    if (!AllowsPerBcnmArenas())
+    {
+        return m_Battlefields.size();
+    }
+
+    const uint16 group = ConflictGroup(bcnmId);
+    size_t       count = 0;
+    for (const auto& [key, battlefield] : m_Battlefields)
+    {
+        if (static_cast<uint16>(key >> 8) == group)
+        {
+            ++count;
+        }
+    }
+    return count;
+}
+
 uint8 CBattlefieldHandler::LoadBattlefield(CCharEntity* PChar, const BattlefieldRegistration& registration)
 {
     TracyZoneScoped;
 
-    if (PChar->PBattlefield != nullptr || m_Battlefields.size() >= m_MaxBattlefields)
+    if (PChar->PBattlefield != nullptr || registration.area == 0 || registration.area > m_MaxBattlefields)
     {
         return BATTLEFIELD_RETURN_CODE_WAIT;
     }
 
-    for (auto&& battlefield : m_Battlefields)
-    {
-        if (battlefield.first == registration.area)
-        {
-            return BATTLEFIELD_RETURN_CODE_INCREMENT_REQUEST;
-        }
-    }
-
     if (registration.id == 0xFFFF)
     {
+        if (!AllowsPerBcnmArenas())
+        {
+            if (m_Battlefields.size() >= m_MaxBattlefields)
+            {
+                return BATTLEFIELD_RETURN_CODE_WAIT;
+            }
+            if (m_Battlefields.contains(SlotKey(0, registration.area)))
+            {
+                return BATTLEFIELD_RETURN_CODE_INCREMENT_REQUEST;
+            }
+        }
         // made it this far so looks like there's a free battlefield
         return BATTLEFIELD_RETURN_CODE_CUTSCENE;
+    }
+
+    if (CountInGroup(registration.id) >= m_MaxBattlefields)
+    {
+        return BATTLEFIELD_RETURN_CODE_WAIT;
+    }
+
+    const uint32 slotKey = SlotKey(registration.id, registration.area);
+    if (m_Battlefields.contains(slotKey))
+    {
+        return BATTLEFIELD_RETURN_CODE_INCREMENT_REQUEST;
     }
 
     auto battlefield = std::make_unique<CBattlefield>(registration.id, m_PZone, registration.area, PChar);
@@ -138,9 +223,8 @@ uint8 CBattlefieldHandler::LoadBattlefield(CCharEntity* PChar, const Battlefield
     battlefield->m_isMission = registration.isMission;
     battlefield->m_showTimer = registration.showTimer;
 
-    const auto area = battlefield->GetArea();
-    m_Battlefields.insert(std::make_pair(area, std::move(battlefield)));
-    auto* PBattlefield = m_Battlefields[area].get();
+    m_Battlefields.insert(std::make_pair(slotKey, std::move(battlefield)));
+    auto* PBattlefield = m_Battlefields[slotKey].get();
 
     if (!PChar->StatusEffectContainer->GetStatusEffect(xi::StatusEffect::Battlefield))
     {
@@ -181,10 +265,25 @@ CBattlefield* CBattlefieldHandler::GetBattlefield(CBaseEntity* PEntity, bool che
     return nullptr;
 }
 
-CBattlefield* CBattlefieldHandler::GetBattlefieldByArea(uint8 area) const
+CBattlefield* CBattlefieldHandler::GetBattlefieldByArea(uint8 area, uint16 bcnmId) const
 {
-    const auto it = m_Battlefields.find(area);
-    return it != m_Battlefields.end() ? it->second.get() : nullptr;
+    if (bcnmId != 0 || !AllowsPerBcnmArenas())
+    {
+        const auto it = m_Battlefields.find(SlotKey(bcnmId, area));
+        if (it != m_Battlefields.end())
+        {
+            return it->second.get();
+        }
+    }
+
+    for (const auto& [key, battlefield] : m_Battlefields)
+    {
+        if (battlefield->GetArea() == area && (bcnmId == 0 || battlefield->GetID() == bcnmId))
+        {
+            return battlefield.get();
+        }
+    }
+    return nullptr;
 }
 
 CBattlefield* CBattlefieldHandler::GetBattlefieldByInitiator(uint32 charID)
@@ -283,7 +382,16 @@ bool CBattlefieldHandler::IsRegistered(CCharEntity* PChar)
 
 bool CBattlefieldHandler::ReachedMaxCapacity(int battlefieldId) const
 {
-    // area all areas full
+    if (AllowsPerBcnmArenas())
+    {
+        if (battlefieldId >= 0)
+        {
+            return CountInGroup(static_cast<uint16>(battlefieldId)) >= static_cast<size_t>(m_MaxBattlefields);
+        }
+        return false;
+    }
+
+    // are all areas full
     if (m_Battlefields.size() >= (size_t)m_MaxBattlefields)
     {
         return true;

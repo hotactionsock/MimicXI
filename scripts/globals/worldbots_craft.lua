@@ -604,6 +604,14 @@ local function pickRecipe(bot, charId, skillId, skills, held, sources, money, wi
         for itemId, qty in pairs(needs) do
             local have   = held[itemId] or 0
             local source = not avoided(charId, 'items', itemId) and sources[itemId] or nil
+            if source == nil and have < qty then
+                if xi.worldbots.gather and xi.worldbots.gather.recordDemand then
+                    xi.worldbots.gather.recordDemand(itemId, qty, 2, skillId)
+                end
+                if xi.worldbots.fish and xi.worldbots.fish.recordDemand then
+                    xi.worldbots.fish.recordDemand(itemId, qty, 2)
+                end
+            end
             local can    = math.floor((have + (source and source.stock or 0)) / qty)
             batch = math.min(batch, can)
         end
@@ -772,6 +780,59 @@ local function planSession(bot, charId, state, now, zoneId, reliable)
                 end
             end
             pick = { recipe = recipe, batch = 1, cost = cost, skillId = top, order = order }
+        end
+    end
+
+    -- Raid supply restock: skilled crafters (40+) top up low-stock endgame consumables
+    -- on the Auction House (Silent Oil, Prism Powder, raid food, Shihei).
+    local mainLv = skills[craftIndex(main)] and math.floor(skills[craftIndex(main)].level) or 0
+    local raidSupplyChance = xi.worldbots.events and xi.worldbots.events.mod and xi.worldbots.events.mod('raidSupplyChance', 0.35) or 0.35
+    if pick == nil and mainLv >= 40 and FindBotRecipes and GetBotAuctionMarket and math.random() < raidSupplyChance then
+        local RAID_SUPPLIES = {
+            xi.item.SILENT_OIL, xi.item.PRISM_POWDER, xi.item.SOLE_SUSHI,
+            xi.item.MEAT_MITHKABOB, xi.item.TAVNAZIAN_TACO, xi.item.SHIHEI,
+        }
+        local needSet = {}
+        for _, sid in ipairs(RAID_SUPPLIES) do
+            if sid and sid > 0 then
+                local mkt = GetBotAuctionMarket(0, sid, true)
+                if (mkt and mkt.stock or 0) < 4 then
+                    needSet[sid] = true
+                end
+            end
+        end
+        if next(needSet) ~= nil then
+            local idx = craftIndex(main)
+            for _, recipe in ipairs(FindBotRecipes(idx, 1, mainLv) or {}) do
+                if needSet[recipe.result] and not avoided(charId, 'recipes', recipe.id) then
+                    local ok, perCost = true, 0
+                    for j = 1, 8 do
+                        local req = recipe.levels and recipe.levels[j] or 0
+                        if req > 0 and (skills[j] == nil or math.floor(skills[j].level) < req) then
+                            ok = false
+                            break
+                        end
+                    end
+                    if ok then
+                        for itemId, qty in pairs(needsOf(recipe)) do
+                            local missing = math.max(0, qty - (held[itemId] or 0))
+                            if missing > 0 then
+                                local src = not avoided(charId, 'items', itemId) and sources[itemId] or nil
+                                if not src or (src.stock or 0) < missing then
+                                    ok = false
+                                    break
+                                end
+                                perCost = perCost + missing * src.price
+                            end
+                        end
+                    end
+                    if ok and perCost > 0 and perCost <= money then
+                        local batch = math.min(6, math.max(1, math.floor(money / perCost)))
+                        pick = { recipe = recipe, batch = batch, cost = perCost * batch, skillId = main }
+                        break
+                    end
+                end
+            end
         end
     end
 

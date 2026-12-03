@@ -45,6 +45,8 @@ custom/sql/casket_mimic_spawns.sql
 custom/lua/casket_loot_starter_zones.lua
 custom/lua/casket_augment_tiers.lua
 custom/lua/casket_mimic.lua
+# Land kings (Fafnir/Behemoth/Adamantoise) on a pop timer - off, they never spawned (2026-11-27). Times: scripts/globals/worldbots_hnm.lua
+custom/lua/custom_hnm_system.lua
 custom/LQS/lib/LQS.lua
 custom/LQS/questpack
 custom/LQS/commands/

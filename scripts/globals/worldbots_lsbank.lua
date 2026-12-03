@@ -75,6 +75,110 @@ local function gilVar(lsId)
 end
 
 -----------------------------------
+-- Shared Linkshell Pop Vault (Sky triggers, Gems, Stones, Seals)
+-- Server vars:
+--   WB_LSPV_<lsId>_<itemId>   quantity held in the LS vault
+--   WB_LSPVF_<lsId>_<itemId>  charId of last member who farmed/deposited it
+-----------------------------------
+lsbank.SKY_POP_KEYS =
+{
+    'CHUNK_OF_DIORITE', 'FLASK_OF_ROMAEVE_SPRING_WATER', 'CURTANA',
+    'GEM_OF_THE_WEST', 'AUTUMNSTONE',
+    'GEM_OF_THE_NORTH', 'WINTERSTONE',
+    'GEM_OF_THE_EAST', 'SPRINGSTONE',
+    'GEM_OF_THE_SOUTH', 'SUMMERSTONE',
+    'SEAL_OF_BYAKKO', 'SEAL_OF_GENBU', 'SEAL_OF_SEIRYU', 'SEAL_OF_SUZAKU',
+    -- Sea (Al'Taieu / Ru'Hmet / Hu'Xzoi) Jailer pop organs, deeds & virtues
+    'HIGH_QUALITY_EUVHI_ORGAN', 'HIGH_QUALITY_PHUABO_ORGAN', 'HIGH_QUALITY_XZOMIT_ORGAN', 'HIGH_QUALITY_HPEMDE_ORGAN',
+    'DEED_OF_PLACIDITY', 'DEED_OF_MODERATION', 'DEED_OF_SENSIBILITY',
+    'FIRST_VIRTUE', 'SECOND_VIRTUE', 'THIRD_VIRTUE', 'FOURTH_VIRTUE', 'FIFTH_VIRTUE', 'SIXTH_VIRTUE',
+}
+
+local function popVaultVar(lsId, itemId)
+    return string.format('WB_LSPV_%d_%d', lsId, itemId)
+end
+
+local function popFarmerVar(lsId, itemId)
+    return string.format('WB_LSPVF_%d_%d', lsId, itemId)
+end
+
+function lsbank.popVaultCount(lsId, itemId)
+    if lsId == nil or lsId <= 0 or itemId == nil or itemId <= 0 then
+        return 0
+    end
+    return math.max(0, GetServerVariable(popVaultVar(lsId, itemId)))
+end
+
+function lsbank.popVaultAdd(lsId, itemId, qty, bot)
+    qty = qty or 1
+    if lsId == nil or lsId <= 0 or itemId == nil or itemId <= 0 or qty <= 0 then
+        return 0
+    end
+    local count = lsbank.popVaultCount(lsId, itemId) + qty
+    SetServerVariable(popVaultVar(lsId, itemId), count)
+    if bot then
+        SetServerVariable(popFarmerVar(lsId, itemId), bot:getID())
+        local it = GetItemByID(itemId)
+        local name = it and (it:getName():gsub('_', ' ')) or tostring(itemId)
+        xi.worldbots.log.event(bot, xi.worldbots.log.NOTABLE, 'endgame', 'ls_pop_vault_in',
+            string.format('%s deposited %s into the linkshell pop vault (%d held)', bot:getName(), name, count),
+            { ls = lsId, item = itemId, charid = bot:getID(), count = count })
+    end
+    return count
+end
+
+function lsbank.popVaultTake(lsId, itemId, qty, bot)
+    qty = qty or 1
+    local cur = lsbank.popVaultCount(lsId, itemId)
+    if cur < qty then
+        return false
+    end
+    local count = cur - qty
+    SetServerVariable(popVaultVar(lsId, itemId), count)
+    if bot then
+        local it = GetItemByID(itemId)
+        local name = it and (it:getName():gsub('_', ' ')) or tostring(itemId)
+        xi.worldbots.log.event(bot, xi.worldbots.log.DETAIL, 'endgame', 'ls_pop_vault_out',
+            string.format('%s withdrew %s from the linkshell pop vault (%d left)', bot:getName(), name, count),
+            { ls = lsId, item = itemId, charid = bot:getID(), count = count })
+    end
+    return true
+end
+
+-- Auto-deposit any Sky pop items carried by an endgame LS member into their
+-- shared LS Pop Vault (frees the Rare/Ex slot so they can farm another, and
+-- ensures an offline holder never blocks a God or Kirin pop).
+function lsbank.depositSkyPops(bot, charId)
+    if bot == nil or bot:isDead() or bot:isEngaged() then
+        return 0
+    end
+    local lsId = xi.worldbots.linkshell and xi.worldbots.linkshell.endgameOf and xi.worldbots.linkshell.endgameOf(charId) or 0
+    if lsId <= 0 then
+        return 0
+    end
+    -- Don't pull a pop item out of a bot's hand while it's actively running an endgame event that needs it.
+    local activeEv = xi.worldbots.endgame and xi.worldbots.endgame.active and xi.worldbots.endgame.active[lsId]
+    local keepKeys = {}
+    if activeEv and activeEv.members and activeEv.members[charId] and activeEv.def and activeEv.def.pops then
+        for _, k in ipairs(activeEv.def.pops) do
+            keepKeys[k] = true
+        end
+    end
+    local moved = 0
+    for _, key in ipairs(lsbank.SKY_POP_KEYS) do
+        local itemId = not keepKeys[key] and xi.item and xi.item[key]
+        if itemId and bot:getItemCount(itemId) > 0 then
+            local n = bot:getItemCount(itemId)
+            if bot:delItem(itemId, n) then
+                lsbank.popVaultAdd(lsId, itemId, n, bot)
+                moved = moved + n
+            end
+        end
+    end
+    return moved
+end
+
+-----------------------------------
 -- Storage
 -----------------------------------
 
@@ -170,6 +274,28 @@ function lsbank.addGil(lsId, amount)
     end
     SetServerVariable(gilVar(lsId), now + amount)
     return true
+end
+
+-- Sponsors a raid expense (muster stealth, Reraise, food, or travel warp)
+-- from the linkshell bank (WB_LS_<lsId>_GIL) and records it on the Bank ledger.
+-- Returns the actual gil paid by the bank (0 if the bank has no gil).
+function lsbank.fundRaidExpense(lsId, bot, amount, reason)
+    if lsId == nil or lsId <= 0 or amount == nil or amount <= 0 then
+        return 0
+    end
+    local avail = math.max(0, lsbank.gil(lsId))
+    local paid  = math.min(avail, amount)
+    if paid <= 0 then
+        return 0
+    end
+    lsbank.addGil(lsId, -paid)
+    if bot then
+        local lsName = xi.worldbots.linkshell and xi.worldbots.linkshell.name and xi.worldbots.linkshell.name(lsId) or 'the linkshell'
+        xi.worldbots.log.event(bot, xi.worldbots.log.DETAIL, 'linkshell', 'bank_gil',
+            string.format('%s drew %d gil from %s bank for %s', bot:getName(), paid, lsName, reason or 'raid supplies'),
+            { linkshell = lsId, name = lsName, gil = -paid, reason = reason or 'raid' })
+    end
+    return paid
 end
 
 -----------------------------------

@@ -42,6 +42,13 @@ $webProcs = @(Get-CimInstance Win32_Process | Where-Object {
     ($_.Name -like 'python*.exe' -and $_.CommandLine -like '*app.py*' -and
         (($_.ExecutablePath -like "$web*") -or ($_.CommandLine -like '*web_creator*')))
 })
+# (and whatever holds the site's port: the venv's python reports the system
+# interpreter as its path, so the match above missed it - four old copies
+# piled up, the newest unable to bind, 2026-11-27)
+foreach ($owner in @(Get-NetTCPConnection -LocalPort 5000 -State Listen -ErrorAction SilentlyContinue | Select-Object -ExpandProperty OwningProcess -Unique)) {
+    $proc = Get-CimInstance Win32_Process -Filter "ProcessId = $owner" -ErrorAction SilentlyContinue
+    if ($proc -and $proc.CommandLine -like '*app.py*' -and -not ($webProcs | Where-Object { $_.ProcessId -eq $owner })) { $webProcs += $proc }
+}
 foreach ($p in $webProcs) {
     Say "Stopping website process $($p.Name) (pid $($p.ProcessId))"
     Stop-Process -Id $p.ProcessId -Force -ErrorAction SilentlyContinue

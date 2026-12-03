@@ -23,6 +23,7 @@ from linkshells import linkshells as linkshells_blueprint
 from loot_priority import loot_priority as loot_priority_blueprint
 from sponsor_gear import sponsor_gear as sponsor_gear_blueprint
 from hall_of_fame import hall as hall_of_fame_blueprint
+from preseason import preseason as preseason_blueprint
 from chronicle import chronicle as chronicle_blueprint
 from camera import camera as camera_blueprint
 from clips import clips as clips_blueprint
@@ -31,9 +32,15 @@ from funfacts import funfacts as funfacts_blueprint
 from bot_create import bot_create as bot_create_blueprint
 from collections_tab import collections as collections_blueprint
 from away import away as away_blueprint
+from wallet import wallet as wallet_blueprint
+from shop import shop as shop_blueprint
+from friends import friends as friends_blueprint
+from player_ls import player_ls as player_ls_blueprint
 from gear_tab import gear_tab as gear_tab_blueprint
 from bags import bags as bags_blueprint
 from planner import planner as planner_blueprint
+from botstream import botstream as botstream_blueprint, start as start_botstream
+from xim_view import xim_view as xim_view_blueprint
 
 app = Flask(__name__)
 app.register_blueprint(bots_blueprint)  # /bots, /api/bots - world bots and their activity log
@@ -44,6 +51,7 @@ app.register_blueprint(bazaar_module.bazaar)  # /api/bazaar - the augmented baza
 app.register_blueprint(linkshells_blueprint)  # /api/linkshells - bots' social circles (linkshells.py)
 app.register_blueprint(loot_priority_blueprint)  # /api/loot - GM job order for endgame drops (loot_priority.py)
 app.register_blueprint(sponsor_gear_blueprint)  # sponsors' item tags and gear sets (sponsor_gear.py)
+app.register_blueprint(preseason_blueprint)  # /api/bots/preseason - the bots kept for season 1 (preseason.py)
 app.register_blueprint(hall_of_fame_blueprint)  # /api/bots/hall-of-fame - the first bots to each milestone (hall_of_fame.py)
 app.register_blueprint(chronicle_blueprint)  # /api/chronicle - news feed, daily awards, hunt board (chronicle.py)
 app.register_blueprint(camera_blueprint)  # /api/spotlight/camera - the live camera's bot, its director and sponsors' picks (camera.py)
@@ -52,10 +60,17 @@ app.register_blueprint(ticker_blueprint)  # /api/ticker - the site-wide news tic
 app.register_blueprint(funfacts_blueprint)  # /api/fun-facts - light-hearted records: most liked, unluckiest hunters... (funfacts.py)
 app.register_blueprint(bot_create_blueprint)  # /api/me/bots - bots an account creates and sponsors (bot_create.py)
 app.register_blueprint(collections_blueprint)  # /api/bots/<id>/collections - spells needed, battlefields cleared (collections_tab.py)
+app.register_blueprint(friends_blueprint)  # /api/me/friends - mutual friends between accounts, shown by their bots (friends.py)
+app.register_blueprint(player_ls_blueprint)  # /api/me/linkshells - player-founded linkshells (player_ls.py)
+app.register_blueprint(shop_blueprint)  # /api/shop - chests, renames, race changes bought with Shards (shop.py)
+app.register_blueprint(wallet_blueprint)  # /api/me/wallet, /api/bots/<id>/cheer - Shards, Clusters, daily tasks, cheers (wallet.py)
 app.register_blueprint(away_blueprint)  # /api/me/away - the account's bots since its last visit (away.py, my-bots.html)
 app.register_blueprint(gear_tab_blueprint)  # /api/bots/<id>/gear - slot by slot, and where its upgrades come from (gear_tab.py)
 app.register_blueprint(bags_blueprint)  # /api/bots/<id>/bags - space, and what its next clear-out removes (bags.py)
 app.register_blueprint(planner_blueprint)  # /api/bots/<id>/planner - best set per situation from what it owns (planner.py, gear_calc.py)
+app.register_blueprint(botstream_blueprint)  # /api/bots/<id>/stream - a watched bot's live stream, for the 3D viewer (botstream.py)
+start_botstream()
+app.register_blueprint(xim_view_blueprint)  # /xim/ - the 3D live view for sponsors, game data encrypted (xim_view.py)
 
 # Persist session secret key across restarts
 _SECRET_FILE = os.path.join(os.path.dirname(__file__), '.flask_secret')
@@ -2164,4 +2179,10 @@ if __name__ == '__main__':
     storylines.start_daily(get_connection)  # "Today's events": one Claude-written recap per bot per day (storylines.py)
     import upgrade_planner
     upgrade_planner.start()  # bots plan their own gear upgrades - AH buys and farm targets (upgrade_planner.py)
+    import shop
+    shop.start()  # renames and race changes bought for bots that were online: applied once they rest (shop.py)
+    import threading, loot_priority
+    # The zone mobs.yaml loot tables (a few seconds to read): read them now, not on
+    # the first visitor's linkshell Loot tab.
+    threading.Thread(target=loot_priority.yaml_drops, daemon=True, name='yaml-drops').start()
     app.run(debug=False, host='0.0.0.0', port=port)

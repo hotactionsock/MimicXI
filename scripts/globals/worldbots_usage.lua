@@ -64,6 +64,10 @@ local orig = usage.orig
 
 if orig.UseBotAbility then
     UseBotAbility = function(charId, abilityId, ...)
+        local gear = xi.worldbots.gear
+        if gear and gear.beforeAbility then
+            gear.beforeAbility(charId, abilityId) -- (a tank's Enmity+ set for its enmity builders)
+        end
         local ok = orig.UseBotAbility(charId, abilityId, ...)
         if ok then
             count('a', charId, abilityId)
@@ -77,6 +81,10 @@ if orig.CastBotSpell then
         local result = orig.CastBotSpell(charId, spellId, ...)
         if result == CAST_OK then
             count('s', charId, spellId)
+        end
+        local gear = xi.worldbots.gear
+        if gear and gear.afterSpell then
+            gear.afterSpell(charId, spellId, result) -- (Flash: its Enmity+ set once it's started)
         end
         return result
     end

@@ -2,6 +2,7 @@
 -- Area: Kuftal Tunnel
 --   NM: Guivre
 -----------------------------------
+require('scripts/globals/worldbots_hnm')
 ---@type TMobEntity
 local entity = {}
 
@@ -276,7 +277,7 @@ end
 
 entity.onMobDespawn = function(mob)
     xi.mob.updateNMSpawnPoint(mob)
-    mob:setRespawnTime(math.randomInt(64800, 86400)) -- 18 to 24 hours
+    mob:setRespawnTime(xi.worldbots.hnmRespawn('Guivre', math.randomInt(64800, 86400))) -- 18 to 24 hours
 end
 
 return entity

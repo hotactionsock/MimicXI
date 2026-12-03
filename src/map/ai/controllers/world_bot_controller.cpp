@@ -116,19 +116,33 @@ auto CWorldBotController::Tick(const timer::time_point tick) -> Task<void>
             // keeps a bot indistinguishable from a real player's normal pace.
             if (!POwner->PAI->PathFind->PathTo(*wanderTarget_, PATHFLAG_RUN))
             {
-                // Unreachable from here: on a route, try the next corner; else
-                // drop it rather than retry every tick.
-                if (!nextRouteLeg())
-                {
-                    wanderTarget_.reset();
-                    clearRoute();
-                }
+                // Unreachable corner: abort the route cleanly rather than skipping
+                // over the corner and cutting across a cliff or wall to the next one.
+                wanderTarget_.reset();
+                clearRoute();
             }
         }
 
         if (POwner->PAI->PathFind->IsFollowingPath())
         {
+            const position_t prevPos = POwner->loc.p;
             POwner->PAI->PathFind->FollowPath(tick);
+
+            // FollowPath already walks NavPathBuilder's validated navmesh waypoints.
+            // Do NOT clamp via moveAlongSurface() per tick: FFXI city/bridge navmeshes
+            // have micro-seams between tiles/polys (e.g. Southern San d'Oria Mog House,
+            // Whitegate bridges, Port Bastok ramps) where moveAlongSurface traps bots.
+            // Only guard against an impossible sheer vertical leap in a single tick.
+            const float dy  = std::abs(POwner->loc.p.y - prevPos.y);
+            const float dxz = distance(prevPos, POwner->loc.p, true);
+            if (dy > 3.5f && dy > dxz * 1.5f)
+            {
+                POwner->loc.p = prevPos;
+                POwner->PAI->PathFind->Clear();
+                wanderTarget_.reset();
+                clearRoute();
+            }
+
             checkZoneLineArea();
 
             if (!POwner->PAI->PathFind->IsFollowingPath())
@@ -469,7 +483,10 @@ void CWorldBotController::SetWanderTarget(const position_t& dest)
     if (auto route = zone->navMesh()->findRoute(POwner->loc.p, dest); route && !route->empty())
     {
         route_.assign(route->begin(), route->end());
-        route_.push_back(dest); // the exact spot asked for, after the last corner
+        if (distance(route_.back(), dest, true) <= 4.0f && std::abs(route_.back().y - dest.y) <= 2.5f)
+        {
+            route_.push_back(dest); // the exact spot asked for, only if close to the navmesh end
+        }
         routeDest_ = dest;
         nextRouteLeg();
 

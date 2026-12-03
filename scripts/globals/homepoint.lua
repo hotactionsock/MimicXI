@@ -251,12 +251,13 @@ xi.homepoint.destinations = function(player, origin)
 
     local hasKI = player:hasKeyItem(xi.ki.RHAPSODY_IN_WHITE)
     for index, data in pairs(homepointData) do
+        local dest = data.dest
         if
             index ~= origin and
-            data.dest[5] ~= homepointData[origin].dest[5] and
+            dest and not (dest[1] == 0 and dest[2] == 0 and dest[3] == 0) and
             player:hasTeleport(xi.teleport.type.HOMEPOINT, index % 32, math.floor(index / 32))
         then
-            table.insert(result, { index = index, zoneId = data.dest[5], dest = data.dest, cost = getCost(origin, index, hasKI) })
+            table.insert(result, { index = index, zoneId = dest[5], dest = dest, cost = getCost(origin, index, hasKI) })
         end
     end
 

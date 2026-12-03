@@ -139,11 +139,23 @@ local function readWsParams(name)
         end
     end
 
-    -- fTP tables, also in file order.
+    -- fTP, critVaries, and atkVaries tables, in file order.
     for value in text:gmatch('params%.ftpMod%s*=%s*(%b{})') do
         local a, b, c = value:match('{%s*([%d%.]+)%s*,%s*([%d%.]+)%s*,%s*([%d%.]+)')
         if a then
             params.ftpMod = { tonumber(a), tonumber(b), tonumber(c) }
+        end
+    end
+    for value in text:gmatch('params%.critVaries%s*=%s*(%b{})') do
+        local a, b, c = value:match('{%s*([%d%.]+)%s*,%s*([%d%.]+)%s*,%s*([%d%.]+)')
+        if a then
+            params.critVaries = { tonumber(a), tonumber(b), tonumber(c) }
+        end
+    end
+    for value in text:gmatch('params%.atkVaries%s*=%s*(%b{})') do
+        local a, b, c = value:match('{%s*([%d%.]+)%s*,%s*([%d%.]+)%s*,%s*([%d%.]+)')
+        if a then
+            params.atkVaries = { tonumber(a), tonumber(b), tonumber(c) }
         end
     end
 
@@ -153,6 +165,16 @@ local function readWsParams(name)
     return params
 end
 
+-- Quest (WSNM) weapon skills: favoured when unlocked, especially multihit WSNMs.
+local WSNM_SKILLS =
+{
+    ['Asuran Fists']   = true, ['Evisceration']   = true, ['Savage Blade']   = true,
+    ['Ground Strike']  = true, ['Decimation']     = true, ['Steel Cyclone']  = true,
+    ['Spiral Hell']    = true, ['Impulse Drive']  = true, ['Blade: Ku']      = true,
+    ['Tachi: Kasha']   = true, ['Black Halo']     = true, ['Retribution']    = true,
+    ['Empyreal Arrow'] = true, ['Detonator']      = true,
+}
+
 local function ftpAt(tp, ftpMod)
     if tp >= 2000 then
         return ftpMod[2] + (ftpMod[3] - ftpMod[2]) * math.min(tp - 2000, 1000) / 1000
@@ -161,11 +183,39 @@ local function ftpAt(tp, ftpMod)
     return ftpMod[1] + (ftpMod[2] - ftpMod[1]) * math.max(tp - 1000, 0) / 1000
 end
 
--- Expected damage of this weapon skill for the bot now (nil: can't tell).
+-- Weapon skills that do not benefit from Sneak Attack / Trick Attack modifiers
+-- (magical/elemental WS + MP-drain utility WS).
+local NON_SATA_WS =
+{
+    ['Gust Slash']   = true, ['Cyclone']      = true, ['Aeolian Edge'] = true,
+    ['Energy Steal'] = true, ['Energy Drain'] = true,
+}
+
+local function isSataActive(bot)
+    return bot ~= nil and (bot:hasStatusEffect(xi.effect.SNEAK_ATTACK) or bot:hasStatusEffect(xi.effect.TRICK_ATTACK))
+end
+
+local function isSataEligibleWs(ws)
+    if ws == nil or NON_SATA_WS[ws.name] then
+        return false
+    end
+    local params = readWsParams(ws.name)
+    return params ~= nil and not params.magical and not params.ranged
+end
+
+-- Expected damage of this weapon skill for the bot now, calculated from its
+-- actual equipped weapon base damage, WSC gear stats, fTP, hit count, crit
+-- rate, and attack multiplier (with preference for unlocked multihit WSNMs).
 function skillchain.wsDamage(bot, ws)
     local params = readWsParams(ws.name)
-    if params == nil or params.ranged then
+    if params == nil then
         return nil
+    end
+
+    local sataNow = isSataActive(bot)
+    local saDue   = sneakAttackDue(bot, bot:getID())
+    if (sataNow or saDue) and (params.magical or NON_SATA_WS[ws.name]) then
+        return 0 -- SATA modifiers do not apply to elemental/magical or drain WS
     end
 
     local wsc = 0
@@ -173,28 +223,65 @@ function skillchain.wsDamage(bot, ws)
         wsc = wsc + bot:getStat(WSC_STATS[key]) * coef
     end
 
-    local ftp = ftpAt(bot:getTP(), params.ftpMod)
+    local tp  = bot:getTP()
+    local ftp = ftpAt(tp, params.ftpMod)
     if params.magical then
-        return (wsc + bot:getMainLvl() + 2 + 8) * ftp * MAGICAL_LANDS
+        local dmg = (wsc + bot:getMainLvl() + 2 + 8) * ftp * MAGICAL_LANDS
+        return WSNM_SKILLS[ws.name] and (dmg * 1.12) or dmg
     end
 
-    local perHit   = bot:getWeaponDmg() + wsc
+    local baseDmg
+    if params.ranged then
+        baseDmg = (bot.getRangedDmg and bot:getRangedDmg()) or 0
+        if baseDmg <= 0 then
+            return nil
+        end
+    else
+        baseDmg = bot:getWeaponDmg() or 0
+    end
+
+    -- Approximate fSTR contribution from geared STR vs level baseline.
+    local fStr   = math.max(-4, math.min(18, math.floor((bot:getStat(xi.mod.STR) - bot:getMainLvl() * 0.85) / 4)))
+    local perHit = math.max(1, baseDmg + fStr + wsc)
+
+    -- Attack & Critical-Hit pDIF multipliers from the WS script.
+    local atkMult  = params.atkVaries and math.min(1.65, math.max(0.85, ftpAt(tp, params.atkVaries))) or 1.0
+    local critMult = 1.0
+    if params.critVaries then
+        local critChance = math.min(0.65, ftpAt(tp, params.critVaries))
+        critMult = 1.0 + critChance * 0.35
+    end
+    local pdif = atkMult * critMult
+
     local laterFtp = params.multiHitfTP and ftp or 1.0
-    local hits     = params.numHits - 1
-    local first    = perHit * ftp * PHYSICAL_LANDS
-    if sneakAttackDue(bot, bot:getID()) then
-        first = (perHit * ftp + bot:getStat(xi.mod.DEX)) * SA_CRIT_PDIF -- never misses
+    local hits     = math.max(0, (params.numHits or 1) - 1)
+    local first    = perHit * ftp * pdif * PHYSICAL_LANDS
+    if not params.ranged and (sataNow or saDue) then
+        local sataStat = 0
+        if saDue or bot:hasStatusEffect(xi.effect.SNEAK_ATTACK) then
+            sataStat = sataStat + bot:getStat(xi.mod.DEX)
+        end
+        if bot:hasStatusEffect(xi.effect.TRICK_ATTACK) then
+            sataStat = sataStat + bot:getStat(xi.mod.AGI)
+        end
+        first = (perHit * ftp + sataStat) * SA_CRIT_PDIF * atkMult -- never misses
     end
 
-    -- Hand-to-hand and dual wield add an off-hand hit.
+    -- Hand-to-hand and dual wield add an off-hand hit for melee WS.
     local offhand = 0
-    if bot:getWeaponSkillType(xi.slot.MAIN) == xi.skill.HAND_TO_HAND then
-        offhand = perHit * laterFtp
-    elseif (bot:getOffhandDmg() or 0) > 0 then
-        offhand = (bot:getOffhandDmg() + wsc) * laterFtp
+    if not params.ranged then
+        if bot:getWeaponSkillType(xi.slot.MAIN) == xi.skill.HAND_TO_HAND then
+            offhand = perHit * laterFtp * pdif
+        elseif (bot:getOffhandDmg() or 0) > 0 then
+            offhand = (bot:getOffhandDmg() + fStr + wsc) * laterFtp * pdif
+        end
     end
 
-    return first + (perHit * laterFtp * hits + offhand) * PHYSICAL_LANDS
+    local total = first + (perHit * laterFtp * pdif * hits + offhand) * PHYSICAL_LANDS
+    if WSNM_SKILLS[ws.name] then
+        total = total * ((params.numHits or 1) >= 2 and 1.18 or 1.12)
+    end
+    return total
 end
 
 -- A THF's Sneak Attack before its weapon skill. Called every action check:
@@ -412,13 +499,16 @@ end
 
 -- Best weapon skill to close the target's open window with: id, name and the
 -- skillchain it makes - or nil.
-local function bestCloser(charId, now, preferred)
+local function bestCloser(bot, charId, now, preferred)
+    local needPhys = isSataActive(bot) or sneakAttackDue(bot, charId)
     local best, bestTier, bestName, bestElement = nil, 0, nil, 0
     for _, ws in ipairs(weaponSkillsOf(charId, now)) do
-        local result = PredictBotSkillchain(charId, ws.id)
-        local tier   = result.tier + ((preferred == ws.id and result.tier > 0) and 0.5 or 0)
-        if tier > bestTier then
-            best, bestTier, bestName, bestElement = ws.id, tier, ws.name, result.element
+        if not needPhys or isSataEligibleWs(ws) then
+            local result = PredictBotSkillchain(charId, ws.id)
+            local tier   = result.tier + ((preferred == ws.id and result.tier > 0) and 0.5 or 0)
+            if tier > bestTier then
+                best, bestTier, bestName, bestElement = ws.id, tier, ws.name, result.element
+            end
         end
     end
 
@@ -445,7 +535,7 @@ function skillchain.decide(bot, charId, state, now)
     if window and window.remainingMs > WINDOW_MIN_LEFT_MS then
         if window.ageMs >= WINDOW_OPENS_MS then
             local preferred = (plan and plan.closer == charId) and plan.ws or nil
-            local closer, closerName, element = bestCloser(charId, now, preferred)
+            local closer, closerName, element = bestCloser(bot, charId, now, preferred)
             if closer then
                 local opener = plan and plan.closer == charId and plan.opener or nil
                 if plan and plan.closer == charId then
@@ -469,19 +559,22 @@ function skillchain.decide(bot, charId, state, now)
     -- 2. Open with a partner who's ready.
     local partnerList = partners(bot, charId)
     local burstSet    = partyBurstElements(record, now)
+    local needPhys    = isSataActive(bot) or sneakAttackDue(bot, charId)
     local best        = nil
 
     for _, partner in ipairs(partnerList) do
         if partner.tp >= 1000 then
             for _, mine in ipairs(weaponSkillsOf(charId, now)) do
-                for _, theirs in ipairs(weaponSkillsOf(partner.charId, now)) do
-                    local result = SkillchainBetween(mine.id, theirs.id)
-                    if result.tier > 0 then
-                        local score = result.tier * 100 +
-                            (burstable(result.element, burstSet) and BURST_BONUS or 0) -
-                            mine.skillLevel * 0.1
-                        if best == nil or score > best.score then
-                            best = { score = score, opener = mine.id, closer = theirs.id, partner = partner.charId }
+                if not needPhys or isSataEligibleWs(mine) then
+                    for _, theirs in ipairs(weaponSkillsOf(partner.charId, now)) do
+                        local result = SkillchainBetween(mine.id, theirs.id)
+                        if result.tier > 0 then
+                            local score = result.tier * 100 +
+                                (burstable(result.element, burstSet) and BURST_BONUS or 0) -
+                                mine.skillLevel * 0.1
+                            if best == nil or score > best.score then
+                                best = { score = score, opener = mine.id, closer = theirs.id, partner = partner.charId }
+                            end
                         end
                     end
                 end

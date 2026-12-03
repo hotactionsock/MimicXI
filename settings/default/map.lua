@@ -65,6 +65,17 @@ xi.settings.map =
     -- The lower the value, the faster damage dealers will reach the cap and the mob will bounce.
     ENMITY_CAP = 30000,
 
+    -- How much cumulative enmity a character loses when it's hit
+    -- (-1800 x damage / max HP, scaled by this). 1 = retail; lower keeps a
+    -- tank's lead under heavy hits.
+    ENMITY_LOSS_ON_HIT = 1.0,
+
+    -- Enmity from the tanks' tools (Provoke, Flash, Shield Bash, Sentinel,
+    -- Rampart, Animated Flourish, Rune Fencer's Vallation/Pflug/Valiance/
+    -- Gambit/Liement) scaled by this. 1 = retail. Damage enmity, decay and
+    -- the cap are untouched, so damage dealers can still pull hate.
+    TANK_ENMITY_MULTIPLIER = 1.0,
+
     -- Misc EXP related settings
     EXP_RATE                = 1.0,
     EXP_LOSS_RATE           = 1.0,
@@ -344,6 +355,13 @@ xi.settings.map =
     -- E.g. 200 bots with a target of 100: 100 online, taking turns.
     -- 0 = no target: each bot logs off and on by its own session timer.
     WORLDBOTS_POPULATION = 600,
+
+    -- World bots: the online target swings by this share round WORLDBOTS_POPULATION
+    -- through the day (most at 20:00, least at 08:00 server time)... 0 = flat.
+    WORLDBOTS_POPULATION_VARIANCE = 0.10,
+
+    -- ...and never goes over this. 0 = no cap.
+    WORLDBOTS_POPULATION_MAX = 660,
 
     -- World bots: the most bots that log in at once (every 3 seconds). Each
     -- login loads a whole character on the main thread; a burst of them can

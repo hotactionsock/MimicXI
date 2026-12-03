@@ -263,6 +263,9 @@ def _fetch_events(cur, charid=None, limit=50, before=None, category=None, since=
     )
     params = []
     if charid is not None:
+        # (its own rows by charid_ts: ORDER BY id alone had the planner walk
+        # the whole log backwards - a second a profile)
+        sql = sql.replace('FROM world_bot_log l LEFT JOIN', 'FROM world_bot_log l FORCE INDEX (charid_ts) LEFT JOIN')
         sql += ' AND l.charid = ?'
         params.append(charid)
     if before:
@@ -287,7 +290,9 @@ def _fetch_events(cur, charid=None, limit=50, before=None, category=None, since=
         store.ensure(cur)
         bounds = [r['id'] for r in rows] + ([before] if before else [])
         upto = min(bounds) if bounds else None
-        asql = sql.replace('FROM world_bot_log l', 'FROM world_bot_log_archive l')
+        # (the archive's own index: charid_id, not the live log's charid_ts)
+        asql = sql.replace('FORCE INDEX (charid_ts)', 'FORCE INDEX (charid_id)')
+        asql = asql.replace('FROM world_bot_log l', 'FROM world_bot_log_archive l')
         asql = asql.replace(' ORDER BY', (' AND l.id < ?' if upto else '') + ' ORDER BY')
         aparams = params[:-1] + ([upto] if upto else []) + [limit - len(rows)]
         cur.execute(asql, tuple(aparams))
@@ -1105,15 +1110,38 @@ def _relations(cur, charid):
 FEUDS_SHOWN = 5
 
 
+_feud_cache = {'at': 0.0, 'by': {}}
+FEUD_CACHE_SEC = 300
+
+
+def _feud_rows(cur, charid):
+    """Every feud event (both sides), read at most every FEUD_CACHE_SEC and
+    indexed by bot - 2026-11-27: one query per profile scanned the whole
+    8-million-row log (no index on event) and took 4-15 seconds."""
+    now = time.time()
+    if now - _feud_cache['at'] >= FEUD_CACHE_SEC:
+        cur.execute("SELECT ts, charid, message, data FROM world_bot_log WHERE category = 'social' AND event = 'feud' ORDER BY ts")
+        by = {}
+        for ts, cid, message, raw in cur.fetchall():
+            d = _json(raw)
+            row = (ts, int(cid), message, d)
+            by.setdefault(int(cid), []).append(row)
+            other = d.get('otherId')
+            if other:
+                try:
+                    by.setdefault(int(other), []).append(row)
+                except (TypeError, ValueError):
+                    pass
+        _feud_cache['by'], _feud_cache['at'] = by, now
+    return _feud_cache['by'].get(int(charid), [])
+
+
 def _feuds(cur, charid):
     """Its feuds (worldbots_relations.lua 'feud' events, either side): per
     rival, the head-to-head - wins (NM and level races), jabs (laughing at a
     fall) - and the latest incident."""
-    cur.execute("SELECT ts, charid, message, data FROM world_bot_log WHERE event = 'feud' "
-                "AND (charid = ? OR JSON_VALUE(data, '$.otherId') = ?) ORDER BY ts", (charid, charid))
     rows = {}
-    for ts, cid, message, raw in cur.fetchall():
-        d = _json(raw)
+    for ts, cid, message, d in _feud_rows(cur, charid):
         other = d.get('otherId') if cid == charid else cid
         if not other:
             continue
@@ -1138,6 +1166,49 @@ def _int(text):
         return int(text)
     except ValueError:
         return 0
+
+
+def _endgame_goals(cur, charid):
+    """Bot's active wishlist ([WB]Wish1..5), sponsor HNM picks (WB_S_HNMWISH_*),
+    and held abjurations awaiting uncursing."""
+    cur.execute(
+        "SELECT varname, value FROM char_vars WHERE charid = ? AND value > 0 "
+        "AND (varname LIKE '[WB]Wish%' OR varname LIKE 'WB_S_HNMWISH_%')",
+        (charid,),
+    )
+    wish_ids, sponsor_rows = [], []
+    for vn, val in cur.fetchall():
+        if vn.startswith('[WB]Wish'):
+            wish_ids.append(val)
+        elif vn.startswith('WB_S_HNMWISH_'):
+            boss = vn[len('WB_S_HNMWISH_'):].replace('_', ' ').title()
+            sponsor_rows.append((val, boss))
+
+    # Held abjurations (across inventory & wardrobes).
+    cur.execute(
+        "SELECT DISTINCT i.itemId, b.name FROM char_inventory i "
+        "JOIN item_basic b ON b.itemid = i.itemId "
+        "WHERE i.charid = ? AND b.name LIKE '%abjuration%'",
+        (charid,),
+    )
+    abj_rows = [(iid, nm.replace('_', ' ').title()) for iid, nm in cur.fetchall()]
+
+    if not wish_ids and not sponsor_rows and not abj_rows:
+        return None
+
+    lookup = set(wish_ids) | {iid for iid, _ in sponsor_rows}
+    names = {}
+    if lookup:
+        cur.execute(
+            'SELECT itemid, name FROM item_basic WHERE itemid IN (%s)' % ','.join('?' * len(lookup)),
+            tuple(lookup),
+        )
+        names = {iid: nm.replace('_', ' ').title() for iid, nm in cur.fetchall()}
+
+    wishes = [{'item_id': iid, 'name': names.get(iid, '#%d' % iid)} for iid in wish_ids]
+    sponsor_picks = [{'item_id': iid, 'name': names.get(iid, '#%d' % iid), 'boss': boss} for iid, boss in sponsor_rows]
+    abjurations = [{'item_id': iid, 'name': nm} for iid, nm in abj_rows]
+    return {'wishes': wishes, 'sponsor_picks': sponsor_picks, 'abjurations': abjurations}
 
 
 def _one_bot(cur, charid):
@@ -1169,10 +1240,13 @@ def _one_bot(cur, charid):
             'bots': full['bots'], 'top': [{k: i[k] for k in ('name', 'desc', 'points', 'share', 'rarity')} for i in earned[:6]],
         }
     bot['progress'] = character_progress(cur, charid)
+    bot['endgame_goals'] = _endgame_goals(cur, charid)
     bot['story']    = build_story(bot, _story_facts(cur, charid), bot['achievements'], progress=bot['progress'])
     bot['relations'] = _relations(cur, charid)
     import hall_of_fame  # (imports db only, but keep it lazy like linkshells)
     bot['hall'] = hall_of_fame.honours_of(cur, charid)
+    import preseason
+    bot['preseason'] = preseason.of(cur, charid)  # (kept for season 1: tier, title - preseason.py)
     import storylines
     bot['storyline'] = None if tester else storylines.storyline_of(cur, charid)
     return bot
@@ -1183,6 +1257,147 @@ def _one_bot(cur, charid):
 @bots.route('/api/bots')
 def api_bots():
     return jsonify({'bots': _with_connection(_all_bots)})
+
+
+# ── Directory (bots.html): filtered, sorted and paged here, not in the page ──
+# The whole list is built at most every DIR_CACHE_SEC (it takes ~0.6s), then each
+# request only filters and slices it.
+DIR_CACHE_SEC = 20
+DIR_PER_DEFAULT, DIR_PER_MAX = 25, 100
+_dir_cache = {'at': 0.0, 'rows': None}
+
+# Party roles by main job (scripts/globals/worldbots_jobs.lua ROLE_OF; the rest deal damage).
+DIR_ROLE_OF = {'WHM': 'healer', 'SCH': 'healer', 'DNC': 'healer', 'PLD': 'tank', 'NIN': 'tank', 'RUN': 'tank',
+               'RDM': 'support', 'BRD': 'support', 'COR': 'support', 'GEO': 'support'}
+DIR_TOWN_WORDS = ('Jeuno', 'Bastok', "San d'Oria", 'Windurst', 'Aht Urhgan', 'Al Zahbi', 'Kazham', 'Norg',
+                  'Rabao', 'Mhaura', 'Selbina', 'Tavnazian Safehold', 'Nashmau', 'Chateau', 'Heavens Tower',
+                  'Metalworks', 'Ru\'Lude')
+
+
+def _dir_doing(p):
+    """What it's up to, as one of a few buckets (for the Doing filter)."""
+    text = ((p.get('status') or {}).get('text') or '')
+    t = text.lower()
+    if not p.get('online') or t.startswith(('logged off', 'no activity', 'resting', 'asleep')):
+        return 'resting'
+    if 'notorious' in t or t.startswith('hunting'):
+        return 'hunting'
+    if t.startswith(('training', 'levell', 'fighting')) or 'party of' in t:
+        return 'training'
+    if t.startswith(('on the way', 'heading', 'set off', 'back on', 'travelling', 'returning')):
+        return 'travelling'
+    if any(w.lower() in (p.get('zone') or '').lower() for w in DIR_TOWN_WORDS):
+        return 'town'
+    return 'out'
+
+
+def _directory_rows(cur):
+    import linkshells  # (lazy: linkshells imports this module)
+    ls_of = {}
+    for shell in linkshells._registry(cur).values():
+        for cid in shell['members']:
+            ls_of.setdefault(cid, {})[shell['kind']] = {'id': shell['id'], 'name': shell['name']}
+    rows = []
+    for p in _all_bots(cur):
+        if p.get('tester'):
+            continue  # (test characters: not part of the world's directory)
+        mine = ls_of.get(p['charid'], {})
+        status = p.get('status') or {}
+        rows.append({
+            'charid': p['charid'], 'name': p['name'], 'title': p.get('title'), 'title_rarity': p.get('title_rarity'),
+            'race': p.get('race'), 'face': p.get('face'), 'race_name': p.get('race_name'), 'nation': p.get('nation'),
+            'main_abbr': p.get('main_abbr'), 'main_job': p.get('main_job'), 'main_level': p.get('main_level') or 0,
+            'sub_abbr': p.get('sub_abbr'), 'sub_level': p.get('sub_level'), 'synced_level': p.get('synced_level'),
+            'career': p.get('career'), 'online': bool(p.get('online')), 'zone': p.get('zone'),
+            'status': {'text': status.get('text'), 'since': status.get('since'), 'stale': status.get('stale')},
+            'doing': _dir_doing(p), 'role': DIR_ROLE_OF.get(p.get('main_abbr'), 'damage'),
+            'ls_endgame': mine.get('endgame'), 'ls_social': mine.get('social'),
+        })
+    return rows
+
+
+def _directory_all():
+    now = time.time()
+    if _dir_cache['rows'] is None or now - _dir_cache['at'] >= DIR_CACHE_SEC:
+        _dir_cache['rows'] = _with_connection(_directory_rows)
+        _dir_cache['at'] = now
+    return _dir_cache['rows']
+
+
+def _csv(name):
+    v = request.args.get(name) or ''
+    return {x.strip() for x in v.split(',') if x.strip()}
+
+
+@bots.route('/api/bots/directory')
+def api_bots_directory():
+    rows = _directory_all()
+    a = request.args
+    q = (a.get('q') or '').strip().lower()
+    roles, jobs, doing, nations, ids = _csv('role'), _csv('job'), _csv('doing'), _csv('nation'), _csv('ids')
+    lvmin, lvmax = a.get('lvmin', default=1, type=int), a.get('lvmax', default=99, type=int)
+    online, ls = a.get('online') == '1', a.get('ls') or ''
+
+    def keep(r):
+        if q and q not in r['name'].lower():
+            return False
+        if roles and r['role'] not in roles:
+            return False
+        if jobs and r['main_abbr'] not in jobs:
+            return False
+        if not (lvmin <= r['main_level'] <= lvmax):
+            return False
+        if online and not r['online']:
+            return False
+        if doing and r['doing'] not in doing:
+            return False
+        if nations and (r['nation'] or '') not in nations:
+            return False
+        if ls == 'endgame' and not r['ls_endgame']:
+            return False
+        if ls == 'any' and not (r['ls_endgame'] or r['ls_social']):
+            return False
+        if ls == 'none' and (r['ls_endgame'] or r['ls_social']):
+            return False
+        if ids and str(r['charid']) not in ids:
+            return False
+        return True
+
+    hits = [r for r in rows if keep(r)]
+    sort, way = a.get('sort') or 'recent', a.get('dir')
+    since = lambda r: (r['status'] or {}).get('since') or 0
+    keys = {
+        'name':  lambda r: r['name'].lower(),
+        'level': lambda r: (r['main_level'], r['name'].lower()),
+        'job':   lambda r: (r['main_abbr'] or '', -r['main_level']),
+        'zone':  lambda r: (r['zone'] or '').lower(),
+        'ls':    lambda r: ((r['ls_endgame'] or r['ls_social'] or {}).get('name') or '~').lower(),
+        'recent': lambda r: (r['online'], since(r)),
+    }
+    if sort not in keys:
+        sort = 'recent'
+    # Name, job, zone and linkshell read A-Z by default; level and recent, highest first.
+    reverse = way == 'desc' if way in ('asc', 'desc') else sort in ('level', 'recent')
+    hits.sort(key=keys[sort], reverse=reverse)
+
+    per = max(1, min(DIR_PER_MAX, a.get('per', default=DIR_PER_DEFAULT, type=int)))
+    pages = max(1, -(-len(hits) // per))
+    page = max(1, min(pages, a.get('page', default=1, type=int)))
+    levels = [r['main_level'] for r in rows]
+    count = lambda key: {k: sum(1 for r in rows if r[key] == k) for k in sorted({r[key] for r in rows})}
+    return jsonify({
+        'total': len(hits), 'page': page, 'pages': pages, 'per': per, 'sort': sort,
+        'rows': hits[(page - 1) * per: page * per],
+        'all': {
+            'total': len(rows), 'online': sum(1 for r in rows if r['online']),
+            'avg_level': round(sum(levels) / len(levels)) if levels else 0, 'top_level': max(levels) if levels else 0,
+            'lv75': sum(1 for r in rows if r['main_level'] >= 75),
+            'endgame': sum(1 for r in rows if r['ls_endgame']),
+            'roles': count('role'), 'doing': count('doing'),
+            'jobs': sorted({r['main_abbr'] for r in rows if r['main_abbr']}),
+            'nations': sorted({r['nation'] for r in rows if r['nation']}),
+        },
+    })
 
 
 @bots.route('/api/bots/feed')

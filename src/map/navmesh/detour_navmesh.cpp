@@ -527,8 +527,22 @@ auto DetourNavMesh::findRoute(const position_t& start, const position_t& end) co
     const auto nearest = [&](const position_t& pos, dtPolyRef& ref, std::array<float, 3>& at) -> bool
     {
         const auto p = toDetour(pos);
-        return (dtStatusSucceed(query.findNearestPoly(p.data(), polyPickExt, &filter, &ref, at.data())) && ref != 0) ||
-               (dtStatusSucceed(query.findNearestPoly(p.data(), largePolyPickExt, &filter, &ref, at.data())) && ref != 0);
+        if (dtStatusSucceed(query.findNearestPoly(p.data(), polyPickExt, &filter, &ref, at.data())) && ref != 0)
+        {
+            return true;
+        }
+        // Only accept a slightly wider fallback (<= 6y XZ, <= 3.5y Y) so findRoute
+        // never snaps start/end up a sheer cliff or out-of-bounds over a wall.
+        if (dtStatusSucceed(query.findNearestPoly(p.data(), largePolyPickExt, &filter, &ref, at.data())) && ref != 0)
+        {
+            const position_t snapped = fromDetour(at.data());
+            if (distance(pos, snapped, true) <= 6.0f && std::abs(pos.y - snapped.y) <= 3.5f)
+            {
+                return true;
+            }
+            ref = 0;
+        }
+        return false;
     };
 
     dtPolyRef            startRef = 0;

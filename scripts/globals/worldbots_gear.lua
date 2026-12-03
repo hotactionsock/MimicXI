@@ -150,6 +150,16 @@ local WEIGHTS =
     --   midcast - nuke / cure / enfeeble, swapped on straight after: the
     --             spell's power, accuracy and recast are worked out when it
     --             goes off, with what is worn then.
+    -- A tank's big enmity builders (Provoke, Flash, Shield Bash, Sentinel...):
+    -- its Enmity+ pieces swapped on for the action and straight off again
+    -- (gear.forEnmity), as a tank of the day did - its engaged set stays
+    -- built for standing up. Sparse: only pieces with Enmity+.
+    enmity =
+    {
+        sparse = true,
+        ENMITY = 1,
+    },
+
     precast =
     {
         sparse = true,
@@ -242,7 +252,7 @@ local ARCHETYPES =
     -- Shooters: 'engaged' is the shooting set; 'melee' for when it comes in
     -- to melee (nothing to shoot - gear.base), and its melee weapon's pick.
     shooter = { sets = { idle = 'idle', engaged = 'shooter', melee = 'melee', ws = 'shooterWs' }, weapon = 'melee' },
-    tank   = { sets = { idle = 'idle', engaged = 'tank', ws = 'ws', cure = 'cure', precast = 'precast' }, weapon = 'engaged' },
+    tank   = { sets = { idle = 'idle', engaged = 'tank', ws = 'ws', cure = 'cure', precast = 'precast', enmity = 'enmity' }, weapon = 'engaged' },
     healer = { sets = { idle = 'idleCaster', engaged = 'healerEngaged', ws = 'ws', cure = 'cure', enfeeble = 'enfeeble', nuke = 'nuke', precast = 'precast', weapon = 'healerWeapon' }, weapon = 'weapon' },
     nuker  = { sets = { idle = 'idleCaster', engaged = 'nukerEngaged', nuke = 'nuke', enfeeble = 'enfeeble', cure = 'cure', precast = 'precast', weapon = 'nukerWeapon' }, weapon = 'weapon' },
     hybrid = { sets = { idle = 'idle', engaged = 'melee', ws = 'ws', nuke = 'nuke', enfeeble = 'enfeeble', cure = 'cure', precast = 'precast', weapon = 'casterWeapon' }, weapon = 'weapon' },
@@ -333,10 +343,17 @@ local function buildSets(jobId, subJobId, dualWields, level)
 
         -- The planner's own worth of each stat it models, over the table's
         -- guess (asked for 2026-11-25: bots choose as the gear planner does).
+        -- Keep engaged Haste/DA/TA/ATT at least on par with the hand-tuned scale
+        -- so endgame Haste/DA pieces (Byakko's Haidate, Velocious Belt, Dusk, etc.)
+        -- aren't undervalued against flat ACC/DEX.
         local gen = generated and generated[setName]
         if gen then
             for k, v in pairs(gen) do
-                merged[k] = v
+                if setName == 'engaged' and (k == 'HASTE_GEAR' or k == 'DOUBLE_ATTACK' or k == 'TRIPLE_ATTACK' or k == 'ATT') and source[k] then
+                    merged[k] = math.max(v, source[k])
+                else
+                    merged[k] = v
+                end
             end
         end
 
@@ -510,6 +527,99 @@ local ARTIFACT_VAR = '[WB]Artifact' -- per job: bit 0 = weapon, bits 1-5 = armou
 
 -- Every artifact piece, job gift and Monk belt: never junk to the
 -- inventory clear-out (botinventory.cpp isStockedKeeper).
+-----------------------------------
+-- Promyvion ENM Vision & Image trade-ins (Venessa in Ru'Lude Gardens)
+-----------------------------------
+local venessaMap = nil
+function gear.venessaRewards()
+    if venessaMap ~= nil then
+        return venessaMap
+    end
+    venessaMap = {}
+    if xi.item == nil then
+        return venessaMap
+    end
+    local pairsList = {
+        { 'BRILLIANT_VISION',   'SUMMONING_EARRING' },
+        { 'PAINFUL_VISION',     'DARK_EARRING' },
+        { 'TIMOROUS_VISION',    'ENFEEBLING_EARRING' },
+        { 'VENERABLE_VISION',   'STRING_EARRING' },
+        { 'VIOLENT_VISION',     'BUCKLER_EARRING' },
+        { 'AUDACIOUS_VISION',   'DIVINE_EARRING' },
+        { 'ENDEARING_VISION',   'SINGING_EARRING' },
+        { 'PUNCTILIOUS_VISION', 'PARRYING_EARRING' },
+        { 'VERNAL_VISION',      'EVASION_EARRING' },
+        { 'VIVID_VISION',       'HEALING_EARRING' },
+        { 'MALICIOUS_VISION',   'NINJUTSU_EARRING' },
+        { 'PRETENTIOUS_VISION', 'ELEMENTAL_EARRING' },
+        { 'PRISTINE_VISION',    'WIND_EARRING' },
+        { 'SOLEMN_VISION',      'GUARDING_EARRING' },
+        { 'VALIANT_VISION',     'AUGMENTING_EARRING' },
+        { 'IMPETUOUS_VISION',   'TOREADORS_RING' },
+        { 'TENUOUS_VISION',     'ASTRAL_ROPE' },
+        { 'SNIDE_VISION',       'SAFETY_MANTLE' },
+        { 'GRAVE_IMAGE',        'PIECE_OF_HABU_SKIN' },
+        { 'BEATIFIC_IMAGE',     'TIGER_EYE' },
+        { 'VALOROUS_IMAGE',     'SQUARE_OF_RHEIYOH_LEATHER' },
+        { 'ANCIENT_IMAGE',      'OVERSIZED_FANG' },
+        { 'VIRGIN_IMAGE',       'CHUNK_OF_SUPER_CERMET' },
+    }
+    for _, p in ipairs(pairsList) do
+        local v, r = xi.item[p[1]], xi.item[p[2]]
+        if v and r then
+            venessaMap[v] = r
+        end
+    end
+    return venessaMap
+end
+
+local function heldVenessaVision(bot)
+    for visionId, rewardId in pairs(gear.venessaRewards()) do
+        if bot:getItemCount(visionId) > 0 then
+            return visionId, rewardId
+        end
+    end
+    return nil, nil
+end
+
+function gear.wantsEnmTradeTrip(bot, charId, state, now)
+    if bot:isEngaged() or bot:isDead() or now < (state.enmTradeTripAt or 0) then
+        return nil
+    end
+    local visionId = heldVenessaVision(bot)
+    if visionId and bot:getZoneID() ~= xi.zone.RULUDE_GARDENS then
+        state.enmTradeTripAt = now + 30 * 60
+        return xi.zone.RULUDE_GARDENS
+    end
+    return nil
+end
+
+function gear.enmTradeStep(bot, charId, state, now, zoneId)
+    if bot:isEngaged() or bot:isDead() or zoneId ~= xi.zone.RULUDE_GARDENS or now < (state.enmTradeCheckAt or 0) then
+        return false
+    end
+    state.enmTradeCheckAt = now + 60
+    local visionId, rewardId = heldVenessaVision(bot)
+    if visionId == nil or rewardId == nil or bot:getFreeSlotsCount() <= 0 then
+        return false
+    end
+    if bot:delItem(visionId, 1) then
+        bot:addItem(rewardId, 1)
+        local vit = GetItemByID(visionId)
+        local rit = GetItemByID(rewardId)
+        local vname = vit and (vit:getName():gsub('_', ' ')) or tostring(visionId)
+        local rname = rit and (rit:getName():gsub('_', ' ')) or tostring(rewardId)
+        xi.worldbots.log.event(bot, xi.worldbots.log.NOTABLE, 'gear', 'enm_reward_traded',
+            string.format("%s traded %s to Venessa in Ru'Lude Gardens for %s", bot:getName(), vname, rname),
+            { vision_id = visionId, item_id = rewardId })
+        if ManageBotInventory then
+            ManageBotInventory(charId)
+        end
+        return true
+    end
+    return false
+end
+
 local function registerProtected()
     if SetBotProtectedItems == nil then
         return
@@ -540,12 +650,32 @@ local function registerProtected()
         end
     end
 
-    -- The Sky's pop items (worldbots_endgame.lua): kept for the linkshell's fights.
+    -- The Sky & Sea pop items (worldbots_endgame.lua): kept for the linkshell's fights.
     for _, key in ipairs({ 'GEM_OF_THE_EAST', 'GEM_OF_THE_SOUTH', 'GEM_OF_THE_WEST', 'GEM_OF_THE_NORTH', 'SPRINGSTONE', 'SUMMERSTONE',
                            'AUTUMNSTONE', 'WINTERSTONE', 'SEAL_OF_GENBU', 'SEAL_OF_SEIRYU', 'SEAL_OF_BYAKKO', 'SEAL_OF_SUZAKU',
-                           'CHUNK_OF_DIORITE', 'FLASK_OF_ROMAEVE_SPRING_WATER', 'CURTANA' }) do
+                           'CHUNK_OF_DIORITE', 'FLASK_OF_ROMAEVE_SPRING_WATER', 'CURTANA', 'BUCCANEERS_KNIFE',
+                           'HIGH_QUALITY_EUVHI_ORGAN', 'HIGH_QUALITY_PHUABO_ORGAN', 'HIGH_QUALITY_XZOMIT_ORGAN', 'HIGH_QUALITY_HPEMDE_ORGAN',
+                           'DEED_OF_PLACIDITY', 'DEED_OF_MODERATION', 'DEED_OF_SENSIBILITY',
+                           'FIRST_VIRTUE', 'SECOND_VIRTUE', 'THIRD_VIRTUE', 'FOURTH_VIRTUE', 'FIFTH_VIRTUE', 'SIXTH_VIRTUE' }) do
         if xi.item[key] then
             table.insert(ids, xi.item[key])
+        end
+    end
+
+    -- Promyvion ENM Vision & Image rewards (traded to Venessa in Ru'Lude Gardens).
+    for visionId in pairs(gear.venessaRewards()) do
+        table.insert(ids, visionId)
+    end
+
+    -- All Abjurations and their cursed NQ/HQ armor pieces: never tossed by ClearOutBotStorage!
+    if xi.abjurations then
+        for i = 1, #xi.abjurations - 4, 5 do
+            for j = 0, 2 do
+                local id = xi.abjurations[i + j]
+                if id and id > 0 then
+                    table.insert(ids, id)
+                end
+            end
         end
     end
 
@@ -553,6 +683,135 @@ local function registerProtected()
 end
 
 registerProtected()
+
+-----------------------------------
+-- Abjuration Uncursing (Northern San d'Oria Cathedral)
+-----------------------------------
+local UNCURSE_FALLBACK_SEC = 2 * 3600
+local UNCURSE_REF_GIL      = 120000
+
+-- Returns { abj, cursedNQ, cursedHQ, rewardNQ, rewardHQ } for the first
+-- abjuration the bot currently holds, or nil.
+local function heldAbjuration(bot)
+    local list = xi.abjurations
+    if list == nil then
+        return nil
+    end
+    for i = 1, #list - 4, 5 do
+        local abj = list[i]
+        if abj and abj > 0 and bot:getItemCount(abj) > 0 then
+            return { abj = abj, cursedNQ = list[i + 1], cursedHQ = list[i + 2], rewardNQ = list[i + 3], rewardHQ = list[i + 4] }
+        end
+    end
+    return nil
+end
+
+function gear.wantsUncurseTrip(bot, charId, state, now)
+    if bot:isEngaged() or bot:isDead() or now < (state.uncurseTripAt or 0) then
+        return nil
+    end
+    local entry = heldAbjuration(bot)
+    if entry == nil then
+        return nil
+    end
+    local hasCursed = (entry.cursedHQ and bot:getItemCount(entry.cursedHQ) > 0) or
+                      (entry.cursedNQ and bot:getItemCount(entry.cursedNQ) > 0)
+    if hasCursed and bot:getZoneID() ~= xi.zone.NORTHERN_SAN_DORIA then
+        state.uncurseTripAt = now + 30 * 60
+        return xi.zone.NORTHERN_SAN_DORIA
+    end
+    return nil
+end
+
+function gear.uncurseStep(bot, charId, state, now, zoneId)
+    if bot:isEngaged() or bot:isDead() or now < (state.uncurseCheckAt or 0) then
+        return false
+    end
+    state.uncurseCheckAt = now + 120
+
+    local entry = heldAbjuration(bot)
+    if entry == nil then
+        return false
+    end
+
+    local cursedId, rewardId = nil, nil
+    if entry.cursedHQ and entry.rewardHQ and bot:getItemCount(entry.cursedHQ) > 0 then
+        cursedId, rewardId = entry.cursedHQ, entry.rewardHQ
+    elseif entry.cursedNQ and entry.rewardNQ and bot:getItemCount(entry.cursedNQ) > 0 then
+        cursedId, rewardId = entry.cursedNQ, entry.rewardNQ
+    end
+
+    -- Holding both abjuration + cursed piece in Northern San d'Oria: uncurse at the Cathedral!
+    if cursedId and rewardId then
+        if zoneId == xi.zone.NORTHERN_SAN_DORIA then
+            if bot:delItem(entry.abj, 1) and bot:delItem(cursedId, 1) then
+                bot:addItem(rewardId, 1)
+                bot:setCharVar('[WB]AbjNeed_' .. entry.abj, 0)
+                local it   = GetItemByID(rewardId)
+                local name = it and (it:getName():gsub('_', ' ')) or tostring(rewardId)
+                xi.worldbots.log.event(bot, xi.worldbots.log.MILESTONE, 'gear', 'abjuration_uncursed',
+                    string.format('%s uncursed an abjuration at the Cathedral in Northern San d\'Oria to obtain %s!', bot:getName(), name),
+                    { item_id = rewardId, abjuration = entry.abj })
+                if ManageBotInventory then
+                    ManageBotInventory(charId)
+                end
+                return true
+            end
+        end
+        return false
+    end
+
+    -- Still needs the cursed piece: try AH first, then fallback after 2 hours if affordable.
+    local wantCursed = entry.cursedNQ
+    if wantCursed == nil or wantCursed <= 0 or bot:getFreeSlotsCount() <= 0 then
+        return false
+    end
+
+    local gil = bot:getGil()
+    if GetBotAuctionPrice and BuyBotAuctionItem then
+        local ahPrice = GetBotAuctionPrice(wantCursed, false) or 0
+        if ahPrice > 0 and ahPrice <= math.floor(gil * 0.8) then
+            if BuyBotAuctionItem(charId, wantCursed, false, ahPrice) then
+                xi.worldbots.log.event(bot, xi.worldbots.log.NOTABLE, 'gear', 'cursed_bought',
+                    string.format('%s bought a cursed piece off the Auction House for %d gil to uncurse an abjuration', bot:getName(), ahPrice),
+                    { item_id = wantCursed, price = ahPrice })
+                return true
+            end
+        end
+    end
+
+    -- AH out of stock: place a commission on the crafter order board so a high-level
+    -- crafter bot makes and delivers the cursed piece.
+    if xi.worldbots.orders and xi.worldbots.orders.placeCursed then
+        xi.worldbots.orders.placeCursed(bot, charId, wantCursed, now)
+    end
+
+    local var   = '[WB]AbjNeed_' .. entry.abj
+    local since = bot:getCharVar(var)
+    if since == 0 then
+        bot:setCharVar(var, now)
+        return false
+    end
+
+    -- Fallback: if no AH listing / crafter filled it after UNCURSE_FALLBACK_SEC,
+    -- buy the cursed piece directly at reference price so the bot isn't stuck forever.
+    local fallbackCost = math.min(UNCURSE_REF_GIL, math.max(25000, math.floor(gil * 0.6)))
+    if now >= since + UNCURSE_FALLBACK_SEC and gil >= fallbackCost then
+        bot:delGil(fallbackCost)
+        if bot:addItem(wantCursed, 1) then
+            local it   = GetItemByID(wantCursed)
+            local name = it and (it:getName():gsub('_', ' ')) or tostring(wantCursed)
+            xi.worldbots.log.event(bot, xi.worldbots.log.NOTABLE, 'gear', 'cursed_acquired',
+                string.format('%s acquired %s for %d gil to uncurse an abjuration', bot:getName(), name, fallbackCost),
+                { item_id = wantCursed, price = fallbackCost })
+            return true
+        else
+            bot:addGil(fallbackCost)
+        end
+    end
+
+    return false
+end
 
 local function giveArtifact(bot)
     local job = bot:getMainJob()
@@ -902,6 +1161,54 @@ end
 -- Just before a weapon skill.
 function gear.forWeaponSkill(charId, state)
     gear.wear(charId, state, 'ws')
+end
+
+-- Just before a tank's enmity builder (wrappers below).
+function gear.forEnmity(charId, state)
+    gear.wear(charId, state, 'enmity')
+end
+
+-- The tanks' enmity builders: abilities on use, Flash as it's cast (its
+-- enmity is worked out when it goes off, so the set goes on once it's
+-- started - after precast, like a midcast set). Hooked into the engine
+-- calls (worldbots_usage.lua) so every caller gets the swap (strategy
+-- holdHate, roles tankAct, abilities...); gear.base swaps the engaged set
+-- back on the next tick.
+local ENMITY_ABILITIES = { [35] = true, [46] = true, [48] = true, [92] = true, [204] = true,
+                           [366] = true, [369] = true, [371] = true, [372] = true, [373] = true }
+local ENMITY_SPELLS    = { [112] = true } -- Flash
+
+local function enmityState(charId)
+    local states = xi.worldbots._states
+    local state  = states and states[charId]
+    if state == nil or state.gear == nil or not state.gear.planned then
+        return nil
+    end
+    local bot = GetPlayerByID(charId)
+    if bot == nil or JOB_ARCHETYPE[jobName(bot:getMainJob()) or ''] ~= 'tank' then
+        return nil
+    end
+    return state
+end
+
+-- Called from worldbots_usage.lua's UseBotAbility / CastBotSpell wrappers
+-- (one set of wrappers, kept across reloads - two would drop each other).
+function gear.beforeAbility(charId, abilityId)
+    if ENMITY_ABILITIES[abilityId] then
+        local state = enmityState(charId)
+        if state then
+            gear.forEnmity(charId, state)
+        end
+    end
+end
+
+function gear.afterSpell(charId, spellId, result)
+    if ENMITY_SPELLS[spellId] and result == 0 then -- (0 = started: BotCastResult::Cast)
+        local state = enmityState(charId)
+        if state then
+            gear.forEnmity(charId, state)
+        end
+    end
 end
 
 -- Just before a Curing / Divine Waltz (worldbots_dancer.lua).

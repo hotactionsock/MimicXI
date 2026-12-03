@@ -1109,8 +1109,18 @@
     color-mix(in srgb, var(--ls-color, #6fb2e6) 55%, #000) 100%);
   box-shadow: 0 0 8px color-mix(in srgb, var(--ls-color, #6fb2e6) 50%, transparent);
 }
-.ls-card-body { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.ls-card-body { display: flex; flex-direction: column; gap: 4px; min-width: 0; flex: 1; }
+.ls-card-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
 .ls-name { font-family: var(--serif); font-size: 1.3rem; color: var(--crystal-amber); line-height: 1.2; }
+.ls-vibe {
+  font-size: 0.68rem; font-weight: 600; letter-spacing: 0.05em; text-transform: uppercase;
+  padding: 2px 8px; border-radius: 999px; white-space: nowrap;
+  color: var(--crystal-amber); background: rgba(212, 168, 83, 0.10);
+  border: 1px solid rgba(212, 168, 83, 0.28);
+}
+.ls-charter { font-size: 0.84rem; color: var(--ink-soft); line-height: 1.45; margin-top: 4px; }
+.ls-seeking { font-size: 0.78rem; color: var(--ink-faint); line-height: 1.35; margin-top: 2px; }
+.ls-seeking strong { color: var(--ink-soft); font-weight: 600; }
 .ls-sub { font-size: 0.8rem; color: var(--ink-faint); }
 .ls-stats { display: flex; flex-wrap: wrap; gap: 4px 14px; margin-top: 4px; font-size: 0.82rem; color: var(--ink-soft); }
 .ls-stats .bot-presence { margin-right: 5px; vertical-align: middle; }
@@ -1564,6 +1574,87 @@ details.sponsor-group[open] > summary { margin-bottom: 0; }
 .bz-table th.is-sorted[data-dir="asc"]::after { content: " \25B2"; font-size: 0.7em; }
 .bz-table th.is-sorted[data-dir="desc"]::after { content: " \25BC"; font-size: 0.7em; }
 
+/* ── Bazaar responsive cards & mobile polish ─────────────────────────────── */
+.bz-bar-meta { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin: 0 0 12px; flex-wrap: wrap; }
+.bz-cards { display: none; flex-direction: column; gap: 10px; margin-bottom: 24px; }
+.bz-mcard {
+  background: var(--paper);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-lg);
+  padding: 13px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.bz-mcard-top { display: flex; justify-content: space-between; align-items: baseline; gap: 10px; }
+.bz-mcard-title { font-family: var(--serif); font-size: 1.12rem; font-weight: 600; color: var(--ink); line-height: 1.2; }
+.bz-mcard-sub { display: flex; flex-wrap: wrap; gap: 6px 10px; font-size: 0.8rem; color: var(--ink-soft); align-items: center; }
+.bz-mcard-foot { display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; padding-top: 6px; border-top: 1px solid var(--line-soft); font-size: 0.8rem; color: var(--ink-faint); }
+.bz-more-wrap { display: flex; justify-content: center; margin: 8px 0 28px; }
+.bz-stat { border: 1px solid var(--line); border-radius: 4px; padding: 1px 6px; font-size: 0.78rem; color: var(--crystal-blue); background: rgba(140, 197, 232, 0.08); }
+.bz-table .bz-stat { display: inline-block; margin: 1px 3px 1px 0; font-size: 0.75rem; }
+.bz-sales-list { list-style: none; margin: 0 0 32px; padding: 0; display: flex; flex-direction: column; gap: 8px; }
+.bz-sale-item {
+  background: var(--paper);
+  border: 1px solid var(--line-soft);
+  border-radius: var(--radius-lg);
+  padding: 10px 14px;
+  font-size: 0.88rem;
+  line-height: 1.5;
+  color: var(--ink-soft);
+  overflow-wrap: anywhere;
+}
+.bz-sale-meta { display: block; margin-top: 3px; font-size: 0.78rem; color: var(--ink-faint); }
+@media (max-width: 820px) {
+  .bz-table-wrap { display: none; }
+  .bz-cards { display: flex; }
+  .bz-filters {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 8px;
+    margin-bottom: 12px;
+  }
+  .bz-filters .bz-wide { grid-column: 1 / -1; }
+  .bz-filters .console-select,
+  .bz-filters input.console-select {
+    width: 100%;
+    min-width: 0;
+    min-height: 40px;
+    font-size: 16px;
+  }
+  .bz-lv {
+    grid-column: 1 / -1;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .bz-lv .sponsor-num { flex: 1; width: auto; min-height: 40px; font-size: 16px; }
+  .bz-ask { flex-direction: column; align-items: stretch; gap: 8px; }
+  .bz-ask .sponsor-num { width: 100%; min-height: 40px; font-size: 16px; }
+  .bz-ask-btn { padding: 6px 12px; font-size: 0.84rem; }
+}
+
+/* ── Global Mobile Polish Pass (Auction House, Hunts, Battlefields, My Bots, Linkshells) ── */
+@media (max-width: 820px) {
+  .container, .container-narrow { padding-left: 16px; padding-right: 16px; }
+  .page-hero { padding: 28px 0 20px; }
+  .bots-toolbar {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 8px;
+  }
+  .bots-toolbar input[type="search"] { grid-column: 1 / -1; }
+  .bots-input { width: 100%; min-height: 40px; font-size: 16px; }
+  .market-table { padding: 6px 10px; }
+  .market-trades { padding: 12px 14px 6px; }
+  .boards-grid { grid-template-columns: 1fr; gap: 12px; }
+  .ls-columns { grid-template-columns: 1fr; gap: 24px; }
+  .ls-eg-row { line-height: 1.7; }
+  .chron-item { flex-wrap: wrap; padding: 10px 0 10px 10px; }
+  .filter-chip { min-height: 34px; }
+  table { max-width: 100%; }
+}
+
 /* Linkshell comings and goings (linkshells.html - /api/linkshells/movement) */
 .ls-moves-head { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 10px; margin: 36px 0 12px; }
 .ls-moves-head h2 { margin: 0; font-family: var(--serif); font-weight: 500; font-size: 1.6rem; }
@@ -1681,7 +1772,7 @@ button.lp-job, button.lp-pick { cursor: pointer; font: inherit; font-family: var
 .sl-beat time { font-size: 0.8rem; opacity: 0.6; margin-left: 4px; }
 .sl-beat.note-4, .sl-beat.note-5 { font-weight: 600; }
 
-.sl-title { margin: 2px 0 6px; font-family: "Cormorant Garamond", serif; font-size: 1.35rem; font-weight: 600; }
+.sl-title { margin: 2px 0 6px; font-family: var(--serif); font-size: 1.35rem; font-weight: 600; }
 .sl-today .story-text + .story-text { margin-top: 8px; }
 
 /* ── Fun facts (fun-facts.html) ─────────────────────────────── */
@@ -1807,3 +1898,30 @@ button.lp-job, button.lp-pick { cursor: pointer; font: inherit; font-family: var
 
 .pl-routes { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 6px; }
 .pl-routes .gt-wish { margin-left: 0; }
+
+
+/* Pre-season rewards (preseason.py): kept for Season 1. Frame by tier, over any Hall of Fame ring. */
+.preseason-frame-gold   .profile-avatar { border-color: #e9c46a; box-shadow: 0 0 0 3px #e9c46a, 0 0 0 6px rgba(233, 196, 106, 0.30), 0 0 22px rgba(233, 196, 106, 0.45); }
+.preseason-frame-silver .profile-avatar { border-color: #c8ced9; box-shadow: 0 0 0 3px #c8ced9, 0 0 0 6px rgba(200, 206, 217, 0.28); }
+.preseason-frame-raid   .profile-avatar { border-color: #b65cf0; box-shadow: 0 0 0 3px #b65cf0, 0 0 0 6px rgba(182, 92, 240, 0.28), 0 0 18px rgba(182, 92, 240, 0.35); }
+.preseason-frame-bronze .profile-avatar { border-color: #c07a45; box-shadow: 0 0 0 3px #c07a45, 0 0 0 6px rgba(192, 122, 69, 0.25); }
+.preseason-badge {
+    display: inline-flex; align-items: center; gap: 0.5em; margin: 0.25rem 0 0; padding: 0.15em 0.65em;
+    border-radius: 999px; font-size: 0.82rem; font-weight: 600; letter-spacing: 0.02em; cursor: help;
+    border: 1px solid currentColor;
+}
+.preseason-badge .preseason-note { font-weight: 400; opacity: 0.75; font-size: 0.75rem; }
+.preseason-gold   { color: #e9c46a; background: rgba(233, 196, 106, 0.10); }
+.preseason-silver { color: #c8ced9; background: rgba(200, 206, 217, 0.10); }
+.preseason-raid   { color: #c587f5; background: rgba(182, 92, 240, 0.12); }
+.preseason-bronze { color: #d08a55; background: rgba(192, 122, 69, 0.10); }
+
+/* Linkshell roster rows (2026-12-02): one job chip, other mains as text,
+   HNM / Called as quiet marks, standing as days + events. */
+.ls-member-sub { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; min-width: 0; }
+.ls-other-mains { color: var(--ink-soft); font-size: 0.78rem; }
+.ls-standing { margin-left: auto; font-family: var(--mono); font-size: 0.68rem; letter-spacing: 0.04em; color: var(--ink-faint); white-space: nowrap; }
+.ls-mark { font-family: var(--mono); font-size: 0.58rem; letter-spacing: 0.08em; text-transform: uppercase; color: var(--ink-faint); }
+.ls-mark::before { content: "\2022"; margin-right: 6px; opacity: 0.6; }
+.ls-mark.is-hnm { color: #d0617a; }
+.ls-mark.is-called { color: var(--crystal-amber); }

@@ -2,6 +2,7 @@
 -- Area: Jugner Forest
 --   NM: King Arthro
 -----------------------------------
+require('scripts/globals/worldbots_hnm')
 mixins =
 {
     require('scripts/mixins/rage')
@@ -119,7 +120,7 @@ entity.onMobDespawn = function(mob)
     GetMobByID(kingArthroID):setLocalVar('[POP]King_Arthro', 0)
 
     -- Set respawn of 21:05 to 24:05
-    local respawnTime = 75900 + math.randomInt(0, 6) * 1800 -- 21:05 to 24:05 respawn timer in 30 minute intervals
+    local respawnTime = xi.worldbots.hnmRespawn('King_Arthro', 75900 + math.randomInt(0, 6) * 1800) -- 21:05 to 24:05 respawn timer in 30 minute intervals
     for offset = 1, 10 do
         GetMobByID(kingArthroID - offset):setRespawnTime(respawnTime)
     end

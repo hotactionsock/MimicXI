@@ -32,6 +32,7 @@ local REACH       = 20   -- members this close can be sung to (botcombat.cpp kSo
 local GOOD_ACC    = 30   -- accuracy over the mob's evasion that counts as hitting well (~90%)
 
 local CASTERS    = { WHM = true, BLM = true, SCH = true, SMN = true, GEO = true }
+local HEALERS    = { WHM = true, SCH = true } -- (their Ballads sung first)
 local MP_MELEE   = { BLU = true, RDM = true, PLD = true, BRD = true }
 local SHOOTERS   = { RNG = true, COR = true }
 
@@ -367,8 +368,27 @@ function songs.act(bot, charId, m, now, all, cast)
         end
     end
 
+    -- (a healer missing its Ballad comes first: the healers' MP is what a
+    -- fight runs out of - 2026-11-27. Otherwise the song most are missing:
+    -- with a dozen melee, March always won.)
+    local healerNeeds = {}
+    for _, member in ipairs(party) do
+        if HEALERS[jobName(member:getMainJob())] then
+            for _, song in ipairs(songsFor(bot, m, all, member, target)) do
+                if song.family == all.ballad and not hasSong(memory, member, song, now) then
+                    healerNeeds[song.id] = true
+                end
+            end
+        end
+    end
+
     local best = nil
-    for id, count in pairs(missing) do
+    for id in pairs(healerNeeds) do
+        if best == nil or order[id] < order[best] then
+            best = id
+        end
+    end
+    for id, count in pairs(best == nil and missing or {}) do
         if
             count > 0 and
             (best == nil or count > missing[best] or (count == missing[best] and order[id] < order[best]))

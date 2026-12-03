@@ -166,6 +166,42 @@ def line_total(key):
     return _line_totals[key]
 
 
+# Mission numbers as players say them (2026-11-27: "show mission progress as
+# 2-5 etc") - from the script file names: nation and Promathia '2_5_Ancient_Vows'
+# -> '2-5' (a 2-3 route leg, '2_3_1_...', is still 2-3); Zilart and Aht Urhgan
+# '05_Headstone_Pilgrimage' -> '5'. Keyed by area and the mission's display name.
+MISSION_FOLDERS = {'sandoria': 'sandoria', 'bastok': 'bastok', 'windurst': 'windurst', 'zilart': 'rotz', 'toau': 'toau',
+                   'cop': 'cop', 'wotg': 'wotg'}
+_mission_numbers = None
+
+
+def mission_numbers():
+    global _mission_numbers
+    if _mission_numbers is None:
+        _mission_numbers = {}
+        for area, folder in MISSION_FOLDERS.items():
+            path = os.path.normpath(os.path.join(_SCRIPTS, '..', 'missions', folder))
+            table = _mission_numbers.setdefault(area, {})
+            try:
+                files = os.listdir(path)
+            except OSError:
+                continue
+            for f in files:
+                m = re.match(r'^(\d+)_(\d+)_', f) if area in ('sandoria', 'bastok', 'windurst', 'cop') else re.match(r'^(\d+)_', f)
+                if not m or not f.endswith('.lua'):
+                    continue
+                number = '%d-%d' % (int(m.group(1)), int(m.group(2))) if m.lastindex == 2 else str(int(m.group(1)))
+                try:
+                    with open(os.path.join(path, f), encoding='utf-8', errors='replace') as handle:
+                        text = handle.read(4000)
+                except OSError:
+                    continue
+                key = re.search(r'xi\.mission\.id\.\w+\.([A-Z0-9_]+)', text)
+                if key:
+                    table.setdefault(_title(key.group(1)), number)
+    return _mission_numbers
+
+
 def _missions(blob, nation, bot_lines=None):
     bot_lines = bot_lines or {}
     result = []
@@ -188,12 +224,27 @@ def _missions(blob, nation, bot_lines=None):
         if index <= 2:
             for mid, name in table.get('nation', {}).items():
                 area_names.setdefault(mid, name)
+        current_name = None if current == none else area_names.get(current, 'Mission #{}'.format(current))
+        if current_name == 'None':
+            current_name = None  # (the log's own 'no mission')
+        numbers = mission_numbers().get(area, {})
+        # The furthest one done, by number (a bot between missions: its nation's, mostly).
+        best_done, best_key = None, (-1, -1)
+        for mid in range(64):
+            if mid < len(chunk) - 6 and chunk[6 + mid]:
+                no = numbers.get(area_names.get(mid))
+                if no:
+                    key = tuple(int(x) for x in no.split('-')) + ((0,) if '-' not in no else ())
+                    if key > best_key:
+                        best_done, best_key = no, key
         result.append({
             'storyline': label,
             'key':       area,
             'total':     line_total(area) if area in BOT_LINES else None,
             'completed': done,
-            'current': None if current == none else area_names.get(current, 'Mission #{}'.format(current)),
+            'current': current_name,
+            'number':  numbers.get(current_name),
+            'done_number': best_done,
         })
     return result
 
@@ -232,7 +283,9 @@ def character_progress(cur, charid):
     # (Several missions "completed" in one second are its history filled in at
     # once - worldbots_quests.lua backfill - not steps it took: left out.)
     recent = []
-    cur.execute("SELECT ts, event, message FROM world_bot_log WHERE charid = ? AND event IN "
+    # (FORCE INDEX: with ORDER BY id the planner walked the whole log backwards
+    # by id - 2 seconds a profile; its own rows by charid_ts are a few thousand)
+    cur.execute("SELECT ts, event, message FROM world_bot_log FORCE INDEX (charid_ts) WHERE charid = ? AND event IN "
                 "('quest_completed', 'mission_completed', 'mission_done', 'mission_bf', 'story_backfill') ORDER BY id DESC LIMIT 60",
                 (charid,))
     rows = cur.fetchall()

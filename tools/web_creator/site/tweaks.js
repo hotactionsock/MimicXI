@@ -50,8 +50,8 @@
   }
 
   function applyAll() {
-    applyPalette(state.palette);
-    applyFont(state.headingFont);
+    // Theme F (theme.css) owns the colours and fonts now: the old palette
+    // and heading-font tweaks would paint over it, so they're not applied.
     applyFantasy(state.fantasy);
   }
 

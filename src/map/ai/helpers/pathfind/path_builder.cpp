@@ -38,14 +38,17 @@ auto NavPathBuilder::findPath(const position_t& start, const position_t& end) co
 {
     auto result = navMesh_.findPath(start, end);
 
-    // findPath searches 2.5f XZ per endpoint, so two fallbacks handle endpoints outside that radius.
-    // An off-mesh end paths to the nearest on-mesh point via the wider 30f radius.
-    // An off-mesh start builds from the nearest on-mesh point, and the mob slides back on within a tick or two.
+    // findPath searches 2.5f XZ per endpoint, so two fallbacks handle endpoints slightly outside that radius.
+    // Guard both snaps tightly (<= 6.0f XZ, <= 3.5f Y) so Detour's 30x60x30 largePolyPickExt never
+    // snaps a bot or target up a sheer cliff or across a wall.
+    constexpr float kMaxSnapXZ = 6.0f;
+    constexpr float kMaxSnapY  = 3.5f;
+
     if (!result)
     {
         if (const auto closestEnd = navMesh_.findClosestValidPoint(end))
         {
-            if (!isNear(start, *closestEnd))
+            if (distance(*closestEnd, end, true) <= kMaxSnapXZ && std::abs(closestEnd->y - end.y) <= kMaxSnapY && !isNear(start, *closestEnd))
             {
                 result = navMesh_.findPath(start, *closestEnd);
             }
@@ -56,7 +59,7 @@ auto NavPathBuilder::findPath(const position_t& start, const position_t& end) co
     {
         if (const auto closestStart = navMesh_.findClosestValidPoint(start))
         {
-            if (!isNear(*closestStart, end))
+            if (distance(*closestStart, start, true) <= kMaxSnapXZ && std::abs(closestStart->y - start.y) <= kMaxSnapY && !isNear(*closestStart, end))
             {
                 result = navMesh_.findPath(*closestStart, end);
             }
@@ -68,17 +71,19 @@ auto NavPathBuilder::findPath(const position_t& start, const position_t& end) co
         return std::nullopt;
     }
 
-    // Close any end-gap on complete paths, since the wider 30f search may beat findPath's 2.5f result.
+    // Close any small end-gap on complete paths, never jumping across a cliff or wall.
     if (!result->isPartial && !result->points.empty())
     {
-        // A gap this small can never be beaten, and the 30f search costs 13x a normal lookup.
-        const float lastWaypointGap = distance(result->points.back().position, end);
-        if (lastWaypointGap > 0.1f)
+        const position_t& lastPt          = result->points.back().position;
+        const float       lastWaypointGap = distance(lastPt, end);
+        if (lastWaypointGap > 0.1f && lastWaypointGap <= 4.0f)
         {
             if (const auto closestEnd = navMesh_.findClosestValidPoint(end))
             {
                 const float closestGap = distance(*closestEnd, end);
-                if (closestGap < lastWaypointGap - 0.1f)
+                if (closestGap < lastWaypointGap - 0.1f &&
+                    distance(lastPt, *closestEnd, true) <= 4.0f &&
+                    std::abs(lastPt.y - closestEnd->y) <= 2.5f)
                 {
                     result->points.emplace_back(pathpoint_t{ *closestEnd, 0s, false });
                 }

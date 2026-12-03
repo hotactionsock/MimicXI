@@ -316,6 +316,16 @@ auto MapEngine::init() -> Task<void>
                 co_return;
             });
 
+        // World bots: a watched bot's surroundings a few times a second, over
+        // localhost UDP to the website (botstream.py) - the live 3D viewer.
+        botStreamToken_ = scheduler_.intervalOnMainThread(
+            kBotStreamInterval,
+            []() -> Task<void>
+            {
+                botutils::UpdateBotStream();
+                co_return;
+            });
+
         // World bots: run !worldbot commands queued from outside the game (the
         // website's GM console - see utils/botconsole.h).
         botConsoleToken_ = scheduler_.intervalOnMainThread(

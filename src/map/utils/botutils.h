@@ -153,6 +153,11 @@ void UpdateBotLogins();
 // can't all leave at once. Asking again while already leaving is always yes.
 auto ReserveBotLogOff(uint32 charId) -> bool;
 
+// A bot asleep until `until` (not woken early for a gap); WakeBot: up now.
+void SetBotSleep(uint32 charId, uint32 until);
+void WakeBot(uint32 charId);
+auto GetBotSleep(uint32 charId) -> uint32;
+
 struct BotPopulation
 {
     uint32 target;  // map.WORLDBOTS_POPULATION (0 = none)

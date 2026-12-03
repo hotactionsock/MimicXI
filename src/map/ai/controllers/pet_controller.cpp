@@ -230,6 +230,7 @@ auto CPetController::TryDeaggro() -> bool
     // target is no longer valid, so wipe them from our enmity list
     if (PTarget->isDead() || PTarget->isMounted() || PTarget->loc.zone->GetID() != PPet->loc.zone->GetID() ||
         PPet->StatusEffectContainer->GetConfrontationEffect() != PTarget->StatusEffectContainer->GetConfrontationEffect() ||
+        PPet->PBattlefield != PTarget->PBattlefield ||
         PPet->getBattleID() != PTarget->getBattleID())
     {
         return true;

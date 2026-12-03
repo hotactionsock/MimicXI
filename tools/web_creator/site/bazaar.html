@@ -3,13 +3,14 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Augmented Bazaar - MimicXI</title>
+  <title>Augmented Bazaar — MimicXI</title>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:ital,wght@0,400;0,500;0,600;1,400&family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Archivo:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="styles.css">
   <link rel="stylesheet" href="bots.css">
   <script>window.MIMIC_API_BASE = "";</script>
+  <link rel="stylesheet" href="theme.css">
 </head>
 <body data-screen-label="Augmented Bazaar">
 
@@ -17,20 +18,34 @@
     <div class="container">
       <span class="eyebrow">The living world</span>
       <h1>Augmented Bazaar</h1>
-      <p class="lede">Augmented gear can't go on the Auction House - this is where it changes hands. Adventurers list what they've outgrown; others buy what makes them stronger. Every piece carries the name of whoever found it.</p>
+      <p class="lede">Augmented gear can't go on the Auction House — this is where it changes hands. Adventurers list what they've outgrown and buy upgrades from one another.</p>
     </div>
   </section>
 
   <section class="bots-shell">
     <div class="container">
       <div class="bz-filters">
+        <input id="bz-query" class="console-select bz-wide" type="search" placeholder="Search item name…" aria-label="Search item name">
         <select id="bz-slot" class="console-select" aria-label="Slot"><option value="">Any slot</option></select>
         <select id="bz-job" class="console-select" aria-label="Job"><option value="">Any job</option></select>
-        <input id="bz-stat" class="console-select" type="search" placeholder="Augment (e.g. STR, Accuracy)" aria-label="Augment stat">
-        <input id="bz-finder" class="console-select" type="search" placeholder="Found by" aria-label="Found by">
+        <input id="bz-stat" class="console-select" type="search" placeholder="Augment (STR, Acc…)" aria-label="Augment stat">
+        <select id="bz-sort" class="console-select" aria-label="Sort by">
+          <option value="newest">Sort: Newest</option>
+          <option value="price_asc">Price: Low &rarr; High</option>
+          <option value="price_desc">Price: High &rarr; Low</option>
+          <option value="level_desc">Level: High &rarr; Low</option>
+          <option value="level_asc">Level: Low &rarr; High</option>
+          <option value="augs_desc">Most augments</option>
+          <option value="name_asc">Name: A &rarr; Z</option>
+        </select>
+        <input id="bz-finder" class="console-select bz-wide" type="search" placeholder="Found by adventurer…" aria-label="Found by">
         <label class="console-meta bz-lv">Lv <input id="bz-lvmin" class="sponsor-num" type="number" min="1" max="99" placeholder="1">
-          - <input id="bz-lvmax" class="sponsor-num" type="number" min="1" max="99" placeholder="99"></label>
+          &ndash; <input id="bz-lvmax" class="sponsor-num" type="number" min="1" max="99" placeholder="75"></label>
+      </div>
+
+      <div class="bz-bar-meta">
         <span class="console-meta" id="bz-count"></span>
+        <button type="button" class="filter-chip" id="bz-clear" hidden>Clear filters</button>
       </div>
       <p class="console-meta" id="bz-sponsor-note" hidden></p>
 
@@ -45,9 +60,15 @@
           <tbody id="bz-listings"><tr><td colspan="9" class="bots-loading">Opening the stalls…</td></tr></tbody>
         </table>
       </div>
+      <div class="bz-cards" id="bz-cards" aria-live="polite">
+        <div class="bots-loading">Opening the stalls…</div>
+      </div>
+      <div class="bz-more-wrap" id="bz-more-wrap" hidden>
+        <button type="button" class="btn btn-ghost" id="bz-more"></button>
+      </div>
 
       <h2 class="boards-section">Recently sold</h2>
-      <ol class="chron-feed" id="bz-sales"></ol>
+      <ol class="bz-sales-list" id="bz-sales"></ol>
     </div>
   </section>
 
@@ -57,46 +78,49 @@
   <script>
     (function () {
       const B = window.MimicBots;
+      const PAGE_SIZE = 40;
       let data = { listings: [], slots: [], jobs: [] };
-      let mine = null;          // the bot this account sponsors: { charid, name }
-      let flash = {};           // listing id -> message after asking
+      let mine = null;
+      let flash = {};
+      let askOpen = null;
+      let pageLimit = PAGE_SIZE;
 
       const gil = n => `${Number(n).toLocaleString()} gil`;
       const who = p => p && p.charid ? `<a class="feed-name" href="bot.html?id=${p.charid}">${B.esc(p.name)}</a>` : B.esc((p && p.name) || "someone");
+      const baseStats = list => (Array.isArray(list) ? list : []).map(s => `<span class="bz-stat">${B.esc(s)}</span>`).join("");
       const stats = a => Object.entries(a || {}).map(([k, v]) => `<span class="bz-aug">${B.esc(k)}${B.esc(v)}</span>`).join("");
 
       async function post(path, body) {
         const r = await fetch(path, { method: "POST", credentials: "include",
           headers: { "Content-Type": "application/json", Accept: "application/json" }, body: JSON.stringify(body) });
-        let j = {}; try { j = await r.json(); } catch (e) { /* none */ }
+        let j = {}; try { j = await r.json(); } catch (e) {}
         return { ok: r.ok, status: r.status, body: j };
       }
 
-      let askOpen = null;       // listing id with its "ask my bot" row open
-
-      function jobsText(jobs) {
-        return jobs.join(" ");
+      function askFormHtml(l) {
+        return `
+          <form class="bz-ask" data-listing="${l.id}">
+            <span class="console-meta">Ask ${B.esc(mine.name)} to buy ${B.esc(l.name)}, paying up to</span>
+            <input class="sponsor-num" type="number" min="1" step="1" value="${l.price}" name="max">
+            <span class="console-meta">gil</span>
+            <button type="submit" class="btn btn-primary">Ask</button>
+            ${flash[l.id] ? `<span class="console-meta">${B.esc(flash[l.id])}</span>` : ""}
+          </form>`;
       }
 
       function row(l) {
         const open = askOpen === l.id;
         const ask = mine ? `<button type="button" class="filter-chip bz-ask-btn${open ? " is-active" : ""}" data-ask="${l.id}" title="Ask ${B.esc(mine.name)} to buy it">Ask</button>` : "";
-        const askRow = open ? `
-          <tr class="bz-ask-row"><td colspan="9">
-            <form class="bz-ask" data-listing="${l.id}">
-              <span class="console-meta">Ask ${B.esc(mine.name)} to buy ${B.esc(l.name)}, paying up to</span>
-              <input class="sponsor-num" type="number" min="1" step="1" value="${l.price}" name="max"> <span class="console-meta">gil</span>
-              <button type="submit" class="btn btn-primary">Ask</button>
-              ${flash[l.id] ? `<span class="console-meta">${B.esc(flash[l.id])}</span>` : ""}
-            </form>
-          </td></tr>` : "";
+        const askRow = open ? `<tr class="bz-ask-row"><td colspan="9">${askFormHtml(l)}</td></tr>` : "";
+        const baseHtml = baseStats(l.base_stats);
+        const augHtml = stats(l.augments);
         return `
           <tr>
             <td class="bz-name">${B.esc(l.name)}${l.junk ? ` <span class="console-meta">clearance</span>` : ""}</td>
             <td class="bz-num">${l.level || ""}</td>
             <td>${B.esc(l.slots.join("/"))}</td>
-            <td class="bz-augs">${stats(l.augments) || `<span class="console-meta">-</span>`}</td>
-            <td class="console-meta" title="${B.esc(l.jobs.join(" "))}">${B.esc(jobsText(l.jobs))}</td>
+            <td class="bz-augs">${baseHtml}${augHtml || (!baseHtml ? `<span class="console-meta">-</span>` : "")}</td>
+            <td class="console-meta" title="${B.esc(l.jobs.join(" "))}">${B.esc(l.jobs.join(" "))}</td>
             <td>${B.esc(l.finder || "")}</td>
             <td>${who(l.seller)} <span class="console-meta">${B.ago(l.listed_at)}</span></td>
             <td class="bz-num bz-price">${gil(l.price)}</td>
@@ -104,7 +128,31 @@
           </tr>${askRow}`;
       }
 
-      // Sorting: click a column header (again to reverse). Newest first until then.
+      function mobileCard(l) {
+        const open = askOpen === l.id;
+        const baseHtml = baseStats(l.base_stats);
+        const augHtml = stats(l.augments);
+        const askBtn = mine ? `<button type="button" class="filter-chip bz-ask-btn${open ? " is-active" : ""}" data-ask="${l.id}">${open ? "Close" : `Ask ${B.esc(mine.name)}`}</button>` : "";
+        return `
+          <article class="bz-mcard">
+            <div class="bz-mcard-top">
+              <div class="bz-mcard-title">${B.esc(l.name)}${l.junk ? ` <span class="console-meta">clearance</span>` : ""}</div>
+              <div class="bz-price">${gil(l.price)}</div>
+            </div>
+            <div class="bz-mcard-sub">
+              ${l.level ? `<span><strong>Lv ${l.level}</strong></span>` : ""}
+              <span>${B.esc(l.slots.join(" / "))}</span>
+              ${l.jobs.length ? `<span class="console-meta">${B.esc(l.jobs.join(" "))}</span>` : ""}
+            </div>
+            ${(baseHtml || augHtml) ? `<div class="bz-augs">${baseHtml}${augHtml}</div>` : ""}
+            <div class="bz-mcard-foot">
+              <span>Seller: ${who(l.seller)} · ${B.ago(l.listed_at)}${l.finder ? ` · Found by ${B.esc(l.finder)}` : ""}</span>
+              ${askBtn}
+            </div>
+            ${open ? askFormHtml(l) : ""}
+          </article>`;
+      }
+
       let sortKey = null, sortDir = 1;
       const KEYS = {
         name:   l => l.name.toLowerCase(),
@@ -118,9 +166,13 @@
       };
 
       function shown() {
+        const q  = document.getElementById("bz-query").value.trim().toLowerCase();
         const lo = Number(document.getElementById("bz-lvmin").value) || 0;
         const hi = Number(document.getElementById("bz-lvmax").value) || 999;
-        const list = data.listings.filter(l => (l.level || 0) >= lo && (l.level || 0) <= hi);
+        const list = data.listings.filter(l =>
+          (l.level || 0) >= lo && (l.level || 0) <= hi &&
+          (!q || (l.name || "").toLowerCase().includes(q))
+        );
         if (!sortKey) return list.sort((a, b) => b.listed_at - a.listed_at);
         const key = KEYS[sortKey];
         return list.sort((a, b) => {
@@ -136,19 +188,38 @@
         });
       }
 
-      function draw() {
-        const el = document.getElementById("bz-listings");
-        const list = shown();
-        el.innerHTML = list.length ? list.map(row).join("")
-          : `<tr><td colspan="9" class="rel-empty">Nothing for sale${filtersOn() ? " that matches" : " right now"}.</td></tr>`;
-        B.setText("bz-count", `${list.length} piece${list.length === 1 ? "" : "s"}`);
+      function filtersOn() {
+        return ["bz-query", "bz-slot", "bz-job", "bz-stat", "bz-finder", "bz-lvmin", "bz-lvmax"].some(id => document.getElementById(id).value.trim());
       }
 
-      function filtersOn() {
-        return ["bz-slot", "bz-job", "bz-stat", "bz-finder", "bz-lvmin", "bz-lvmax"].some(id => document.getElementById(id).value.trim());
+      function draw() {
+        const list = shown();
+        const slice = list.slice(0, pageLimit);
+        const emptyMsg = `Nothing for sale${filtersOn() ? " that matches" : " right now"}.`;
+
+        document.getElementById("bz-listings").innerHTML = slice.length
+          ? slice.map(row).join("")
+          : `<tr><td colspan="9" class="rel-empty">${emptyMsg}</td></tr>`;
+
+        document.getElementById("bz-cards").innerHTML = slice.length
+          ? slice.map(mobileCard).join("")
+          : `<p class="rel-empty">${emptyMsg}</p>`;
+
+        const rem = list.length - slice.length;
+        const moreWrap = document.getElementById("bz-more-wrap");
+        if (rem > 0) {
+          moreWrap.hidden = false;
+          document.getElementById("bz-more").textContent = `Show more (${rem} remaining)`;
+        } else {
+          moreWrap.hidden = true;
+        }
+
+        B.setText("bz-count", `${list.length} piece${list.length === 1 ? "" : "s"}${rem > 0 ? ` (showing ${slice.length})` : ""}`);
+        document.getElementById("bz-clear").hidden = !filtersOn();
       }
 
       async function load() {
+        pageLimit = PAGE_SIZE;
         const q = new URLSearchParams();
         const add = (k, id) => { const v = document.getElementById(id).value.trim(); if (v) q.set(k, v); };
         add("slot", "bz-slot"); add("job", "bz-job"); add("stat", "bz-stat"); add("finder", "bz-finder");
@@ -166,9 +237,12 @@
 
       async function loadSales() {
         let sales = [];
-        try { sales = (await B.getJson("/api/bazaar/sales")).sales || []; } catch (e) { /* none */ }
+        try { sales = (await B.getJson("/api/bazaar/sales")).sales || []; } catch (e) {}
         document.getElementById("bz-sales").innerHTML = sales.length ? sales.slice(0, 30).map(s => `
-          <li class="chron-item">${who(s.buyer)} bought <strong>${B.esc(s.name)}</strong> from ${who(s.seller)} for ${gil(s.price)}${s.finder ? ` <span class="console-meta">(found by ${B.esc(s.finder)})</span>` : ""} <span class="console-meta">${B.ago(s.closed_at)}</span></li>`).join("")
+          <li class="bz-sale-item">
+            <div>${who(s.buyer)} bought <strong>${B.esc(s.name)}</strong> for <span class="bz-price">${gil(s.price)}</span></div>
+            <span class="bz-sale-meta">from ${who(s.seller)}${s.finder ? ` · found by ${B.esc(s.finder)}` : ""} · ${B.ago(s.closed_at)}</span>
+          </li>`).join("")
           : `<li class="rel-empty">No sales yet.</li>`;
       }
 
@@ -184,22 +258,57 @@
         }
       }
 
-      document.getElementById("bz-listings").addEventListener("submit", async ev => {
-        const form = ev.target.closest(".bz-ask");
-        if (!form || !mine) return;
-        ev.preventDefault();
-        const listing = Number(form.dataset.listing);
-        const max = Number(form.querySelector("[name=max]").value);
-        const r = await post(`/api/bots/${mine.charid}/sponsor/actions`, { action: "bazaar", listing, max_price: max });
-        flash[listing] = r.ok ? "Asked - see its sponsor panel for progress." : (r.body.error || `That didn't work (HTTP ${r.status}).`);
+      function wireAskContainer(el) {
+        el.addEventListener("submit", async ev => {
+          const form = ev.target.closest(".bz-ask");
+          if (!form || !mine) return;
+          ev.preventDefault();
+          const listing = Number(form.dataset.listing);
+          const max = Number(form.querySelector("[name=max]").value);
+          const r = await post(`/api/bots/${mine.charid}/sponsor/actions`, { action: "bazaar", listing, max_price: max });
+          flash[listing] = r.ok ? "Asked — see its sponsor panel for progress." : (r.body.error || `That didn't work (HTTP ${r.status}).`);
+          draw();
+        });
+        el.addEventListener("click", ev => {
+          const btn = ev.target.closest("[data-ask]");
+          if (!btn) return;
+          const id = Number(btn.dataset.ask);
+          askOpen = askOpen === id ? null : id;
+          draw();
+        });
+      }
+      wireAskContainer(document.getElementById("bz-listings"));
+      wireAskContainer(document.getElementById("bz-cards"));
+
+      document.getElementById("bz-more").addEventListener("click", () => {
+        pageLimit += PAGE_SIZE;
         draw();
       });
 
-      document.getElementById("bz-listings").addEventListener("click", ev => {
-        const btn = ev.target.closest("[data-ask]");
-        if (!btn) return;
-        const id = Number(btn.dataset.ask);
-        askOpen = askOpen === id ? null : id;
+      document.getElementById("bz-clear").addEventListener("click", () => {
+        ["bz-query", "bz-slot", "bz-job", "bz-stat", "bz-finder", "bz-lvmin", "bz-lvmax"].forEach(id => {
+          document.getElementById(id).value = "";
+        });
+        document.getElementById("bz-sort").value = "newest";
+        sortKey = null; sortDir = 1;
+        paintHead();
+        load();
+      });
+
+      document.getElementById("bz-sort").addEventListener("change", ev => {
+        const v = ev.target.value;
+        const map = {
+          newest:     [null, 1],
+          price_asc:  ["price", 1],
+          price_desc: ["price", -1],
+          level_desc: ["level", -1],
+          level_asc:  ["level", 1],
+          augs_desc:  ["augs", -1],
+          name_asc:   ["name", 1],
+        };
+        const pair = map[v] || [null, 1];
+        sortKey = pair[0]; sortDir = pair[1];
+        paintHead();
         draw();
       });
 
@@ -209,13 +318,15 @@
         const th = ev.target.closest("th[data-sort]");
         if (!th) return;
         const k = th.dataset.sort;
-        // Numbers start highest first; text A-Z.
         if (sortKey === k) sortDir = -sortDir;
         else { sortKey = k; sortDir = ["level", "price", "augs", "jobs"].includes(k) ? -1 : 1; }
         paintHead();
         draw();
       });
-      ["bz-lvmin", "bz-lvmax"].forEach(id => document.getElementById(id).addEventListener("input", draw));
+      ["bz-query", "bz-lvmin", "bz-lvmax"].forEach(id => document.getElementById(id).addEventListener("input", () => {
+        pageLimit = PAGE_SIZE;
+        draw();
+      }));
       ["bz-stat", "bz-finder"].forEach(id => document.getElementById(id).addEventListener("input", () => {
         clearTimeout(timer); timer = setTimeout(load, 300);
       }));

@@ -6,26 +6,33 @@
   <title>Linkshell — MimicXI</title>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:ital,wght@0,400;0,500;0,600;1,400&family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Archivo:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="styles.css">
   <link rel="stylesheet" href="bots.css">
+  <link rel="stylesheet" href="linkshell.css">
   <script>window.MIMIC_API_BASE = "";</script>
+  <link rel="stylesheet" href="theme.css">
 </head>
 <body data-screen-label="Linkshell">
 
-  <section class="page-hero">
+  <section class="lsx-head">
     <div class="container">
-      <a class="back-link" href="linkshells.html">← All linkshells</a>
-      <span class="eyebrow">Linkshell</span>
-      <h1 id="ls-title">…</h1>
-      <p class="lede" id="ls-lede"></p>
+      <a class="back-link" href="linkshells.html">&larr; All linkshells</a>
+      <span class="eyebrow" id="ls-eyebrow">Linkshell</span>
+      <h1><span class="lsx-swatch" aria-hidden="true"></span><span id="ls-title">…</span></h1>
+      <p class="lsx-sub" id="ls-sub"></p>
+      <p class="lsx-charter" id="ls-charter" hidden></p>
+      <p class="lsx-seeking" id="ls-seeking" hidden></p>
+      <div class="lsx-rule"></div>
     </div>
   </section>
 
-  <section class="bots-shell">
+  <section class="lsx-shell">
     <div class="container">
+      <div id="ls-top"></div>
+      <nav class="lsx-tabs" id="ls-tabs" role="tablist" aria-label="Linkshell sections"></nav>
       <div id="ls-root" aria-live="polite">
-        <div class="bots-loading">Finding the linkshell…</div>
+        <div class="lsx-loading">Finding the linkshell…</div>
       </div>
     </div>
   </section>
@@ -36,217 +43,463 @@
   <script>
     (function () {
       const B = window.MimicBots;
+      const esc = B.esc;
       const REFRESH_MS = 30000;
-      const id = parseInt(new URLSearchParams(location.search).get("id"), 10);
+      const params = new URLSearchParams(location.search);
+      const id = parseInt(params.get("id"), 10);
+      const top = document.getElementById("ls-top");
+      const tabsEl = document.getElementById("ls-tabs");
       const root = document.getElementById("ls-root");
 
-      // Endgame (worldbots_endgame.lua): HNM roster size, the bank, the next
-      // event and allied linkshells.
+      let ls = null;          // /api/linkshells/<id>
+      let ev = null;          // /api/linkshells/<id>/events (Events + Loot tabs; fetched when first opened)
+      let evLoading = false;
+      let tab = params.get("tab") || "roster";
+      let allBosses = false;  // Loot: every boss, or only those someone wants from
+
+      // ── Small helpers ───────────────────────────────────────────
+      const plural = (n, one, many) => `${n} ${n === 1 ? one : (many || one + "s")}`;
+      const timeAgo = ts => ts ? `<time data-ts="${ts}">${B.ago(ts)}</time>` : "";
+      function job(abbr, level) {
+        return `${B.jobDia(abbr)}${esc(abbr || "?")}${level != null ? ` ${level}` : ""}`;
+      }
+      function whoCell(m) {
+        return `<a class="lsx-who" href="bot.html?id=${m.charid}">${B.avatar(m, "board-avatar")}<span class="lsx-name">${esc(m.name)}</span></a>`;
+      }
+      function where(m) {
+        return `<span class="lsx-where${m.online ? " is-on" : ""}"><span class="dia"></span>${m.online ? esc(m.zone || "Online") : "Resting"}</span>`;
+      }
+      function table(caption, head, rows, cls) {
+        return `
+          <div class="lsx-table-wrap">
+            <table class="lsx-table ${cls || ""}">
+              ${caption ? `<caption>${caption}</caption>` : ""}
+              <thead><tr>${head}</tr></thead>
+              <tbody>${rows}</tbody>
+            </table>
+          </div>`;
+      }
       // A posted night: weekday, date and time (the viewer's clock), and how far off.
       function nightTime(at) {
         const d = new Date(at * 1000);
         const when = d.toLocaleString(undefined, { weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
         const mins = Math.round((at - Date.now() / 1000) / 60);
         const off = mins <= 0 ? "now" : mins < 60 ? `in ${mins} min` : mins < 48 * 60 ? `in ${Math.round(mins / 60)} h` : `in ${Math.round(mins / 1440)} days`;
-        return `${B.esc(when)} <span class="console-meta">(${off})</span>`;
+        return { when, off };
       }
 
-      // The NM board: each endgame NM - up, due when, or its placeholders up -
-      // and whether this linkshell could take it on (and if not, why).
-      function nmStateText(n) {
-        if (n.state === "up") return `<span class="nm-state is-up">up now</span>`;
-        if (n.state === "hq_up") return `<span class="nm-state is-up">${B.esc(n.hq || "its HQ")} is up</span>`;
-        if (n.state === "pops_now") return `<span class="nm-state is-up">can be popped now</span>`;
-        if (n.state === "pop_items") return `<span class="nm-state">popped with its items</span>`;
-        if (n.state === "event") return `<span class="console-meta">any night</span>`;
-        if (n.state === "weather") return `<span class="nm-state">window open - waiting on a dust storm</span>`;
-        if (n.state === "due" && n.due) {
-          const mins = Math.round((n.due - Date.now() / 1000) / 60);
-          return `<span class="nm-state is-timer">${mins <= 0 ? "any moment" : mins < 90 ? `due in ${mins} min` : `due in ${Math.round(mins / 60)} h`}</span>`;
-        }
-        return `<span class="nm-state">no timer known</span>`;
+      // ── Header, stats and the next raid ────────────────────────
+      function renderHead() {
+        const endgame = ls.kind === "endgame";
+        document.title = `${ls.name} — MimicXI`;
+        document.getElementById("ls-title").textContent = ls.name;
+        if (ls.color) document.querySelector(".lsx-head").style.setProperty("--ls-colour", ls.color); // its colour in game
+        document.getElementById("ls-eyebrow").textContent = endgame ? "Endgame linkshell" : "Social linkshell";
+        const f = ls.flair || {};
+        const bits = [
+          f.vibe ? `<span class="lsx-kind">${esc(f.vibe)}</span>` : "",
+          endgame ? `<span class="lsx-kind is-endgame">Endgame</span>` : "",
+          ls.leader ? `<span>Led by <a href="bot.html?id=${ls.leader.charid}">${esc(ls.leader.name)}</a></span>` : "",
+          `<span>Founded ${B.ago(ls.founded)}</span>`,
+        ].filter(Boolean);
+        document.getElementById("ls-sub").innerHTML = bits.join("");
+        const ch = document.getElementById("ls-charter");
+        ch.hidden = !f.charter; ch.textContent = f.charter || "";
+        const sk = document.getElementById("ls-seeking");
+        sk.hidden = !f.seeking; sk.innerHTML = f.seeking ? `<b>Seeking:</b> ${esc(f.seeking)}` : "";
       }
 
-      function nmBoardHtml(nms) {
-        if (!(nms || []).length) return "";
-        return `
-          <div class="ls-eg-row ls-eg-label">Endgame: NMs, Dynamis and KSNMs</div>
-          <table class="ls-nm-board">
-            <tbody>${nms.map(n => `
-              <tr class="${n.feasible ? "is-feasible" : ""}">
-                <td><strong>${B.esc(n.name)}</strong> <span class="console-meta">${B.esc(n.zone || "")}</span></td>
-                <td>${nmStateText(n)}</td>
-                <td class="console-meta">${B.esc(n.needs)}</td>
-                <td>${n.feasible == null ? "" : n.feasible ? `<span class="party-tag is-called">Ready</span>` : `<span class="console-meta">${B.esc(n.why || "")}</span>`}</td>
-              </tr>`).join("")}</tbody>
-          </table>`;
-      }
-
-      // The linkshell's bank (worldbots_lsbank.lua): gil, items, the ledger.
-      function bankHtml(bank) {
-        bank = bank || { gil: 0, items: [], ledger: [] };
-        return `
-          <p class="ls-prospect-intro">Gil and items its members give and use. Officers and the leader can take items and spend or sell for the linkshell; members take up to 3 items a day; recruits put in only.</p>
-          <div class="ls-eg-row">Gil: <span class="ls-eg-num">${(bank.gil || 0).toLocaleString()}</span></div>
-          ${(bank.items || []).length
-            ? `<ul class="ls-members">${bank.items.map(i => `<li class="ls-member"><span class="board-name">${B.esc(i.name)}</span> <span class="console-meta">x${i.qty}${i.at ? ` · in <time data-ts="${i.at}">${B.ago(i.at)}</time>` : ""}</span></li>`).join("")}</ul>`
-            : `<p class="feed-empty">No items yet.</p>`}
-          <h3 class="story-label">Ledger</h3>
-          ${(bank.ledger || []).length
-            ? `<ol class="ls-events">${bank.ledger.map(l => `<li><time data-ts="${l.ts}">${B.ago(l.ts)}</time> ${B.esc(l.message)}</li>`).join("")}</ol>`
-            : `<p class="feed-empty">Nothing in or out yet.</p>`}`;
-      }
-
-      function endgameHtml(eg) {
+      function nextRaidHtml(eg) {
         if (!eg) return "";
-        const bank = eg.bank || {};
-        const coins = (bank.bills || 0) + (bank.coins || 0) + (bank.shells || 0);
-        const ev = eg.event;
+        const night = (eg.nights || []).filter(n => n.at > Date.now() / 1000 - 3600).sort((a, b) => a.at - b.at)[0];
+        const win = eg.raid_window;
+        const winText = win ? `Raid hours ${esc(win.start)}-${esc(win.end)} server time${win.offset ? ` (${esc(win.local_start)}-${esc(win.local_end)} for its ${esc(win.region)} crowd)` : ""}` : "";
+        if (eg.event) {
+          return `
+            <div class="lsx-next">
+              <div class="lsx-next-head"><span class="section-label">Happening now</span>${winText ? `<span class="lsx-faint">${winText}</span>` : ""}</div>
+              ${B.liveEventHtml(eg.event)}
+            </div>`;
+        }
+        if (!night && !winText) return "";
+        let head = `<span class="lsx-faint">No raid night posted.</span>`;
+        if (night) {
+          const t = nightTime(night.at);
+          head = `<span class="lsx-next-when">${esc(t.when)}</span><span class="lsx-faint">${t.off}</span>
+                  <span>${esc(night.plan)}${night.target ? ` - likely <b>${esc(night.target)}</b>` : ""}${night.one_off ? ` <span class="lsx-faint">(one-off)</span>` : ""}</span>`;
+        }
         return `
-          <h2 class="section-label">Endgame</h2>
-          <div class="ls-endgame">
-            <div class="ls-eg-row"><span class="ls-eg-num">${eg.hnm || 0}</span> HNM members <span class="console-meta">(a main at 75)</span>
-              · <span class="ls-eg-num">${eg.ready || 0}</span> ready for endgame <span class="console-meta">(66+)</span></div>
-            <div class="ls-eg-row">Bank: <span class="ls-eg-num">${(bank.gil || 0).toLocaleString()}</span> gil${coins ? ` · ${coins.toLocaleString()} Dynamis currency` : ""}</div>
-            <div class="ls-eg-row">${ev
-              ? `Next: <strong>${B.esc(ev.type)}</strong> ${ev.at > Date.now() / 1000 ? `in ${Math.max(1, Math.round((ev.at - Date.now() / 1000) / 60))} min` : "now"}${ev.ally ? ` with ${B.esc(ev.ally)}` : ""} · ${ev.called} called`
-              : `<span class="console-meta">Nothing planned yet.</span>`}</div>
-            <div class="ls-eg-row ls-eg-nights"><span class="ls-eg-label">Endgame nights</span>${(eg.nights || []).length
-              ? (eg.nights || []).map(n => `<span class="ls-eg-night"><time>${nightTime(n.at)}</time> <strong>${B.esc(n.plan)}</strong>${n.target ? ` - likely ${B.esc(n.target)}` : ""}${n.one_off ? ` <span class="console-meta">(one-off)</span>` : ""}</span>`).join("")
-              : `<span class="console-meta">None posted.</span>`}</div>
-            ${nmBoardHtml(eg.nms)}
-            ${(eg.allies || []).length ? `<div class="ls-eg-row">Allies: ${eg.allies.map(a => `<a href="linkshell.html?id=${a.id}"${a.color ? ` style="color:${B.esc(a.color)}"` : ""}>${B.esc(a.name)}</a>`).join(", ")}</div>` : ""}
+          <div class="lsx-next">
+            <div class="lsx-next-head"><span class="section-label">Next raid</span>${head}</div>
+            ${winText ? `<span class="lsx-faint">${winText}</span>` : ""}
           </div>`;
       }
 
-      function member(m) {
-        return `
-          <li class="ls-member">
-            ${B.avatar(m, "board-avatar")}
-            <span class="board-who">
-              <span class="ls-name-row"><a class="board-name" href="bot.html?id=${m.charid}">${B.esc(m.name)}</a>${m.leader ? `<span class="party-tag is-leader">Leader</span>` : m.officer ? `<span class="party-tag is-officer">Officer</span>` : m.recruit ? `<span class="party-tag" title="On probation: put in to the bank, can't take out yet">Recruit</span>` : ""}${m.hnm ? `<span class="party-tag is-hnm" title="Marked HNM by the leader: a main at 75 - endgame comes first">HNM</span>` : ""}${m.called ? `<span class="party-tag is-called" title="Called to the linkshell's next event">Called</span>` : ""}</span>
-              <span class="board-sub"><span class="job-chip" data-job="${B.esc(m.main_abbr || "")}">${B.esc(m.main_abbr || "?")}</span> ${m.main_level} · ${(m.achievement_score || 0).toLocaleString()} achievement points · joined ${B.ago(m.joined)}</span>
-              ${(m.mains || []).length ? `<span class="board-sub ls-mains" title="Main jobs - the ones it plays for the linkshell">Mains: ${m.mains.map(j => `<span class="job-chip" data-job="${B.esc(j)}">${B.esc(j)}</span>`).join(" ")}${m.standing ? ` · standing ${m.standing}` : ""}</span>` : ""}
-            </span>
-            <span class="ls-where"><span class="bot-presence ${m.online ? "is-online" : ""}"></span><span class="ls-zone">${m.online ? B.esc(m.zone) : "Resting"}</span></span>
-          </li>`;
+      function renderTop() {
+        const eg = ls.endgame;
+        const stat = (num, label, note) => `<div class="lsx-stat"><div class="num">${num}</div><div class="label">${label}</div>${note ? `<div class="note">${note}</div>` : ""}</div>`;
+        top.innerHTML = `
+          <div class="lsx-stats">
+            ${stat(ls.members, "Members", plural(ls.online, "online now", "online now"))}
+            ${eg ? stat(eg.hnm || 0, "HNM members", `${eg.ready || 0} ready for endgame (66+)`) : stat(ls.combined_level.toLocaleString(), "Combined level")}
+            ${eg ? stat(ls.combined_level.toLocaleString(), "Combined level") : stat(((ls.bank || {}).gil || 0).toLocaleString(), "Gil in the bank")}
+            ${stat((ls.achievement_score || 0).toLocaleString(), "Achievement points", "its members' together")}
+          </div>
+          ${nextRaidHtml(eg)}`;
       }
 
-      // Bots outside any linkshell who meet this one's criteria (an invite or
-      // their own asking could come any time) or are getting close.
-      function prospect(p, full) {
-        const tag = p.ready
-          ? `<span class="party-tag is-prospect-ready" title="${full ? "Meets the criteria - waiting for room" : "Meets the criteria - could be invited or ask to join any time"}">${full ? "Waiting for room" : "Under consideration"}</span>`
-          : `<span class="party-tag is-prospect-close">Close</span>`;
-        const notes = [...p.why];
-        if (p.shy) notes.push("a loner - may turn an invite down");
-        return `
-          <li class="ls-member ls-prospect">
-            ${B.avatar(p, "board-avatar")}
-            <span class="board-who">
-              <span class="ls-name-row"><a class="board-name" href="bot.html?id=${p.charid}">${B.esc(p.name)}</a>${tag}</span>
-              <span class="board-sub"><span class="job-chip" data-job="${B.esc(p.main_abbr || "")}">${B.esc(p.main_abbr || "?")}</span> ${p.main_level} · ${B.esc(notes.join(" · "))}</span>
-              ${p.needs ? `<span class="ls-prospect-needs">Needs ${B.esc(p.needs)}</span>` : ""}
-              <span class="ls-prospect-meter" title="${Math.round(p.progress * 100)}% of the way"><span style="width:${Math.round(p.progress * 100)}%"></span></span>
-            </span>
-            <span class="ls-where"><span class="bot-presence ${p.online ? "is-online" : ""}"></span><span class="ls-zone">${p.online ? B.esc(p.zone) : "Resting"}</span></span>
-          </li>`;
+      // ── Tabs ────────────────────────────────────────────────────
+      function tabList() {
+        const pros = (ls.prospects || {}).list || [];
+        const tabs = [["roster", "Roster", ls.members]];
+        if (ls.endgame) tabs.push(["events", "Events"], ["loot", "Loot"], ["progress", "Progress"]);
+        tabs.push(["bank", "Bank", ((ls.bank || {}).items || []).length], ["recruiting", "Recruiting", pros.length + (ls.applicants || []).length]);
+        return tabs;
       }
-
-      let tab = "members";
-      function setTab(name) {
-        tab = name;
-        root.querySelectorAll("[data-ls-tab]").forEach(b => b.classList.toggle("is-active", b.dataset.lsTab === name));
-        root.querySelectorAll("[data-ls-pane]").forEach(p => { p.hidden = p.dataset.lsPane !== name; });
+      function renderTabs() {
+        const tabs = tabList();
+        if (!tabs.some(t => t[0] === tab)) tab = "roster";
+        tabsEl.innerHTML = tabs.map(([key, label, n]) => `
+          <button type="button" class="lsx-tab${key === tab ? " is-active" : ""}" role="tab" aria-selected="${key === tab}" data-tab="${key}">${label}${n != null ? `<span class="n">${n}</span>` : ""}</button>`).join("");
       }
-      root.addEventListener("click", ev => {
-        const b = ev.target.closest("[data-ls-tab]");
-        if (b) setTab(b.dataset.lsTab);
+      tabsEl.addEventListener("click", e => {
+        const b = e.target.closest("[data-tab]");
+        if (!b || b.dataset.tab === tab) return;
+        tab = b.dataset.tab;
+        const q = new URLSearchParams(location.search);
+        if (tab === "roster") q.delete("tab"); else q.set("tab", tab);
+        history.replaceState(null, "", `${location.pathname}?${q}`);
+        renderTabs();
+        renderPane();
+      });
+      root.addEventListener("click", e => {
+        if (e.target.closest("[data-all-bosses]")) { allBosses = !allBosses; renderPane(); }
       });
 
-      function activity(e) {
+      // ── Roster ──────────────────────────────────────────────────
+      // An endgame shell's members are fielded on their mains at 66+ (the game's
+      // endgame level), never on a job they're only levelling: those are its
+      // endgame jobs. A social shell (no endgame) just shows what each is playing.
+      const egMode = () => !!ls.endgame;
+      function endgameJobsCell(m) {
+        if (!egMode()) return job(m.main_abbr, m.main_level);
+        const jobs = m.eg_jobs || [];
+        const playing = jobs.some(j => j.abbr === m.main_abbr) ? "" : m.main_abbr
+          ? `<span class="lsx-also" title="What it's playing right now - not one of its endgame jobs">now levelling ${esc(m.main_abbr)} ${m.main_level}</span>` : "";
+        if (!jobs.length) {
+          const b = m.best_main;
+          return `${b ? `<span class="lsx-faint" title="Its best main - endgame jobs start at 66">${job(b.abbr, b.level)}</span>` : `<span class="lsx-faint">-</span>`}${playing}`;
+        }
+        return `<span class="lsx-egjobs">${jobs.map(j => `<span class="lsx-egjob">${job(j.abbr, j.level)}</span>`).join("")}</span>${playing}`;
+      }
+      function memberRow(m) {
+        const rank = m.leader ? `<span class="lsx-rank is-leader">Leader</span>`
+          : m.officer ? `<span class="lsx-rank is-officer">Officer</span>`
+          : m.recruit ? `<span class="lsx-rank" title="On probation: puts in to the bank, can't take out yet">Recruit</span>` : "";
+        const marks = (m.hnm ? `<span class="lsx-mark" title="Marked HNM by the leader: a main at 75 - endgame comes first">HNM</span>` : "")
+          + (m.called ? `<span class="lsx-mark is-called" title="Called to the linkshell's next event">CALLED</span>` : "");
+        const jobCell = endgameJobsCell(m);
+        const events = m.events_attended || 0;
         return `
-          <li class="ls-event">
-            <time class="ls-event-time" data-ts="${e.ts}">${B.ago(e.ts)}</time>
-            <span class="ls-event-text">${B.linkName(e)}</span>
-          </li>`;
+          <tr>
+            <td><span class="lsx-member">${whoCell(m)}${rank || marks ? `<span class="lsx-tags">${rank}${marks}</span>` : ""}</span></td>
+            <td class="lsx-job">${jobCell}</td>
+            ${egMode() ? `<td class="num lsx-nowrap"><span class="lsx-count${events ? "" : " is-zero"}">${events}</span></td>` : ""}
+            <td>${where(m)}</td>
+          </tr>`;
+      }
+      function rosterHtml() {
+        const order = m => (m.leader ? 0 : m.officer ? 1 : m.recruit ? 3 : 2);
+        const list = (ls.member_list || []).slice();
+        // One list: seniority (leader, officers, members, recruits), then events
+        // attended (then standing - days in the shell count there - then name).
+        list.sort((a, b) => order(a) - order(b) || (b.events_attended || 0) - (a.events_attended || 0)
+          || (b.standing || 0) - (a.standing || 0) || a.name.localeCompare(b.name));
+        const on = list.filter(m => m.online).length;
+        const groups = list.length ? table(`Members<span class="faint">${list.length}${on ? ` · ${on} online` : ""}</span>`,
+          `<th>Member</th><th>${egMode() ? "Endgame jobs" : "Job"}</th>${egMode() ? `<th class="num" title="Linkshell events attended">Events</th>` : ""}<th>Where</th>`,
+          list.map(memberRow).join("")) : "";
+
+        const rivals = (ls.rivals || []).length ? `
+          <div><h2 class="section-label">Rivalries</h2>
+            <ul class="lsx-list">${ls.rivals.map(r => `
+              <li class="lsx-rival"><a href="linkshell.html?id=${r.id}">${esc(r.name)}</a>
+                <span class="lsx-bar" title="Bad blood ${r.value} of 100"><i style="width:${r.value}%"></i></span>
+                <span class="lsx-faint">${r.declared ? "Rivals" : "Tension"}</span></li>`).join("")}</ul></div>` : "";
+        const allies = ls.endgame && (ls.endgame.allies || []).length ? `
+          <div><h2 class="section-label">Allies</h2>
+            <ul class="lsx-list">${ls.endgame.allies.map(a => `<li><a href="linkshell.html?id=${a.id}">${esc(a.name)}</a></li>`).join("")}</ul></div>` : "";
+        return `
+          <div class="lsx-two">
+            <div>${groups || `<p class="lsx-empty">No members.</p>`}</div>
+            <aside class="lsx-side">
+              <div><h2 class="section-label">Lately</h2>
+                ${(ls.activity || []).length
+                  ? `<ul class="lsx-list">${ls.activity.slice(0, 12).map(e => `<li>${timeAgo(e.ts)}${B.linkName(e)}</li>`).join("")}</ul>`
+                  : `<p class="lsx-empty">Quiet so far.</p>`}
+              </div>
+              ${allies}${rivals}
+            </aside>
+          </div>`;
+      }
+
+      // ── Events ──────────────────────────────────────────────────
+      function duration(e) {
+        if (!e.started || !e.ended) return "";
+        const mins = Math.max(1, Math.round((e.ended - e.started) / 60));
+        return mins < 90 ? `${mins} min` : `${Math.round(mins / 6) / 10} h`;
+      }
+      function dropsList(loot, others) {
+        const more = others ? `<span class="lsx-also">+${others} other drop${others === 1 ? "" : "s"}</span>` : "";
+        const groups = new Map(); // (repeats together: "Fire Crystal x4 to Testpld")
+        for (const l of loot || []) {
+          const k = `${l.item}|${l.unclaimed ? "-" : l.charid}`;
+          const g = groups.get(k) || { ...l, n: 0 };
+          g.n += 1;
+          groups.set(k, g);
+        }
+        if (!groups.size) return more || `<span class="lsx-faint">-</span>`;
+        return `<ul class="lsx-drops">${[...groups.values()].map(l => l.unclaimed
+          ? `<li class="is-lost" title="Dropped, but nobody in the linkshell could take it (a Rare item they all have, or full bags)">${esc(l.item || "?")}${l.n > 1 ? ` x${l.n}` : ""} - nobody could take it</li>`
+          : `<li><b>${esc(l.item || "?")}</b>${l.n > 1 ? ` x${l.n}` : ""} to <a href="bot.html?id=${l.charid}">${esc(l.name)}</a></li>`).join("")}</ul>${more}`;
+      }
+      function eventsHtml() {
+        const events = ev.events || [];
+        if (!events.length) return `<p class="lsx-empty">No endgame events yet.</p>`;
+        const won = events.filter(e => e.won).length;
+        const rows = events.map(e => {
+          const outcome = !e.ended ? `<span class="lsx-outcome is-live">Under way</span>`
+            : e.won ? `<span class="lsx-outcome is-won">Beaten</span>`
+            : `<span class="lsx-outcome is-off">${esc(e.outcome || "ended")}</span>`;
+          const meta = [e.members ? plural(e.members, "member") : "", duration(e)].filter(Boolean).join(" · ");
+          return `
+            <tr>
+              <td class="lsx-nowrap lsx-faint">${timeAgo(e.ended || e.started)}</td>
+              <td><b style="color:#fff;font-weight:600">${esc(e.name)}</b><span class="lsx-also">${esc(e.kind)}${meta ? ` · ${meta}` : ""}</span></td>
+              <td>${outcome}</td>
+              <td class="hide-sm">${dropsList(e.loot, e.other_drops)}</td>
+            </tr>`;
+        }).join("");
+        return `
+          <p class="lsx-intro">${plural(events.length, "recent event")}, ${won} beaten. A night is called off when not enough members are ready in time.</p>
+          ${table("", `<th>When</th><th>Event</th><th>Outcome</th><th class="hide-sm">Loot</th>`, rows)}`;
+      }
+
+      // ── Loot: one table per boss - want / have / next in line ──
+      function lootHtml() {
+        const loot = ev.loot || { bosses: [], history: [], shares: [] };
+        const held = ev.held || {};
+        const wantedBy = {};
+        for (const r of ev.wanted || []) for (const w of r.wants) (wantedBy[w.item_id] = wantedBy[w.item_id] || []).push(r.name);
+        const count = (n, title) => `<span class="lsx-count${n ? "" : " is-zero"}"${title ? ` title="${esc(title)}"` : ""}>${n}</span>`;
+
+        const bosses = loot.bosses || [];
+        const live = bosses.filter(b => b.drops.some(d => d.ranked.length || (wantedBy[d.item_id] || []).length || d.wishers.length));
+        const shown = allBosses ? bosses : live;
+        const tables = shown.map(b => table(esc(b.name),
+          `<th>Item</th><th class="num">Want it</th><th class="num">Have it</th><th>Next in line</th><th class="hide-sm">Order set</th>`,
+          b.drops.map(d => {
+            const want = wantedBy[d.item_id] || [];
+            const first = d.ranked[0];
+            const why = first ? [first.wish ? "sponsor pick" : "", first.gm ? `GM #${first.gm}` : "", `${first.had} had`].filter(Boolean).join(" · ") : "";
+            const next = first
+              ? `<span class="lsx-next-in-line"><a href="bot.html?id=${first.charid}"><b>${esc(first.name)}</b></a> <span class="lsx-faint">${B.jobDia(first.job)}${esc(first.job)}</span><span class="lsx-why">${esc(why)}</span></span>
+                 ${d.ranked.length > 1 ? `<span class="lsx-then">then ${d.ranked.slice(1, 4).map(r => esc(r.name)).join(", ")}${d.ranked.length > 4 ? ` +${d.ranked.length - 4}` : ""}</span>` : ""}`
+              : d.wishers.length ? `<span class="lsx-faint">No order yet - sponsor picks: ${d.wishers.map(esc).join(", ")}</span>`
+              : `<span class="lsx-faint">No order yet</span>`;
+            return `
+              <tr>
+                <td><b style="color:#fff;font-weight:600">${esc(d.name)}</b></td>
+                <td class="num">${count(want.length, want.join(", "))}</td>
+                <td class="num">${count(held[d.item_id] || 0)}</td>
+                <td>${next}</td>
+                <td class="hide-sm lsx-faint lsx-nowrap">${d.ts ? B.ago(d.ts) : "-"}</td>
+              </tr>`;
+          }).join(""), "lsx-loot-table")).join("");
+
+        const wanted = (ev.wanted || []).filter(r => r.wants.length);
+        const wantedRows = wanted.map(r => `
+          <tr>
+            <td class="lsx-nowrap"><a href="bot.html?id=${r.charid}"><b style="color:#fff;font-weight:600">${esc(r.name)}</b></a> <span class="lsx-faint">${B.jobDia((r.job || "").split("/")[0])}${esc(r.job || "?")}</span></td>
+            <td><span class="lsx-wants">${r.wants.map(w => `
+              <span class="lsx-want${w.sponsor || w.wish || w.place === 1 ? " is-first" : ""}" title="${esc(w.boss)}${w.makes ? ` - becomes ${esc(w.makes)}` : ""}${w.sponsor ? " - Sponsor Pick" : w.wish ? " - Bot Wishlist" : ""}${w.place ? ` - GM order #${w.place}` : " - open: by stats"}">${esc(w.name)}${w.sponsor ? "<b>★</b>" : w.wish ? "<b>♥</b>" : ""}${w.place ? `<b>#${w.place}</b>` : ""}</span>`).join("")}</span></td>
+          </tr>`).join("");
+        const history = (loot.history || []).map(h => `<li>${timeAgo(h.ts)}${h.unclaimed
+          ? `<span class="lsx-faint">${esc(h.item || "?")}${h.mob ? ` from ${esc(h.mob)}` : ""} - nobody could take it</span>`
+          : `<a href="bot.html?id=${h.charid}">${esc(h.name)}</a> got <b style="color:#fff;font-weight:600">${esc(h.item || "?")}</b>${h.mob ? ` from ${esc(h.mob)}` : ""}`}</li>`).join("");
+
+        return `
+          <div class="lsx-loot-bar">
+            <p class="lsx-intro" style="margin:0">Drops go to whoever has the fewest endgame items first, then a sponsor's pick, then the
+              <a href="loot-priorities.html">GM's job order</a>, then whoever's job gets most out of the item.</p>
+            ${bosses.length > live.length ? `<button type="button" class="filter-chip${allBosses ? " is-active" : ""}" data-all-bosses>${allBosses ? `Only bosses someone wants from (${live.length})` : `Show all ${bosses.length} bosses`}</button>` : ""}
+          </div>
+          ${tables || `<p class="lsx-empty">Nobody's after anything from these bosses yet. <button type="button" class="filter-chip" data-all-bosses>Show all ${bosses.length} bosses</button></p>`}
+          <div class="lsx-two">
+            <div>
+              <h2 class="section-label">What each member is chasing</h2>
+              <p class="lsx-intro"><b>★</b> sponsor pick · <b>♥</b> bot wishlist · <b>#1</b> GM priority for its job.</p>
+              ${wantedRows ? table("", `<th>Member</th><th>Chasing</th>`, wantedRows) : `<p class="lsx-empty">Nobody's chasing anything - they have it all.</p>`}
+            </div>
+            <aside class="lsx-side">
+              <div><h2 class="section-label">Handed out</h2>
+                ${history ? `<ul class="lsx-list">${history}</ul>` : `<p class="lsx-empty">Nothing handed out yet.</p>`}</div>
+            </aside>
+          </div>`;
+      }
+
+      // ── Progress: the endgame picture ──────────────────────────
+      function nmState(n) {
+        if (n.state === "up") return `<span class="lsx-nm-state is-up">Up now</span>`;
+        if (n.state === "hq_up") return `<span class="lsx-nm-state is-up">${esc(n.hq || "Its HQ")} is up</span>`;
+        if (n.state === "pops_now") return `<span class="lsx-nm-state is-up">Can be popped now</span>`;
+        if (n.state === "pop_items") return `<span class="lsx-faint">Popped with its items</span>`;
+        if (n.state === "event") return `<span class="lsx-faint">Any night</span>`;
+        if (n.state === "weather") return `<span class="lsx-faint">Window open - waiting on weather</span>`;
+        if (n.state === "due" && n.due) {
+          const mins = Math.round((n.due - Date.now() / 1000) / 60);
+          return `<span class="lsx-nm-state is-timer">${mins <= 0 ? "Any moment" : mins < 90 ? `Due in ${mins} min` : `Due in ${Math.round(mins / 60)} h`}</span>`;
+        }
+        return `<span class="lsx-faint">No timer known</span>`;
+      }
+      function progressHtml() {
+        const eg = ls.endgame || {};
+        const bank = eg.bank || {};
+        const coins = (bank.bills || 0) + (bank.coins || 0) + (bank.shells || 0);
+        const rp = eg.relic_project;
+        const cards = [];
+        cards.push(`<div class="lsx-card"><h2 class="section-label">Roster strength</h2>
+          <div class="lsx-card-big">${eg.hnm || 0} <span class="lsx-faint">HNM</span> · ${eg.ready || 0} <span class="lsx-faint">ready</span></div>
+          <p>HNM members have a main at 75; ready means 66 or higher.</p></div>`);
+        cards.push(`<div class="lsx-card"><h2 class="section-label">Endgame bank</h2>
+          <div class="lsx-card-big">${(bank.gil || 0).toLocaleString()} <span class="lsx-faint">gil</span></div>
+          ${coins ? `<p>${coins.toLocaleString()} Dynamis currency</p>` : ""}</div>`);
+        if (rp && rp.item_name) {
+          const pct = rp.next_cost ? Math.min(100, Math.round(rp.currency_have / rp.next_cost * 100)) : 0;
+          cards.push(`<div class="lsx-card"><h2 class="section-label">Relic sponsorship</h2>
+            <div class="lsx-card-big" style="font-size:1.1rem">${esc(rp.item_name)} <span class="lsx-faint">stage ${rp.stage}/5</span></div>
+            <p>For <a href="bot.html?id=${rp.charid}">${esc(rp.member_name)}</a> - ${rp.currency_have}/${rp.next_cost} currency to the next stage${rp.completed ? ` · ${rp.completed} done before` : ""}</p>
+            <div class="lsx-meter"><i style="width:${pct}%"></i></div></div>`);
+        } else if (rp && rp.completed) {
+          cards.push(`<div class="lsx-card"><h2 class="section-label">Relics completed</h2><div class="lsx-card-big">${rp.completed}</div></div>`);
+        }
+        const nights = (eg.nights || []).slice().sort((a, b) => a.at - b.at);
+        cards.push(`<div class="lsx-card"><h2 class="section-label">Endgame nights</h2>
+          ${nights.length ? `<ul class="lsx-nights">${nights.map(n => { const t = nightTime(n.at); return `<li><b>${esc(t.when)}</b> <span class="lsx-faint">${t.off}</span> - ${esc(n.plan)}${n.target ? `, likely ${esc(n.target)}` : ""}${n.one_off ? ` <span class="lsx-faint">(one-off)</span>` : ""}</li>`; }).join("")}</ul>` : `<p>None posted.</p>`}
+          ${eg.raid_window ? `<p class="lsx-faint" style="margin-top:8px">Raid hours ${esc(eg.raid_window.start)}-${esc(eg.raid_window.end)} server time (UK)${eg.raid_window.offset ? ` - ${esc(eg.raid_window.local_start)}-${esc(eg.raid_window.local_end)} for its ${esc(eg.raid_window.region)} crowd` : ""}</p>` : ""}</div>`);
+
+        const sky = eg.pop_vault ? `<h2 class="section-label">The Sky</h2><div class="lsx-card lsx-sky" style="margin-bottom:22px">${B.popVaultHtml(eg.pop_vault)}</div>` : "";
+        const nms = eg.nms || [];
+        const ready = nms.filter(n => n.feasible).length;
+        const nmRows = nms.map(n => `
+          <tr>
+            <td><b style="color:#fff;font-weight:600">${esc(n.name)}</b><span class="lsx-also">${esc(n.zone || "")}</span></td>
+            <td class="lsx-nowrap">${nmState(n)}</td>
+            <td class="hide-sm lsx-faint">${esc(n.needs || "")}</td>
+            <td>${n.feasible == null ? "" : n.feasible ? `<span class="lsx-ready">Ready</span>` : `<span class="lsx-faint">${esc(n.why || "")}</span>`}</td>
+          </tr>`).join("");
+        return `
+          <div class="lsx-cards">${cards.join("")}</div>
+          ${sky}
+          ${nms.length ? table(`NMs, Dynamis and KSNMs<span class="faint">${ready} of ${nms.length} within reach</span>`,
+            `<th>Target</th><th>Status</th><th class="hide-sm">Takes</th><th>Can it go?</th>`, nmRows) : ""}`;
+      }
+
+      // ── Bank ────────────────────────────────────────────────────
+      function bankHtml() {
+        const bank = ls.bank || { gil: 0, items: [], ledger: [] };
+        const items = (bank.items || []).map(i => `
+          <tr><td><b style="color:#fff;font-weight:600">${esc(i.name)}</b></td><td class="num">${i.qty}</td><td class="lsx-faint">${i.at ? timeAgo(i.at) : "-"}</td></tr>`).join("");
+        return `
+          <p class="lsx-intro">Gil and items the members give and use. Officers and the leader can take items and spend or sell for the linkshell; members take up to 3 items a day; recruits put in only.</p>
+          <div class="lsx-two">
+            <div>
+              <div class="lsx-card" style="margin-bottom:22px"><h2 class="section-label">Gil</h2><div class="lsx-gil">${(bank.gil || 0).toLocaleString()}<small>gil</small></div></div>
+              ${items ? table(`Items<span class="faint">${(bank.items || []).length}</span>`, `<th>Item</th><th class="num">Qty</th><th>Put in</th>`, items) : `<p class="lsx-empty">No items yet.</p>`}
+            </div>
+            <aside class="lsx-side">
+              <div><h2 class="section-label">Ledger</h2>
+                ${(bank.ledger || []).length ? `<ul class="lsx-list">${bank.ledger.map(l => `<li>${timeAgo(l.ts)}${esc(l.message)}</li>`).join("")}</ul>` : `<p class="lsx-empty">Nothing in or out yet.</p>`}</div>
+            </aside>
+          </div>`;
+      }
+
+      // ── Recruiting: applicants and bots who'd fit ──────────────
+      function prospectRow(p, full) {
+        const tag = p.ready
+          ? `<span class="lsx-rank is-leader" title="${full ? "Meets the criteria - waiting for room" : "Meets the criteria - could be invited or ask to join any time"}">${full ? "Waiting for room" : "Ready"}</span>`
+          : `<span class="lsx-rank">Close</span>`;
+        const notes = [...(p.why || [])];
+        if (p.shy) notes.push("a loner - may turn an invite down");
+        const pct = Math.round((p.progress || 0) * 100);
+        return `
+          <tr>
+            <td><span class="lsx-member">${whoCell(p)}<span class="lsx-tags">${tag}</span></span></td>
+            <td class="lsx-job">${job(p.main_abbr, p.main_level)}</td>
+            <td class="hide-sm"><span class="lsx-faint">${esc(notes.join(" · "))}</span>${p.needs ? `<span class="lsx-also">Needs ${esc(p.needs)}</span>` : ""}
+              <div class="lsx-meter" title="${pct}% of the way"><i style="width:${pct}%"></i></div></td>
+            <td>${where(p)}</td>
+          </tr>`;
+      }
+      function recruitingHtml() {
+        const pros = ls.prospects || { list: [], full: false, cap: 0 };
+        const list = pros.list || [];
+        const apps = (ls.applicants || []).map(a => `
+          <tr><td>${whoCell(a)}</td><td class="lsx-job">${job(a.main_abbr, a.main_level)}</td><td class="lsx-faint">applied ${timeAgo(a.applied)}</td><td>${where(a)}</td></tr>`).join("");
+        return `
+          <p class="lsx-intro">${ls.kind === "endgame"
+            ? "Adventurers with a main job at 70+ and no endgame linkshell can apply; the leader and officers recruit the roles they're short of."
+            : "Bots outside any linkshell who meet the criteria - the leader or an officer likes them, or they have a close friend inside - and those getting close."}${pros.full ? ` The linkshell is full (${pros.cap}).` : ""}</p>
+          ${apps ? table(`Applicants<span class="faint">${ls.applicants.length}</span>`, `<th>Adventurer</th><th>Job</th><th>Applied</th><th>Where</th>`, apps) : ""}
+          ${list.length ? table(`Could join<span class="faint">${list.filter(p => p.ready).length} ready · ${list.filter(p => !p.ready).length} close</span>`,
+              `<th>Adventurer</th><th>Job</th><th class="hide-sm">Why</th><th>Where</th>`, list.map(p => prospectRow(p, pros.full)).join(""))
+            : `<p class="lsx-empty">Nobody's close yet.</p>`}`;
+      }
+
+      // ── Draw ────────────────────────────────────────────────────
+      async function loadEvents() {
+        if (evLoading) return;
+        evLoading = true;
+        try {
+          ev = await B.getJson(`/api/linkshells/${id}/events`);
+        } catch (e) {
+          ev = ev || { error: true };
+        } finally {
+          evLoading = false;
+        }
+        if (tab === "events" || tab === "loot") renderPane();
+      }
+
+      function renderPane() {
+        root.className = "lsx-pane";
+        if (tab === "events" || tab === "loot") {
+          if (!ev) { root.innerHTML = `<div class="lsx-loading">Reading the linkshell's records…</div>`; loadEvents(); return; }
+          if (ev.error) { root.innerHTML = `<p class="lsx-empty">Couldn't read the records just now.</p>`; return; }
+          root.innerHTML = tab === "events" ? eventsHtml() : lootHtml();
+          return;
+        }
+        root.innerHTML = tab === "progress" ? progressHtml()
+          : tab === "bank" ? bankHtml()
+          : tab === "recruiting" ? recruitingHtml()
+          : rosterHtml();
       }
 
       async function load() {
         if (!id) {
-          root.innerHTML = `<div class="bots-loading">No linkshell chosen. <a href="linkshells.html">See them all</a>.</div>`;
+          root.innerHTML = `<p class="lsx-empty">No linkshell chosen. <a href="linkshells.html">See them all</a>.</p>`;
           return;
         }
-        let ls;
         try {
           ls = await B.getJson(`/api/linkshells/${id}`);
         } catch (e) {
-          root.innerHTML = `<div class="bots-loading">That linkshell has broken up, or never was. <a href="linkshells.html">See them all</a>.</div>`;
+          if (!ls) root.innerHTML = `<p class="lsx-empty">That linkshell has broken up, or never was. <a href="linkshells.html">See them all</a>.</p>`;
           return;
         }
-
-        document.title = `${ls.name} — MimicXI`;
-        const title = document.getElementById("ls-title");
-        title.textContent = ls.name;
-        if (ls.color) title.style.color = ls.color; // its colour in game
-        document.getElementById("ls-lede").textContent =
-          `${ls.kind === "endgame" ? "An endgame linkshell (a main job at 70+). " : "A social linkshell. "}${ls.leader ? `Led by ${ls.leader.name}. ` : ""}Founded ${B.ago(ls.founded)}.`;
-
-        const pros  = ls.prospects || { list: [], full: false, cap: 0 };
-        const list  = pros.list || [];
-        const ready = list.filter(p => p.ready).length;
-        const close = list.length - ready;
-
-        root.innerHTML = `
-          <div class="stat-row profile-stats">
-            <div class="stat"><div class="num">${ls.members}</div><div class="label">Members</div></div>
-            <div class="stat"><div class="num">${ls.online}</div><div class="label">Online now</div></div>
-            <div class="stat"><div class="num">${ls.combined_level.toLocaleString()}</div><div class="label">Combined level</div></div>
-            <div class="stat" title="Its members' achievement scores together - each achievement is worth more the fewer adventurers have it"><div class="num">${(ls.achievement_score || 0).toLocaleString()}</div><div class="label">Achievement points</div></div>
-          </div>
-          <div class="ls-columns">
-            <section>
-              <div class="ls-tabs" role="tablist">
-                <button type="button" class="filter-chip" role="tab" data-ls-tab="members">Members <span class="ls-tab-count">${ls.members}</span></button>
-                <button type="button" class="filter-chip" role="tab" data-ls-tab="prospects">Potential members <span class="ls-tab-count">${ready}${close ? ` + ${close}` : ""}</span></button>
-                <button type="button" class="filter-chip" role="tab" data-ls-tab="bank">Bank <span class="ls-tab-count">${((ls.bank || {}).items || []).length}</span></button>
-                ${ls.kind === "endgame" ? `<a class="filter-chip ls-events-link" href="linkshell-events.html?id=${id}">Events &amp; loot &rarr;</a>` : ""}
-              </div>
-              <ul class="ls-members" data-ls-pane="members">${(ls.member_list || []).map(member).join("")}</ul>
-              <div data-ls-pane="bank" hidden>${bankHtml(ls.bank)}</div>
-              <div data-ls-pane="prospects" hidden>
-                ${(ls.applicants || []).length ? `
-                <h3 class="story-label">Applicants</h3>
-                <ul class="ls-members">${ls.applicants.map(a => `
-                  <li class="ls-member"><span class="bot-presence ${a.online ? "is-online" : ""}"></span>
-                    <a class="board-name" href="bot.html?id=${a.charid}">${B.esc(a.name)}</a>
-                    <span class="party-tag">Applicant</span>
-                    <span class="console-meta">${B.esc(a.main_abbr || "?")} ${a.main_level} · applied <time data-ts="${a.applied}">${B.ago(a.applied)}</time></span></li>`).join("")}</ul>` : ""}
-                <p class="ls-prospect-intro">${ls.kind === "endgame"
-                  ? `Adventurers with a main job at 70+ and no endgame linkshell: they can apply, and the leader and officers recruit the roles they're short of.`
-                  : `Bots outside any linkshell who meet the criteria - the leader or an officer likes them, or they have a close friend inside - and those getting close.`}</p>
-                ${list.length
-                  ? `<ul class="ls-members">${list.map(p => prospect(p, pros.full)).join("")}</ul>`
-                  : `<p class="feed-empty">Nobody's close yet.</p>`}
-              </div>
-            </section>
-            <section>
-              ${endgameHtml(ls.endgame)}
-              ${(ls.rivals || []).length ? `
-              <h2 class="section-label">Rivalries</h2>
-              <ul class="ls-rivals">${ls.rivals.map(r => `
-                <li class="ls-rival${r.declared ? " is-declared" : ""}">
-                  <a href="linkshell.html?id=${r.id}"${r.color ? ` style="color:${B.esc(r.color)}"` : ""}>${B.esc(r.name)}</a>
-                  <span class="ls-rival-bar" title="Bad blood ${r.value} of 100"><i style="width:${r.value}%"></i></span>
-                  <span class="ls-rival-tag">${r.declared ? "Rivals" : "Tension"}</span>
-                </li>`).join("")}</ul>` : ""}
-              <h2 class="section-label">Lately</h2>
-              ${(ls.activity || []).length
-                ? `<ol class="ls-events">${ls.activity.map(activity).join("")}</ol>`
-                : `<p class="feed-empty">Quiet so far.</p>`}
-            </section>
-          </div>`;
-        setTab(tab); // keep the open tab across refreshes
+        renderHead();
+        renderTop();
+        renderTabs();
+        renderPane();
+        if (ev && ls.endgame) loadEvents(); // keep Events/Loot fresh once they've been opened
       }
 
       load();

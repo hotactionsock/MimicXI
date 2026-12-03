@@ -2,6 +2,7 @@
 -- Area: Western Altepa Desert
 --   NM: King Vinegarroon
 -----------------------------------
+require('scripts/globals/worldbots_hnm')
 ---@type TMobEntity
 local entity = {}
 
@@ -79,7 +80,7 @@ end
 
 entity.onMobInitialize = function(mob)
     xi.mob.updateNMSpawnPoint(mob)
-    mob:setRespawnTime(75600) -- Opens 21 hours after being defeated, or despawning.
+    mob:setRespawnTime(xi.worldbots.hnmRespawn('King_Vinegarroon', 75600)) -- Opens 21 hours after being defeated, or despawning.
 
     mob:addImmunity(xi.immunity.SILENCE)
     mob:addImmunity(xi.immunity.PETRIFY)
@@ -183,7 +184,7 @@ end
 
 entity.onMobDespawn = function(mob)
     xi.mob.updateNMSpawnPoint(mob)
-    mob:setRespawnTime(75600) -- Opens 21 hours after being defeated, or despawning.
+    mob:setRespawnTime(xi.worldbots.hnmRespawn('King_Vinegarroon', 75600)) -- Opens 21 hours after being defeated, or despawning.
 end
 
 return entity

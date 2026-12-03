@@ -92,6 +92,7 @@ local SECOND_CAREER_CHANCE = 0.6
 local SECOND_LAG           = 10
 local SECOND_CATCH_UP      = 4
 local SECOND_CAREER_VAR    = '[WB]Career2' -- 0 undecided, a job id, or NO_SECOND
+local ROLE_FILL_VAR        = '[WB]RoleFillJob' -- job id being levelled to 75 to fill an endgame LS role shortage
 local NO_SECOND            = 99
 
 -- The jobs that can wear most of a job's armour, with the share (%) of its
@@ -685,6 +686,33 @@ function jobs.mains(bot, charId, state)
     return list
 end
 
+-- A job joins its mains for good (a role-fill job taken to endgame level:
+-- the linkshell fields mains only - worldbots_endgame.lua candidates - and
+-- the website lists them as its endgame jobs). Up to MAX_MAINS in all.
+local MAX_MAINS = 6 -- (6 x 5 bits still fits the packed variables)
+function jobs.addMain(bot, charId, state, job)
+    local list = jobs.mains(bot, charId, state)
+    if #list >= MAX_MAINS then
+        return false
+    end
+    for _, id in ipairs(list) do
+        if id == job then
+            return false
+        end
+    end
+
+    local extras = {}
+    for _, id in ipairs(state.extraMains or {}) do
+        table.insert(extras, id)
+    end
+    table.insert(extras, job)
+    bot:setCharVar(MAINS_VAR, packMains(extras))
+    state.extraMains = extras
+    state.mainsPublished = false -- (WB_MAINS_ again at the next jobs.mains)
+    jobs.mains(bot, charId, state)
+    return true
+end
+
 -- Its sponsor's picks (!worldbot sponsor <id> career): extra mains (nil =
 -- leave them to the bot, {} = none) and the subjobs to level (nil = leave as is).
 function jobs.setSponsorMains(bot, charId, state, extras, subs)
@@ -708,6 +736,61 @@ function jobs.roleOf(job)
     return ROLE_OF[jobName(job) or ''] or 'damage'
 end
 
+local ROLE_FILL_MAIN_LEVEL = 70 -- a role-fill job this far joins its mains (endgame linkshell eligibility)
+
+local ROLE_FILL_POOL = {
+    healer  = { 'WHM', 'RDM', 'SCH' },
+    tank    = { 'PLD', 'NIN', 'RUN' },
+    support = { 'BRD', 'COR', 'RDM' },
+}
+
+-- Pick a job in `role` to level to 75 after being rejected from endgame shells
+-- for role saturation. Prefers an already-unlocked / higher-levelled job.
+function jobs.setRoleFill(bot, charId, role)
+    if bot == nil or bot:getCharVar(ROLE_FILL_VAR) > 0 then
+        return 0
+    end
+    local info = GetBotJobInfo(charId)
+    if info == nil then
+        return 0
+    end
+    local pool = ROLE_FILL_POOL[role]
+    if pool == nil then
+        return 0
+    end
+    local best, bestScore = 0, -1
+    for _, abbr in ipairs(pool) do
+        local jid = jobId(abbr)
+        if jid and jid > 0 then
+            local lv = info.levels[jid] or 0
+            if lv < 75 and ensureUnlocked(charId, info, jid) then
+                local score = lv + (isBasic(jid) and 10 or 0) + math.random(0, 5)
+                if score > bestScore then
+                    best, bestScore = jid, score
+                end
+            end
+        end
+    end
+    if best == 0 then
+        return 0
+    end
+    bot:setCharVar(ROLE_FILL_VAR, best)
+    if xi.worldbots.log and xi.worldbots.log.event then
+        xi.worldbots.log.event(bot, xi.worldbots.log.NOTABLE, 'job', 'role_fill',
+            string.format('%s decided to level %s to 75 to fill a %s shortage in endgame linkshells',
+                bot:getName(), jobName(best) or '?', role), { job = best, role = role })
+    end
+    return best
+end
+
+local MP_MAIN_JOBS =
+{
+    [xi.job.WHM] = true, [xi.job.BLM] = true, [xi.job.RDM] = true,
+    [xi.job.PLD] = true, [xi.job.SMN] = true, [xi.job.BLU] = true,
+    [xi.job.SCH] = true, [xi.job.GEO] = true, [xi.job.RUN] = true,
+}
+local MP_HEAL_SUBS = { WHM = true, RDM = true, SCH = true }
+
 -- A subjob for main that brings `need` (shadows, heal, doubleattack, tp,
 -- accuracy, dualwield...), the highest-levelled one it has unlocked - for an
 -- activity asking for it (the endgame team builder). 0 = none.
@@ -719,12 +802,19 @@ function jobs.subForNeed(charId, main, need)
 
     -- Only a sub levelled enough to matter: one well short of half its main
     -- level brings next to nothing (Delita went to Serket as DNC72/BLM1).
+    -- Pure melee mains have no MP pool, so never assign MP-based healing subs
+    -- (/WHM, /RDM, /SCH) to them; /DNC is allowed since it heals via TP.
     local mainLevel = info.levels[main] or 0
     local minLevel  = math.max(1, math.floor(mainLevel / 2 * 0.75))
+    local hasMp     = MP_MAIN_JOBS[main] == true
     local best, bestLevel = 0, minLevel - 1
     for name, brings in pairs(SUB_BRINGS) do
         local id = jobId(name)
-        if id and id ~= main and brings[need] and info.unlocked[id] and (info.levels[id] or 0) > bestLevel then
+        if
+            id and id ~= main and brings[need] and info.unlocked[id] and
+            (info.levels[id] or 0) > bestLevel and
+            not (need == 'heal' and not hasMp and MP_HEAL_SUBS[name])
+        then
             best, bestLevel = id, info.levels[id]
         end
     end
@@ -803,6 +893,138 @@ local function secondSupport(charId, info, main, sub)
 end
 
 -- What the bot should be playing: { main, sub } (0 = none/keep).
+-----------------------------------
+-- Trying jobs out (2026-11-27: "more bots levelling different jobs, trying
+-- out if they like jobs, levelling subs to 37 and taking liked jobs to 75").
+-- Its mains (jobs.mains: the career and 1-4 others) are candidates: each is
+-- played to TRIAL_LEVEL, then judged - a liking 1-100, mostly its own taste
+-- (fixed per bot and job), the rest how the trial went (how fast it
+-- levelled, how often it died). Then one favourite at a time goes to 75 -
+-- not all of them in lockstep, which kept nearly everyone short of 75. The
+-- subjob rules below keep its sub at half the favourite's level (37 at 75).
+-----------------------------------
+local TRIAL_LEVEL     = 20
+local TRIAL_PACE_SEC  = 600 -- new trials (job change trips) server-wide: at most...
+local TRIAL_PACE_MAX  = 15  -- ...this many per TRIAL_PACE_SEC
+local LIKE_KEEP       = 45   -- a job liked this much is worth taking to 75
+local LIKE_VAR        = '[WB]Like'      -- .. job id: its liking (0 = not judged yet)
+local TRIAL_AT_VAR    = '[WB]TrialAt'   -- .. job id: when the trial started
+local TRIAL_DIED_VAR  = '[WB]TrialDied' -- .. job id: deaths on the trial
+
+local function tasteRoll(charId, job)
+    local x = math.sin(charId * 7.137 + job * 91.71) * 43758.5453
+    return x - math.floor(x)
+end
+
+-- A death on a job still on trial (worldbots.lua, as it dies).
+function jobs.noteDeath(bot, charId)
+    local job = bot:getMainJob()
+    if bot:getCharVar(LIKE_VAR .. job) == 0 and bot:getMainLvl() < TRIAL_LEVEL + 5 then
+        bot:setCharVar(TRIAL_DIED_VAR .. job, bot:getCharVar(TRIAL_DIED_VAR .. job) + 1)
+    end
+end
+
+function jobs.likingOf(bot, job)
+    return bot:getCharVar(LIKE_VAR .. job)
+end
+
+local function judge(bot, charId, job, level, now)
+    local taste    = tasteRoll(charId, job)
+    local started  = bot:getCharVar(TRIAL_AT_VAR .. job)
+    local speed, survival = 0.5, 0.5
+    if started > 0 and level > 1 then
+        local perLevel = (now - started) / (level - 1)
+        speed    = math.max(0, math.min(1, 1.5 - perLevel / 1200)) -- (20 min a level: middling)
+        survival = math.max(0, math.min(1, 1 - bot:getCharVar(TRIAL_DIED_VAR .. job) / 6))
+    end
+    local invested = level >= 30 and (level / 75) * 30 or 0 -- (levels it already put in: hard to walk away from)
+    -- (taste first - most jobs a player tries, they don't keep: about 40% liked
+    -- without levels invested; 447 verdicts on the first formula were 93% liked)
+    local like = math.floor(100 * (0.7 * taste + 0.15 * speed + 0.15 * survival) - 10 + invested + 0.5)
+    like = math.max(1, math.min(100, like))
+    bot:setCharVar(LIKE_VAR .. job, like)
+
+    if xi.worldbots.log and xi.worldbots.log.event then
+        local verdict = like >= 65 and 'loved it' or like >= LIKE_KEEP and 'enjoyed it' or "didn't take to it"
+        xi.worldbots.log.event(bot, xi.worldbots.log.NOTABLE, 'jobs', 'job_verdict',
+            string.format('%s tried %s and %s', bot:getName(), xi.worldbots.log.jobName and xi.worldbots.log.jobName(job) or jobName(job), verdict),
+            { job = job, like = like, level = level })
+    end
+    return like
+end
+
+-- From desiredJobs: a trial to play ({ main, sub } result), or the favourite
+-- to take on (a job id), or nothing (as before).
+local function trialPick(bot, charId, state, info, mainsList, main)
+    local now = GetSystemTime()
+    for _, id in ipairs(mainsList) do
+        local lv = info.levels[id] or 0
+        if lv >= TRIAL_LEVEL and bot:getCharVar(LIKE_VAR .. id) == 0 then
+            judge(bot, charId, id, lv, now)
+        end
+    end
+
+    -- Its first job (the career, or the basic job feeding it) to TRIAL_LEVEL first.
+    if (info.levels[main] or 0) < TRIAL_LEVEL then
+        if bot:getCharVar(TRIAL_AT_VAR .. main) == 0 then
+            bot:setCharVar(TRIAL_AT_VAR .. main, now)
+        end
+        return nil, nil
+    end
+
+    -- A main not tried yet (and playable): try it - finishing the one it's on.
+    local trial, trialLevel = nil, math.huge
+    for _, id in ipairs(mainsList) do
+        local lv = info.levels[id] or 0
+        if bot:getCharVar(LIKE_VAR .. id) == 0 and lv < TRIAL_LEVEL and ensureUnlocked(charId, info, id) then
+            if info.mainJob == id then
+                trial = id
+                break
+            end
+            if lv < trialLevel then
+                trial, trialLevel = id, lv
+            end
+        end
+    end
+    -- (paced server-wide: a new trial needs a job change trip - all of them
+    -- at once sent hundreds of bots zoning into Mog Houses together, and the
+    -- map server fell over 90 seconds after they went live, 2026-11-27)
+    if trial and info.mainJob ~= trial then
+        jobs._trialWindow = jobs._trialWindow or { at = 0, n = 0 }
+        local w = jobs._trialWindow
+        if now >= w.at + TRIAL_PACE_SEC then
+            w.at, w.n = now, 0
+        end
+        if w.n >= TRIAL_PACE_MAX then
+            return nil, nil -- (its turn will come: as it is meanwhile, no other change)
+        else
+            w.n = w.n + 1
+        end
+    end
+    if trial then
+        if bot:getCharVar(TRIAL_AT_VAR .. trial) == 0 then
+            bot:setCharVar(TRIAL_AT_VAR .. trial, now)
+        end
+        local sub = info.subjobUnlocked and bestSubjob(charId, info, trial) or 0
+        return { main = trial, sub = sub, info = info, levellingSecond = true, trial = true }, nil
+    end
+
+    -- The favourite: the best-liked main under 75 - staying on the one it's on,
+    -- and leaning to the levels it already has.
+    local best, bestScore = nil, -math.huge
+    for _, id in ipairs(mainsList) do
+        local like = bot:getCharVar(LIKE_VAR .. id)
+        local lv   = info.levels[id] or 0
+        if like >= LIKE_KEEP and lv < 75 and ensureUnlocked(charId, info, id) then
+            local score = like + (info.mainJob == id and 15 or 0) + lv / 3
+            if score > bestScore then
+                best, bestScore = id, score
+            end
+        end
+    end
+    return nil, best
+end
+
 local function desiredJobs(bot, charId, state)
     local info = GetBotJobInfo(charId)
     if info == nil then
@@ -856,6 +1078,28 @@ local function desiredJobs(bot, charId, state)
         return { main = relicJob, sub = sub, info = info, forced = true }
     end
 
+    -- 1a2. Levelling a needed role job (healer/tank/support) to 75 after being
+    -- turned down by endgame linkshells for role saturation.
+    local fillJob = bot:getCharVar(ROLE_FILL_VAR)
+    if fillJob > 0 then
+        local inEg = xi.worldbots.linkshell and xi.worldbots.linkshell.endgameOf and xi.worldbots.linkshell.endgameOf(charId) > 0
+        if inEg or (info.levels[fillJob] or 0) >= 75 then
+            bot:setCharVar(ROLE_FILL_VAR, 0)
+            -- Taken far enough to be fielded (70+): one of its mains from now on.
+            -- Short of that it was only levelling it, and it isn't one.
+            if (info.levels[fillJob] or 0) >= ROLE_FILL_MAIN_LEVEL and jobs.addMain(bot, charId, state, fillJob) and
+               xi.worldbots.log and xi.worldbots.log.event
+            then
+                xi.worldbots.log.event(bot, xi.worldbots.log.NOTABLE, 'job', 'role_fill_main',
+                    string.format('%s now plays %s as one of their main jobs', bot:getName(), jobName(fillJob) or '?'),
+                    { job = fillJob })
+            end
+        elseif ensureUnlocked(charId, info, fillJob) then
+            local sub = info.subjobUnlocked and bestSubjob(charId, info, fillJob) or 0
+            return { main = fillJob, sub = sub, info = info, levellingSecond = true }
+        end
+    end
+
     -- 1b. Its other mains (2-5 in all - jobs.mains): once the career is at
     -- MAINS_LEVEL, play the one furthest behind while it trails by MAIN_LAG
     -- (keep going once started, until within MAIN_CATCH_UP). Only decided from
@@ -866,8 +1110,18 @@ local function desiredJobs(bot, charId, state)
         isMain[id] = true
     end
 
+    -- Trials, then a favourite (above): replaces levelling every main in
+    -- lockstep - the old block below no longer runs.
+    local trial, favourite = trialPick(bot, charId, state, info, mainsList, main)
+    if trial then
+        return trial
+    end
+    if favourite then
+        main = favourite
+    end
+
     local careerLevel = info.levels[career] or 0
-    if main == career and careerLevel >= MAINS_LEVEL and isMain[info.mainJob] then
+    if false and main == career and careerLevel >= MAINS_LEVEL and isMain[info.mainJob] then
         local pick, pickLevel = nil, math.huge
         for i = 2, #mainsList do
             local other = mainsList[i]
@@ -977,6 +1231,15 @@ end
 -- Called when the bot picks a new goal. Returns { main, sub } if it should go
 -- and change jobs, or nil if it's already playing the right ones.
 function jobs.plan(bot, charId, state)
+    -- (a 75's wishlist, looked over now and then - worldbots_wishes.lua)
+    local W = xi.worldbots.wishes
+    if W and W.refresh then
+        local ok, err = pcall(W.refresh, bot, charId, state, GetSystemTime())
+        if not ok and not W._warned then
+            W._warned = true
+            print('[wishes] refresh failed: ' .. tostring(err))
+        end
+    end
     local want = desiredJobs(bot, charId, state)
     if want == nil then
         return nil

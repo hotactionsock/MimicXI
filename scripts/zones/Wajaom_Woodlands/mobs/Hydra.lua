@@ -3,6 +3,7 @@
 --  Mob: Hydra
 -- !pos -282 -24 -1 51
 -----------------------------------
+require('scripts/globals/worldbots_hnm')
 mixins =
 {
     require('scripts/mixins/families/hydra'),
@@ -60,7 +61,7 @@ entity.onMobDeath = function(mob, player, optParams)
 end
 
 entity.onMobDespawn = function(mob)
-    mob:setRespawnTime(math.randomInt(48, 72) * 3600) -- 48 to 72 hours, in 1 hour windows
+    mob:setRespawnTime(xi.worldbots.hnmRespawn('Hydra', math.randomInt(48, 72) * 3600)) -- 48 to 72 hours, in 1 hour windows
 end
 
 return entity

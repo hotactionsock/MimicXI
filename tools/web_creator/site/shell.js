@@ -1,16 +1,85 @@
 // Shared header/footer + small utilities for MimicXI site
 (function () {
+  // Theme F: five sections, each with one accent colour (theme.css --sc).
   const PAGES = [
-    { href: "index.html", label: "Home" },
-    { href: "changes.html", label: "Changes" },
-    { href: "jobs.html", label: "Jobs" },
-    { href: "bots.html", label: "Adventurers" },
-    { href: "bazaar.html", label: "Bazaar" },
-    { href: "rules.html", label: "Rules" },
-    { href: "join.html", label: "Join" },
+    { href: "my-bots.html",    label: "My bots",     section: "my-bots" },
+    { href: "bots.html",       label: "Adventurers", section: "adventurers" },
+    { href: "linkshells.html", label: "Linkshells",  section: "linkshells" },
+    { href: "battlefields.html", label: "Endgame",   section: "endgame" },
+    { href: "index.html",      label: "World",       section: "world" },
   ];
+  const SECTION_COLOUR = {
+    "my-bots": "#E3B866", adventurers: "#5CAAF0", linkshells: "#A08CF0", endgame: "#F07A6A", world: "#5CC98A",
+  };
+  const SECTION_NAME = { "my-bots": "My bots", adventurers: "Adventurers", linkshells: "Linkshells", endgame: "Endgame", world: "World" };
+
+  // Each section's pages, in the bar under the header.
+  const SECTIONS = {
+    "my-bots": [
+      { href: "my-bots.html",    label: "My bots" },
+      { href: "create-bot.html", label: "Create a bot" },
+      { href: "account.html",    label: "Account" },
+    ],
+    adventurers: [
+      { href: "bots.html",      label: "Directory" },
+      { href: "friends.html",   label: "Friendships" },
+      { href: "bazaar.html",    label: "Bazaar" },
+    ],
+    linkshells: [
+      { href: "linkshells.html", label: "Linkshells & live raids" },
+      { href: "loot-priorities.html", label: "Loot priorities" },
+    ],
+    endgame: [
+      { href: "battlefields.html",    label: "Battlefields" },
+      { href: "hunts.html",           label: "Hunt board" },
+      { href: "linkshells.html",      label: "Live raids" },
+      { href: "loot-priorities.html", label: "Loot priorities" },
+    ],
+    world: [
+      { href: "index.html",        label: "Spotlight" },
+      { href: "chronicle.html",    label: "Chronicle" },
+      { href: "world.html",        label: "Who's online" },
+      { href: "leaderboards.html", label: "Leaderboards" },
+      { href: "hall-of-fame.html", label: "Hall of Fame" },
+      { href: "fun-facts.html",    label: "Fun facts" },
+      { href: "about.html",        label: "About" },
+    ],
+  };
+
+  const PAGE_SECTION = {
+    "my-bots.html":         "my-bots",
+    "create-bot.html":      "my-bots",
+    "account.html":         "my-bots",
+    "create-character.html":"my-bots",
+    "bots.html":            "adventurers",
+    "bot.html":             "adventurers",
+    "watch.html":           "adventurers",
+    "character.html":       "adventurers",
+    "friends.html":         "adventurers",
+    "bazaar.html":          "adventurers",
+    "linkshells.html":      "linkshells",
+    "linkshell.html":       "linkshells",
+    "linkshell-events.html":"linkshells",
+    "loot-priorities.html": "linkshells",
+    "hunts.html":           "endgame",
+    "battlefields.html":    "endgame",
+    "index.html":           "world",
+    "spotlight.html":       "world",
+    "chronicle.html":       "world",
+    "world.html":           "world",
+    "leaderboards.html":    "world",
+    "hall-of-fame.html":    "world",
+    "fun-facts.html":       "world",
+    "jobs.html":            "world",
+    "changes.html":         "world",
+    "rules.html":           "world",
+    "about.html":           "world",
+  };
 
   const here = (location.pathname.split("/").pop() || "index.html").toLowerCase();
+  const hereSection = PAGE_SECTION[here] || "";
+  if (SECTION_COLOUR[hereSection]) document.documentElement.style.setProperty("--sc", SECTION_COLOUR[hereSection]);
+  document.documentElement.dataset.section = hereSection;
 
   function crystalMark(size) {
     const s = size || 22;
@@ -39,18 +108,37 @@
     }[c]));
   }
 
+  function buildSubnavHtml() {
+    const items = SECTIONS[hereSection];
+    if (!items || !items.length) return "";
+    const links = items.map(item => {
+      const target = item.href.toLowerCase();
+      const active = target === here
+        || (target === "linkshells.html" && hereSection === "linkshells" && (here === "linkshell.html" || here === "linkshell-events.html"))
+        || (target === "bots.html" && (here === "bot.html" || here === "watch.html" || here === "character.html"))
+       ;
+      return `<a href="${item.href}" class="subnav-link${active ? " is-active" : ""}">${item.label}</a>`;
+    }).join("");
+    // Search: adventurers by name for now (bots.html?q=), until site-wide search lands.
+    const q = here === "bots.html" ? (new URLSearchParams(location.search).get("q") || "") : "";
+    return `<nav class="section-subnav" aria-label="Section navigation"><div class="section-subnav-inner">
+      <span class="subnav-section">${SECTION_NAME[hereSection] || ""}</span>
+      <form class="subnav-search" action="bots.html" method="get" role="search">
+        <input type="search" name="q" value="${escapeHtml(q)}" placeholder="Find an adventurer..." aria-label="Find an adventurer by name">
+      </form>
+      <div class="subnav-links">${links}</div>
+    </div></nav>`;
+  }
+
   function renderHeader() {
-    // Signed in: its own bots first (the idle game's front page, my-bots.html).
-    const pages = getUser() ? [{ href: "my-bots.html", label: "My bots" }].concat(PAGES) : PAGES;
-    const navLinks = pages.map(p => {
-      // A bot's own page, its live view, the leaderboards and linkshells count as the Adventurers section.
-      const page = ["bot.html", "leaderboards.html", "hall-of-fame.html", "fun-facts.html", "watch.html", "linkshells.html", "linkshell.html", "linkshell-events.html", "loot-priorities.html", "chronicle.html", "hunts.html", "friends.html", "spotlight.html", "battlefields.html"].includes(here) ? "bots.html" : here;
-      const cls = p.href.toLowerCase() === page ? "active" : "";
-      return `<a href="${p.href}" class="nav-link ${cls}">${p.label}</a>`;
+    const user = getUser();
+    const navLinks = PAGES.map(p => {
+      const active = p.section === hereSection;
+      const href = p.section === "my-bots" && !user ? "signin.html" : p.href;
+      return `<a href="${href}" class="nav-link ${active ? "active" : ""}" style="--nc:${SECTION_COLOUR[p.section]}">${p.label}</a>`;
     }).join("");
 
-    const user = getUser();
-    document.body.insertAdjacentHTML("afterbegin", buildHeaderHtml(navLinks, user));
+    document.body.insertAdjacentHTML("afterbegin", buildHeaderHtml(navLinks, user) + buildSubnavHtml());
 
     wireMobileNav();
     verifyAuthAndUpdate(navLinks);
@@ -96,7 +184,6 @@
       <header class="site-header">
         <div class="inner">
           <a href="index.html" class="brand">
-            ${crystalMark(22)}
             <span>Mimic<span class="brand-x">XI</span></span>
           </a>
           <nav class="nav nav-desktop" aria-label="Primary">
@@ -169,7 +256,36 @@
       wireMaintenanceToggle(base);
       showConsoleLink();
     }
+    if (finalUser) refreshPurse();
   }
+
+  // ── The purse (wallet.py /api/me/purse): Shards (and Clusters, once it has
+  // any) beside the account link, and a red count on "My bots" for the day's
+  // tasks still open. Pages that change it fire "mimic:wallet" (or a cheer).
+  async function refreshPurse() {
+    const base = (window.MIMIC_API_BASE || "").replace(/\/$/, "");
+    let d;
+    try {
+      const r = await fetch(base + "/api/me/purse", { credentials: "include", headers: { Accept: "application/json" } });
+      if (!r.ok) return;
+      d = await r.json();
+    } catch (e) { return; }
+    const shards = (d.balances && d.balances.shard) || 0, clusters = (d.balances && d.balances.cluster) || 0;
+    const chip = `<a href="my-bots.html" class="nav-purse" title="Crystal Shards${clusters ? " and Clusters" : ""} - earn them on My bots">
+        <span class="shard-ico"></span><b>${shards.toLocaleString()}</b>${clusters ? `<span class="cluster-ico"></span><b>${clusters.toLocaleString()}</b>` : ""}</a>`;
+    document.querySelectorAll(".nav-purse").forEach(x => x.remove());
+    document.querySelectorAll(".nav-account").forEach(a => a.insertAdjacentHTML("beforebegin", chip));
+    document.querySelectorAll(".nav-link .nav-badge").forEach(x => x.remove());
+    if (d.outstanding > 0) {
+      const names = { login: "visit your bots", campaign: "set a campaign", cheer: "cheer on other bots", friends: "answer friend requests", linkshells: "answer linkshell invitations" };
+      const what = (d.open || []).map(k => names[k] || k).join(", ");
+      document.querySelectorAll('.nav-link[href="my-bots.html"]').forEach(a =>
+        a.insertAdjacentHTML("beforeend", `<span class="nav-badge" title="Still to do today: ${what}" aria-label="${d.outstanding} daily task${d.outstanding === 1 ? '' : 's'} to do"></span>`));
+    }
+  }
+  window.MimicPurse = { refresh: refreshPurse };
+  document.addEventListener("mimic:wallet", refreshPurse);
+  document.addEventListener("mimic:cheered", refreshPurse);
 
   function wireMobileNav() {
     const burger = document.querySelector(".nav-burger");
@@ -210,10 +326,16 @@
       <footer class="site-footer">
         <div class="inner">
           <div class="disclaimer">
-            <strong style="color: var(--ink);">MimicXI</strong> is a private, non-commercial project run by fans of Final Fantasy XI.
+            <strong style="color: var(--ink);">MimicXI</strong> is a private, non-commercial idle Final Fantasy XI world run by fans.
             Not affiliated with or endorsed by Square Enix. All trademarks belong to their respective owners.
           </div>
-          <div class="footer-meta">Alpha · Wings of the Goddess era · 75 cap</div>
+          <div class="footer-links">
+            <a href="about.html">About</a>
+            <a href="jobs.html">Jobs</a>
+            <a href="changes.html">Changes</a>
+            <a href="rules.html">Rules</a>
+          </div>
+          <div class="footer-meta">Living Idle World · Wings of the Goddess era · 75 cap</div>
         </div>
       </footer>`;
     document.body.insertAdjacentHTML("beforeend", html);
@@ -306,7 +428,8 @@
       el.className = "news-ticker";
       el.hidden = true;
       el.setAttribute("aria-label", "Latest news");
-      const header = document.querySelector(".site-header");
+      // Under the section bar when there is one, else under the header.
+      const header = document.querySelector(".section-subnav") || document.querySelector(".site-header");
       if (header) header.insertAdjacentElement("afterend", el); else document.body.prepend(el);
     }
     const items = d.items || [];
@@ -332,8 +455,19 @@
     track.style.animationDuration = Math.max(30, width / 45) + "s";  // ~45px a second, whatever the length
   }
 
+  // bots.html?q=name (the section bar's search): fill its own search box and run it.
+  function applyDirectoryQuery() {
+    if (here !== "bots.html") return;
+    const q = new URLSearchParams(location.search).get("q");
+    const box = document.getElementById("bot-search");
+    if (!q || !box) return;
+    box.value = q;
+    setTimeout(() => box.dispatchEvent(new Event("input", { bubbles: true })), 0);
+  }
+
   document.addEventListener("DOMContentLoaded", () => {
     renderHeader();
+    applyDirectoryQuery();
     renderFooter();
     fetchOnline();
     setInterval(fetchOnline, 30000);

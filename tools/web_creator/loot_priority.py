@@ -90,11 +90,13 @@ def yaml_drops():
         try:
             import glob
             import yaml
+            # (libyaml's C loader: the pure-Python one took 40-100s over these files)
+            loader = getattr(yaml, 'CSafeLoader', yaml.SafeLoader)
             root = os.path.normpath(os.path.join(_SCRIPTS, '..', 'data', 'zones'))
             for path in glob.glob(os.path.join(root, '*', 'mobs.yaml')):
                 try:
                     with open(path, encoding='utf-8') as f:
-                        doc = yaml.safe_load(f) or {}
+                        doc = yaml.load(f, Loader=loader) or {}
                 except (OSError, yaml.YAMLError):
                     continue
                 for name, mob in (doc.get('templates') or {}).items():

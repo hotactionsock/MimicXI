@@ -66,6 +66,7 @@ static constexpr auto kBotLogFlushInterval    = 5s; // botutils::FlushBotLog
 static constexpr auto kBotLogPruneInterval    = 6h; // botutils::PruneBotLog
 static constexpr auto kBotLoginInterval       = 3s;  // botutils::UpdateBotLogins (a few bots per run - map.WORLDBOTS_LOGINS_PER_TICK)
 static constexpr auto kBotWatchInterval       = 2s;  // botutils::UpdateBotWatch (website live view)
+static constexpr auto kBotStreamInterval      = 250ms; // botutils::UpdateBotStream (website live stream: 3D viewer)
 static constexpr auto kBotConsoleInterval     = 2s;  // botutils::PollBotConsole (website GM console)
 
 // The rate at which we force Lua garbage collections

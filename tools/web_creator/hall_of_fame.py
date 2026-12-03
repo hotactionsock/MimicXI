@@ -46,6 +46,13 @@ CASKET_COUNTS = (1, 10, 100)
 GOLD_CHEST = 4  # treasure casket data.chest: gold
 CRAFT_GOAL = (60, 100)  # Craftsman; the cap
 
+# HNMs a linkshell can be first to take (worldbots_endgame.lua NMS keys).
+HNMS = [('king_arthro', 'King Arthro'), ('charybdis', 'Charybdis'), ('simurgh', 'Simurgh'), ('roc', 'Roc'),
+        ('serket', 'Serket'), ('guivre', 'Guivre'), ('king_vinegarroon', 'King Vinegarroon'),
+        ('adamantoise', 'Adamantoise'), ('behemoth', 'Behemoth'), ('fafnir', 'Fafnir'),
+        ('byakko', 'Byakko'), ('genbu', 'Genbu'), ('seiryu', 'Seiryu'), ('suzaku', 'Suzaku'), ('kirin', 'Kirin')]
+HNM_KEYS = {k for k, _ in HNMS}
+
 # Shown in this order: (group key, group label, [(milestone key, label)]).
 GROUPS = [
     ('levels', 'Levels', [('level_{}'.format(l), 'First to level {}'.format(l)) for l in LEVELS] +
@@ -58,6 +65,9 @@ GROUPS = [
     ('caskets', 'Gold treasure caskets', [('casket_1', 'First gold casket opened')] +
                                          [('casket_{}'.format(n), 'First to open {} gold caskets'.format(n)) for n in CASKET_COUNTS[1:]]),
     ('other', 'Firsts', [('merit', 'First merit raised'), ('linkshell', 'First linkshell founded')]),
+    # (linkshells, 2026-11-27: the place goes to the linkshell - the leader who
+    # called it is the one recorded, the shell's name the detail)
+    ('hnm', 'HNM first kills (linkshells)', [('hnm_{}'.format(k), 'First to take {}'.format(n)) for k, n in HNMS]),
 ]
 
 _CREATE_TABLES = [
@@ -106,6 +116,11 @@ class _Filler:
             row = self.cur.fetchone()
             self.who[charid] = row if row else None
         return self.who[charid]
+
+    def shell_name(self, lsid):
+        self.cur.execute('SELECT name FROM linkshells WHERE linkshellid = ?', (lsid,))
+        row = self.cur.fetchone()
+        return row[0] if row else ''
 
     def full(self, milestone):
         return len(self.taken.get(milestone, ())) >= PLACES
@@ -168,6 +183,15 @@ def _on_event(f, charid, ts, event, data):
         f.take('merit', charid, ts)
     elif event == 'founded':
         f.take('linkshell', charid, ts)
+    elif event == 'ls_event_ended':
+        key = data.get('key') or ''
+        if key in HNM_KEYS and str(data.get('outcome') or '').startswith('took'):
+            # (one place per linkshell, whoever led that night)
+            milestone, shell = 'hnm_{}'.format(key), f.shell_name(int(data.get('ls') or 0))
+            f.cur.execute('SELECT 1 FROM world_bot_hall_of_fame WHERE season = ? AND milestone = ? AND detail = ?',
+                          (SEASON, milestone, shell[:64]))
+            if f.cur.fetchone() is None:
+                f.take(milestone, charid, ts, shell)
     elif event == 'casket':
         if int(data.get('chest') or 0) == GOLD_CHEST:
             n = f.bump(charid, 'gold_casket')
@@ -182,6 +206,7 @@ _TRACKS = {
                 ('linkshell', 'founded')},
     'caskets': {('item', 'casket')},
     'levels':  {('level', 'level_up')},  # its own track since level 10 was added (backfilled)
+    'hnm':     {('endgame', 'ls_event_ended')},  # (2026-11-27, backfilled)
 }
 
 

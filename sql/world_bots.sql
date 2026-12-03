@@ -34,6 +34,7 @@ CREATE TABLE IF NOT EXISTS `world_bots` (
   `career_job` tinyint(2) unsigned NOT NULL DEFAULT 0,
   `logged_out_until` int(10) unsigned NOT NULL DEFAULT 0,
   `logged_out_at` int(10) unsigned NOT NULL DEFAULT 0,
+  `sleep_until` int(10) unsigned NOT NULL DEFAULT 0, -- asleep (not logged in, not even early) until this - worldbots_lifecycle.lua
   `ah_purse` int(10) unsigned NOT NULL DEFAULT 0,
   PRIMARY KEY (`charid`),
   KEY `active` (`active`)

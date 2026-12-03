@@ -24,10 +24,10 @@ local capped = xi.worldbots.capped
 capped.LEVEL            = 75
 capped.NM_CHECK_SEC     = 5 * 60 -- consider an NM camp this often (15 min levelling)
 capped.NM_CHANCE        = 0.9    -- ...this readily (0.5)
-capped.CRAFT_TIME_SHARE = 0.25   -- of its online time (0.12)
-capped.HOME_CHANCE      = 0.30   -- a city visit on a goal pick (0.15)
+capped.CRAFT_TIME_SHARE = 0.20   -- of its online time
+capped.HOME_CHANCE      = 0.15   -- a city visit on a goal pick (less town idling at 75)
 capped.MENTOR_MIN_LEVEL = 30     -- the lowest party level it mentors
-capped.MENTOR_SEEK      = 0.5    -- a goal pick looks for a party to mentor this often
+capped.MENTOR_SEEK      = 0.30   -- mentor parties sometimes, leaving plenty of time for Sky & endgame
 
 -- Is this bot capped: on its career job, at the cap (its true level - not
 -- what a party has synced it to)?

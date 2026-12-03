@@ -1,12 +1,21 @@
 -----------------------------------
--- World bot names
--- Bots take names the way real players do: favourites from across the
--- Final Fantasy series or general player-style names, and when one is taken,
--- the usual workarounds - a doubled letter, a short prefix or suffix. Pure
--- syllable names are the last resort. FFXI's own NPC names are deliberately left out so a bot is never
--- mistaken for an NPC.
+-- World bot names (Overhauled multi-archetype MMO generator)
 --
--- Names must be letters only, 3-15 characters (FFXI character name rules).
+-- Produces authentic, diverse, 2000s-era FFXI / MMO player names across five
+-- distinct archetypes — with ZERO prefix/suffix hacks ('jr', 'xi', 'ffxi',
+-- 'san', 'Sir', 'Kid', 'Neo', 'X', doubled-letter clones) and ZERO duplicate
+-- root variants like Interceptor + Kidinterceptor:
+--   1. Curated MMO gamer handles & quirky food/nature/craft handles
+--   2. Combinatorial two-root fantasy/MMO compounds (2,500+ clean combos)
+--   3. Gender-aware classical / real-world / mythic player names
+--   4. Authentic Japanese single-word player handles (JP server flavour)
+--   5. Structured fantasy phonetic generator (10,000+ natural names)
+--
+-- Reserved names are always handed out first (in random order) and kept
+-- exclusive from random generation. FFXI's own NPC names are left out so
+-- a bot is never mistaken for an NPC.
+--
+-- Names must be ASCII letters only, 3-15 characters (FFXI rules).
 -----------------------------------
 xi = xi or {}
 xi.worldbotsNames = xi.worldbotsNames or {}
@@ -14,283 +23,262 @@ xi.worldbotsNames = xi.worldbotsNames or {}
 -- Reserved names: always handed out first. Whenever bots are generated, any
 -- name here that isn't already taken is used before anything random (in random
 -- order, so who gets which is a surprise). They're also exclusive - the random
--- pools never produce one of these, or a variant of it. Once every reserved
--- name is in use, generation carries on with the pools below; deleting a bot
--- frees its reserved name for the next generation.
+-- generators never produce one of these. Once every reserved name is in use,
+-- generation carries on with the archetypes below; deleting a bot frees its
+-- reserved name for the next generation.
 -- Letters only, 3-15 characters. Each entry is one of:
---   'Mithrandir'                         any look (a gendered name - one in
---                                         FEMALE / MALE below - keeps to its gender)
+--   'Mithrandir'                         any look (a gendered name keeps its gender)
 --   { 'Mithrandir', gender = 'm' }       any look of that gender ('m' / 'f')
 --   { 'Mithrandir', race = 'elvaanmale', face = '4b', size = 'large' }
 --                                         always this look, every time it's generated
--- race: humemale humefemale elvaanmale elvaanfemale tarutarumale
---   tarutarufemale mithra galka (or 1-8). face: 1a..8b as on the character
---   creation screen (or 0-15). size: small medium large (or 0-2). Leave any of
---   them out and that part is random.
 local RESERVED =
 {
-'Fallen',
-'Doomseer',
-'Xerus',
-'Viridescent',
-'Loxley',
-'Astarta',
-'Soren',
-'Lyra',
-'Luka',
-'Milli',
-'Evil',
-'Raven',
-'Hija',
-'Canon',
-'Claude',
-'Aliks',
-'Jupiter',
-'Magmariver',
-'Xenocide',
-'Yasha',
-'Drake',
-
-
+    'Fallen',
+    'Doomseer',
+    'Xerus',
+    'Viridescent',
+    'Loxley',
+    'Astarta',
+    'Soren',
+    'Lyra',
+    'Luka',
+    'Milli',
+    'Evil',
+    'Raven',
+    'Hija',
+    'Canon',
+    'Claude',
+    'Aliks',
+    'Jupiter',
+    'Magmariver',
+    'Xenocide',
+    'Yasha',
+    'Drake',
 }
 
-local POOL =
+-----------------------------------
+-- Archetype 1: Curated MMO Handles (gender-neutral)
+-- Single-word gamer handles, nature/mineral/sky/craft words, and lighthearted
+-- food/critter handles typical of real FFXI servers.
+-----------------------------------
+local HANDLES_NEUTRAL =
 {
-    -- FFI - FFIII
-    'Garland', 'Sarah', 'Astos', 'Matoya', 'Firion', 'Maria', 'Guy', 'Leon',
-    'Minwu', 'Josef', 'Gordon', 'Leila', 'Ricard', 'Hilda', 'Scott', 'Luneth',
-    'Arc', 'Refia', 'Ingus', 'Desch', 'Aria', 'Sara', 'Cid', 'Doga', 'Unei',
-    -- FFIV
-    'Cecil', 'Kain', 'Rosa', 'Rydia', 'Tellah', 'Edward', 'Yang', 'Palom',
-    'Porom', 'Edge', 'Fusoya', 'Golbez', 'Ceodore', 'Zemus', 'Baigan',
-    -- FFV
-    'Bartz', 'Lenna', 'Galuf', 'Faris', 'Krile', 'Gilgamesh', 'Exdeath',
-    'Xezat', 'Kelger', 'Dorgann', 'Boko', 'Syldra',
-    -- FFVI
-    'Terra', 'Locke', 'Celes', 'Edgar', 'Sabin', 'Cyan', 'Shadow', 'Gau',
-    'Setzer', 'Mog', 'Strago', 'Relm', 'Gogo', 'Umaro', 'Kefka', 'Banon',
-    'Leo', 'Interceptor', 'Ultros', 'Maduin', 'Rachel', 'Daryl',
-    -- FFVII
-    'Cloud', 'Tifa', 'Aerith', 'Barret', 'Vincent', 'Yuffie', 'Nanaki',
-    'Sephiroth', 'Zack', 'Reno', 'Rude', 'Elena', 'Tseng', 'Rufus', 'Genesis',
-    'Angeal', 'Marlene', 'Denzel', 'Jessie', 'Biggs', 'Wedge', 'Kadaj',
-    'Yazoo', 'Loz', 'Lucrecia', 'Hojo', 'Zangan', 'Shelke', 'Cissnei',
-    -- FFVIII
-    'Squall', 'Rinoa', 'Quistis', 'Zell', 'Selphie', 'Irvine', 'Seifer',
-    'Laguna', 'Kiros', 'Ward', 'Edea', 'Ellone', 'Fujin', 'Raijin', 'Ultimecia',
-    'Xu', 'Nida', 'Julia', 'Raine', 'Odine',
-    -- FFIX
-    'Zidane', 'Garnet', 'Dagger', 'Vivi', 'Steiner', 'Freya', 'Quina',
-    'Eiko', 'Amarant', 'Beatrix', 'Kuja', 'Tantalus', 'Marcus', 'Blank',
-    'Cinna', 'Ruby', 'Baku', 'Fratley', 'Puck', 'Lani', 'Mikoto',
-    -- FFX / X-2
-    'Tidus', 'Yuna', 'Auron', 'Wakka', 'Lulu', 'Kimahri', 'Rikku', 'Seymour',
-    'Jecht', 'Braska', 'Paine', 'Gippal', 'Baralai', 'Nooj', 'Brother',
-    'Buddy', 'Shinra', 'Lenne', 'Shuyin', 'Belgemine', 'Dona', 'Isaaru',
-    'Lucil', 'Elma', 'Clasko', 'Rin', 'Maechen', 'Leblanc', 'Logos', 'Ormi',
-    -- FFXII
-    'Vaan', 'Penelo', 'Balthier', 'Fran', 'Basch', 'Ashe', 'Ashelia', 'Larsa',
-    'Vayne', 'Gabranth', 'Reks', 'Rasler', 'Montblanc', 'Reddas', 'Ondore',
-    'Drace', 'Zargabaath', 'Bergan', 'Ghis', 'Venat', 'Cidolfus', 'Migelo',
-    'Mjrn', 'Jote',
-    -- FFXIII
-    'Lightning', 'Snow', 'Vanille', 'Sazh', 'Hope', 'Fang', 'Serah', 'Noel',
-    'Caius', 'Yeul', 'Cocoon', 'Barthandelus', 'Jihl', 'Yaag', 'Cid', 'Dajh',
-    'Lebreau', 'Gadot', 'Yuj', 'Maqui', 'Lumina', 'Alyssa',
-    -- FFXIV
-    'Thancred', 'Yshtola', 'Urianger', 'Alphinaud', 'Alisaie', 'Tataru',
-    'Estinien', 'Aymeric', 'Haurchefant', 'Ysayle', 'Lyse', 'Papalymo',
-    'Minfilia', 'Raubahn', 'Nanamo', 'Krile', 'Graha', 'Emetselch',
-    'Hythlodaeus', 'Venat', 'Zenos', 'Fandaniel', 'Gaius', 'Cid', 'Nero',
-    'Merlwyb', 'Kanaeren', 'Hien', 'Gosetsu', 'Yugiri', 'Lyna', 'Ryne',
-    'Gaia', 'Wuklamat', 'Koana', 'Zoraal', 'Erenville', 'Sphene', 'Bakool',
-    'Moenbryda', 'Ardbert', 'Feo', 'Elidibus', 'Lahabrea', 'Igeyorhm',
-    -- FFXV
-    'Noctis', 'Gladiolus', 'Ignis', 'Prompto', 'Lunafreya', 'Ravus', 'Ardyn',
-    'Cor', 'Iris', 'Aranea', 'Cindy', 'Regis', 'Clarus', 'Monica', 'Talcott',
-    'Gentiana', 'Umbra', 'Pryna', 'Weskham', 'Sania', 'Dave', 'Takka',
-    -- FFXVI
-    'Clive', 'Jill', 'Joshua', 'Torgal', 'Dion', 'Benedikta', 'Barnabas',
-    'Hugo', 'Gav', 'Mid', 'Tarja', 'Byron', 'Harpocrates', 'Otto', 'Charon',
-    'Terence', 'Elwin', 'Anabella', 'Rosfield', 'Quinn', 'Goetz', 'Kupka',
-    -- Tactics / Type-0 / other spin-offs
-    'Ramza', 'Delita', 'Agrias', 'Mustadio', 'Orlandeau', 'Ovelia', 'Alma',
-    'Gafgarion', 'Rapha', 'Marach', 'Beowulf', 'Reis', 'Meliadoul', 'Wiegraf',
-    'Zalbaag', 'Dycedarg', 'Marche', 'Montblanc', 'Luso', 'Adelle', 'Ace',
-    'Deuce', 'Trey', 'Cater', 'Cinque', 'Sice', 'Eight', 'Nine', 'Jack',
-    'Queen', 'King', 'Machina', 'Rem', 'Kurasame', 'Warrior', 'Lann',
-    'Reynn', 'Raine', 'Sherlotta', 'Ayeta', 'Celestia',
-    -- Summons, monsters and lore names players love to take
-    'Bahamut', 'Ifrit', 'Shiva', 'Ramuh', 'Titan', 'Leviathan', 'Odin',
-    'Alexander', 'Phoenix', 'Carbuncle', 'Diabolos', 'Siren', 'Quetzalcoatl',
-    'Pandemona', 'Doomtrain', 'Cerberus', 'Eden', 'Anima', 'Yojimbo',
-    'Valefor', 'Ixion', 'Belias', 'Mateus', 'Zalera', 'Hashmal', 'Chaos',
-    'Zodiark', 'Hydaelyn', 'Sleipnir', 'Tonberry', 'Cactuar', 'Chocobo',
-    'Moogle', 'Behemoth', 'Malboro', 'Ochu', 'Coeurl', 'Mindflayer',
-    'Ultima', 'Omega', 'Shinryu', 'Typhon', 'Orthros', 'Enkidu', 'Kujata',
-    'Golem', 'Lich', 'Kraken', 'Tiamat', 'Marilith', 'Ragnarok', 'Excalibur',
-    'Masamune', 'Murasame', 'Masamune', 'Kotetsu', 'Zantetsuken', 'Holy',
-    'Flare', 'Meteor', 'Quake', 'Tornado', 'Mako', 'Lifestream', 'Materia',
-    'Gysahl', 'Mythril', 'Adamantite', 'Orichalcum', 'Highwind', 'Ragnarok',
-    'Invincible', 'Falcon', 'Nautilus', 'Enterprise', 'Blackjack', 'Strahl',
+    -- Classic MMO / fantasy handles
+    'Aegis', 'Alchemist', 'Anvil', 'Arbiter', 'Ashen', 'Avalon', 'Axiom',
+    'Banshee', 'Basalt', 'Bastion', 'Beacon', 'Brimstone', 'Bulwark', 'Cadence',
+    'Calyx', 'Cairn', 'Carver', 'Catalyst', 'Chalice', 'Cipher', 'Citadel',
+    'Cobalt', 'Comet', 'Compass', 'Corvus', 'Corsair', 'Crest', 'Crimson',
+    'Crucible', 'Crusader', 'Drift', 'Drifter', 'Driftwood', 'Dusk', 'Echo',
+    'Eclipse', 'Ember', 'Enigma', 'Equinox', 'Fable', 'Falcon', 'Fathom',
+    'Flint', 'Flux', 'Forage', 'Forge', 'Fossil', 'Frost', 'Gale', 'Gambit',
+    'Gargoyle', 'Glacier', 'Glimmer', 'Glyph', 'Granite', 'Griffin', 'Grit',
+    'Halberd', 'Halcyon', 'Harbinger', 'Haven', 'Hawk', 'Herald', 'Horizon',
+    'Indigo', 'Ivory', 'Jackal', 'Javelin', 'Jester', 'Jinx', 'Kestrel',
+    'Keystone', 'Kinetix', 'Lancer', 'Lantern', 'Ledger', 'Legacy', 'Lichen',
+    'Lodestar', 'Loom', 'Lynx', 'Maelstrom', 'Mantra', 'Marrow', 'Maverick',
+    'Meridian', 'Mirage', 'Monolith', 'Myriad', 'Nebula', 'Nexus', 'Nomad',
+    'Nova', 'Nox', 'Oath', 'Obelisk', 'Obsidian', 'Omen', 'Onyx', 'Opal',
+    'Oracle', 'Osprey', 'Outlaw', 'Palisade', 'Panther', 'Paradox', 'Paragon',
+    'Pendulum', 'Phantom', 'Pilgrim', 'Pinnacle', 'Prowler', 'Pulse', 'Pyre',
+    'Quarry', 'Quartz', 'Quill', 'Quiver', 'Raptor', 'Relic', 'Revenant',
+    'Riddle', 'Rift', 'Riptide', 'Rook', 'Ruckus', 'Rune', 'Sable', 'Saffron',
+    'Sage', 'Scepter', 'Scythe', 'Sentinel', 'Shale', 'Shard', 'Sirocco',
+    'Sledge', 'Solace', 'Solstice', 'Specter', 'Spire', 'Squall', 'Starling',
+    'Strider', 'Summit', 'Talon', 'Tempest', 'Tether', 'Thistle', 'Timber',
+    'Tinker', 'Titan', 'Torrent', 'Trident', 'Tundra', 'Umbra', 'Valor',
+    'Vanguard', 'Vector', 'Velvet', 'Verdict', 'Vesper', 'Vex', 'Vigil',
+    'Vortex', 'Warden', 'Wayfarer', 'Whisper', 'Wisp', 'Wraith', 'Wren',
+    'Wyvern', 'Zephyr', 'Zenith', 'Zircon',
+    -- Nature, trees, gems & seasons
+    'Acorn', 'Alder', 'Amber', 'Amethyst', 'Aspen', 'Azure', 'Banyan',
+    'Birch', 'Bramble', 'Briar', 'Brook', 'Cedar', 'Cinder', 'Clover',
+    'Copper', 'Coral', 'Cypress', 'Fern', 'Garnet', 'Hawthorn', 'Hazel',
+    'Heather', 'Hemlock', 'Holly', 'Jade', 'Jasper', 'Juniper', 'Larch',
+    'Laurel', 'Linden', 'Lotus', 'Maple', 'Marigold', 'Meadow', 'Moss',
+    'Nettle', 'Ochre', 'Orchid', 'Pebble', 'Pine', 'Poplar', 'Prairie',
+    'Rain', 'Redwood', 'Reed', 'River', 'Rowan', 'Ruby', 'Sapphire',
+    'Scarlet', 'Sequoia', 'Silver', 'Slate', 'Sorrel', 'Spruce', 'Storm',
+    'Sumac', 'Tansy', 'Thorn', 'Topaz', 'Vale', 'Verdant', 'Willow', 'Winter',
+    -- Quirky / lighthearted real-MMO handles
+    'Bento', 'Biscuit', 'Boba', 'Chili', 'Churro', 'Cinnamon', 'Crumb',
+    'Dango', 'Fennel', 'Ginger', 'Gizmo', 'Gumbo', 'Gyoza', 'Kiwi',
+    'Mango', 'Matcha', 'Miso', 'Mochi', 'Muffin', 'Nacho', 'Noodle',
+    'Nugget', 'Nutmeg', 'Pancake', 'Paprika', 'Peaches', 'Peanut', 'Pepper',
+    'Pickles', 'Pistachio', 'Pocky', 'Pretzel', 'Pudding', 'Puddle', 'Pumpkin',
+    'Ramen', 'Sesame', 'Soba', 'Sprocket', 'Sprout', 'Taco', 'Tofu',
+    'Toast', 'Truffle', 'Turnip', 'Udon', 'Waffle', 'Walnut', 'Wasabi', 'Yuzu',
 }
 
--- Player-style names: the kinds of names that are common on FFXI servers -
--- mythology, plain given names, nature words, fantasy compounds, a little
--- anime/Japanese flavour. Written in the style of real servers, not copied from
--- any real player. Deliberately nothing chaotic: no xX decoration, keyboard
--- mash, joke names or l33t.
-local PLAYER_POOL =
+-----------------------------------
+-- Archetype 2: Gendered Classical, Mythic & Modern Player Names
+-----------------------------------
+local NAMES_FEMALE =
 {
-    -- Mythology and legend
-    'Artemis', 'Apollo', 'Athena', 'Ares', 'Hermes', 'Hades', 'Persephone',
-    'Selene', 'Helios', 'Eos', 'Nyx', 'Hecate', 'Medea', 'Ariadne', 'Theseus',
-    'Achilles', 'Hector', 'Ajax', 'Odysseus', 'Penelope', 'Cassandra',
-    'Orion', 'Atlas', 'Prometheus', 'Icarus', 'Daedalus', 'Perseus',
-    'Andromeda', 'Calypso', 'Circe', 'Pandora', 'Electra', 'Freyja', 'Thor',
-    'Loki', 'Baldur', 'Tyr', 'Heimdall', 'Frigg', 'Sif', 'Skadi', 'Idun',
-    'Brynhild', 'Sigurd', 'Fenrir', 'Valkyrie', 'Ragnar', 'Bjorn', 'Leif',
-    'Arthur', 'Merlin', 'Lancelot', 'Gawain', 'Percival', 'Tristan', 'Galahad',
-    'Morgana', 'Guinevere', 'Isolde', 'Avalon', 'Mordred', 'Bedivere',
-    'Cuchulainn', 'Morrigan', 'Brigid', 'Rhiannon', 'Oberon', 'Titania',
-    'Anubis', 'Osiris', 'Isis', 'Horus', 'Bastet', 'Sekhmet', 'Amaterasu',
-    'Susanoo', 'Tsukuyomi', 'Raijin', 'Inari', 'Benten', 'Gilgamesh',
-    'Enkidu', 'Ishtar', 'Marduk', 'Lilith', 'Seraphim', 'Gabriel', 'Raphael',
-    'Uriel', 'Michael', 'Azrael', 'Lucifer', 'Asmodeus', 'Mephisto',
-    -- Plain given names
-    'Alaric', 'Aldric', 'Cedric', 'Roland', 'Tristan', 'Gareth', 'Rowan',
-    'Ronan', 'Darian', 'Kieran', 'Lucian', 'Adrian', 'Damien', 'Julian',
-    'Sebastian', 'Gabriel', 'Elias', 'Silas', 'Matthias', 'Victor', 'Marcus',
-    'Felix', 'Oscar', 'Hugo', 'Cassius', 'Magnus', 'Lucius', 'Aurelius',
-    'Elric', 'Edmund', 'Godric', 'Wulfric', 'Osric', 'Leoric', 'Garrick',
-    'Elena', 'Aria', 'Lyra', 'Mira', 'Nora', 'Iris', 'Luna', 'Stella',
-    'Aurora', 'Celeste', 'Seraphina', 'Isabella', 'Sophia', 'Evelyn',
-    'Amelia', 'Clara', 'Elise', 'Fiona', 'Helena', 'Ivy', 'Josephine',
-    'Katarina', 'Lilia', 'Marina', 'Natalia', 'Ophelia', 'Rosalind',
-    'Sabrina', 'Tatiana', 'Valeria', 'Vivienne', 'Yvette', 'Zara', 'Alina',
-    'Anya', 'Elara', 'Kaela', 'Liora', 'Maren', 'Nadia', 'Rhea', 'Sasha',
-    'Talia', 'Thalia', 'Willa', 'Yara', 'Eira', 'Freya', 'Ingrid', 'Astrid',
-    -- Nature, sky and gems
-    'Ember', 'Ash', 'Cinder', 'Blaze', 'Frost', 'Winter', 'Storm', 'Thunder',
-    'Rain', 'River', 'Brook', 'Willow', 'Hazel', 'Aspen', 'Cedar', 'Rowan',
-    'Sage', 'Fern', 'Heather', 'Lily', 'Rose', 'Violet', 'Daisy', 'Jasmine',
-    'Lotus', 'Sakura', 'Raven', 'Falcon', 'Hawk', 'Wolf', 'Fox', 'Lynx',
-    'Tiger', 'Panther', 'Dragon', 'Griffin', 'Wyvern', 'Sparrow', 'Robin',
-    'Wren', 'Starling', 'Dawn', 'Dusk', 'Twilight', 'Eclipse', 'Comet',
-    'Nova', 'Nebula', 'Solstice', 'Equinox', 'Zephyr', 'Sirocco', 'Tempest',
-    'Onyx', 'Obsidian', 'Jade', 'Amber', 'Ruby', 'Sapphire', 'Emerald',
-    'Topaz', 'Garnet', 'Opal', 'Pearl', 'Crystal', 'Diamond', 'Amethyst',
-    'Silver', 'Cobalt', 'Crimson', 'Scarlet', 'Azure', 'Indigo', 'Ivory',
-    -- Fantasy compounds
-    'Shadowfox', 'Nightshade', 'Moonshadow', 'Stormwind', 'Starfall',
-    'Ironheart', 'Lionheart', 'Wolfsbane', 'Dawnbreaker', 'Duskblade',
-    'Frostfang', 'Silverleaf', 'Ravenwing', 'Swiftwind', 'Brightblade',
-    'Stormcaller', 'Firebrand', 'Darkthorn', 'Thornwood', 'Ashborne',
-    'Highmoor', 'Blackwood', 'Ravenhart', 'Ironwood', 'Wildfire',
-    'Mistwalker', 'Sunstrider', 'Moonblade', 'Skyward', 'Windrunner',
-    'Starlight', 'Moonlight', 'Nightfall', 'Daybreak', 'Wintermoon',
-    'Emberheart', 'Goldleaf', 'Stonefist', 'Steelheart', 'Oakenshield',
-    -- Anime / Japanese flavour, kept tasteful
-    'Akira', 'Kenji', 'Hiro', 'Ryu', 'Kaito', 'Sora', 'Riku', 'Kairi',
-    'Haru', 'Yuki', 'Hikari', 'Akane', 'Aoi', 'Asuka', 'Ayame', 'Chihiro',
-    'Hana', 'Hotaru', 'Kaede', 'Kasumi', 'Kohaku', 'Mai', 'Midori', 'Misaki',
-    'Nanami', 'Rei', 'Rin', 'Sakuya', 'Shizuka', 'Tomoe', 'Tsubaki', 'Yumi',
-    'Kenshin', 'Musashi', 'Kojiro', 'Hanzo', 'Hattori', 'Benkei', 'Raiden',
-    'Shinobi', 'Ronin', 'Kagura', 'Tenshi', 'Kitsune', 'Tengu', 'Ryuu',
-    'Takeshi', 'Daisuke', 'Ichigo', 'Renji', 'Shiro', 'Kuro', 'Gin', 'Tetsu',
-    -- Short, punchy handles
-    'Zed', 'Kai', 'Jax', 'Rex', 'Vex', 'Nox', 'Lux', 'Ace', 'Kane', 'Dax',
-    'Rook', 'Knox', 'Cole', 'Finn', 'Gage', 'Jett', 'Nash', 'Reed', 'Zane',
-    'Vale', 'Skye', 'Jinx', 'Echo', 'Pixie', 'Mochi', 'Tofu', 'Kiwi', 'Mango',
-    'Pepper', 'Ginger', 'Biscuit', 'Waffle', 'Muffin', 'Pudding', 'Sprout',
-	-- Custom names, often from real players or made up by GMs
-	'Sans', 'Papyrus', 'Frisk', 'Chara', 'Asgore', 'Toriel', 'Atomos', 'Carver',
-	'Driftwood', 'Jackyl', 'Kaliasin', 'Zett', 'Lorddocster', 'Malean', 'Maomm',
-	'Baobao', 'Hitoshi', 'Fade', 'Fallyn', 'Chiaka', 'Sixseven', 'Twobee', 'Nines',
-	'Azem',
+    'Adelaide', 'Aisling', 'Alina', 'Alysia', 'Amelia', 'Anika', 'Anya',
+    'Aria', 'Ariadne', 'Artemis', 'Astrid', 'Athena', 'Audrey', 'Aurora',
+    'Aveline', 'Beatrice', 'Bianca', 'Brielle', 'Brigid', 'Brynhild', 'Calypso',
+    'Camille', 'Cassandra', 'Celeste', 'Celestia', 'Chantal', 'Clara', 'Colette',
+    'Cordelia', 'Corinne', 'Dahlia', 'Daphne', 'Delilah', 'Diana', 'Eira',
+    'Elara', 'Elena', 'Elise', 'Elowen', 'Emmeline', 'Esme', 'Estelle',
+    'Evelyn', 'Faye', 'Fiona', 'Flora', 'Freya', 'Freyja', 'Genevieve',
+    'Giselle', 'Gwendolyn', 'Hannah', 'Helena', 'Hestia', 'Ilona', 'Imogen',
+    'Ingrid', 'Iris', 'Isabella', 'Isolde', 'Ivy', 'Jocelyn', 'Josephine',
+    'Juliet', 'Kaela', 'Katarina', 'Kendra', 'Kira', 'Lavinia', 'Leona',
+    'Lilia', 'Lillian', 'Linnea', 'Liora', 'Lorelei', 'Lucia', 'Luna',
+    'Lydia', 'Madeline', 'Maeve', 'Maire', 'Maren', 'Margot', 'Marina',
+    'Matilda', 'Medea', 'Melanie', 'Meredith', 'Mirabel', 'Mira', 'Morgana',
+    'Morrigan', 'Nadia', 'Naomi', 'Natalia', 'Niamh', 'Nora', 'Octavia',
+    'Odette', 'Olivia', 'Ophelia', 'Orla', 'Paloma', 'Pandora', 'Penelope',
+    'Persephone', 'Phoebe', 'Portia', 'Quinn', 'Ramona', 'Rhea', 'Rhiannon',
+    'Roisin', 'Rosalind', 'Rosaline', 'Rowena', 'Sabrina', 'Sasha', 'Scarlett',
+    'Selene', 'Seraphina', 'Serena', 'Siobhan', 'Simone', 'Sonia', 'Sophia',
+    'Sorcha', 'Stella', 'Sylvia', 'Tabitha', 'Talia', 'Tatiana', 'Thalia',
+    'Theodora', 'Titania', 'Valeria', 'Valkyrie', 'Vanessa', 'Vera', 'Veronica',
+    'Vespera', 'Victoria', 'Violet', 'Vivienne', 'Willa', 'Winona', 'Yara',
+    'Yvette', 'Zara', 'Zelda',
 }
 
--- Names that belong to one gender (the character, god or given name they
--- come from). Anything else - summons, monsters, items, nature words,
--- compounds, handles - suits anyone. A bot only gets a name that suits its
--- race's gender (Mithra are female, Galka male).
+local NAMES_MALE =
+{
+    'Achilles', 'Adrian', 'Alaric', 'Alden', 'Aldric', 'Alistair', 'Ansel',
+    'Apollo', 'Archer', 'Ares', 'Arthur', 'Atlas', 'Atticus', 'August',
+    'Aurelius', 'Baldur', 'Bastian', 'Bedivere', 'Bennett', 'Bjorn', 'Bram',
+    'Brennan', 'Caleb', 'Callum', 'Calvin', 'Casper', 'Cassian', 'Cassius',
+    'Cedric', 'Ciaran', 'Cillian', 'Cole', 'Conrad', 'Corbin', 'Cyrus',
+    'Damien', 'Dante', 'Darian', 'Darius', 'Declan', 'Desmond', 'Dexter',
+    'Dominic', 'Dorian', 'Duncan', 'Edmund', 'Elias', 'Elric', 'Emmett',
+    'Enoch', 'Evander', 'Ewan', 'Ezra', 'Fabian', 'Felix', 'Fenris',
+    'Finn', 'Fionn', 'Fletcher', 'Florian', 'Galahad', 'Gareth', 'Garrick',
+    'Gavin', 'Gawain', 'Gideon', 'Godric', 'Graham', 'Grant', 'Griffin',
+    'Hector', 'Heimdall', 'Henrik', 'Hermes', 'Holden', 'Horus', 'Hugo',
+    'Icarus', 'Ignatius', 'Isaac', 'Ivan', 'Jasper', 'Jett', 'Jonas',
+    'Joren', 'Julian', 'Kane', 'Kellan', 'Kieran', 'Knox', 'Lachlan',
+    'Lancelot', 'Landon', 'Leander', 'Leif', 'Leoric', 'Liam', 'Loki',
+    'Lorenzo', 'Lucian', 'Lucius', 'Magnus', 'Malcolm', 'Marcus', 'Marius',
+    'Martin', 'Mateo', 'Matthias', 'Merlin', 'Miles', 'Mordred', 'Nathan',
+    'Niall', 'Nolan', 'Oberon', 'Odysseus', 'Oliver', 'Orin', 'Orion',
+    'Oscar', 'Osiris', 'Osric', 'Otis', 'Owen', 'Percival', 'Perseus',
+    'Pierce', 'Quentin', 'Ragnar', 'Raphael', 'Reuben', 'Roderick', 'Roland',
+    'Roman', 'Ronan', 'Rory', 'Rupert', 'Sebastian', 'Sigurd', 'Silas',
+    'Simon', 'Stefan', 'Stellan', 'Theo', 'Theron', 'Theseus', 'Thor',
+    'Tobias', 'Torin', 'Tristan', 'Tyr', 'Ulric', 'Victor', 'Vincent',
+    'Warren', 'Wesley', 'Willem', 'Wulfric', 'Xavier', 'Zane',
+}
+
+-----------------------------------
+-- Archetype 3: Authentic Japanese / JP-Player Single-Word Handles
+-- Clean, real-sounding JP player handles (no Western+suffix hybrids).
+-----------------------------------
+local JP_FEMALE =
+{
+    'Aiko', 'Akane', 'Aoi', 'Asuka', 'Ayaka', 'Ayame', 'Chihiro', 'Chika',
+    'Emi', 'Fumiko', 'Hana', 'Haruka', 'Hikari', 'Hina', 'Hinata', 'Hotaru',
+    'Kaede', 'Kagura', 'Kana', 'Kasumi', 'Keiko', 'Kohaku', 'Koharu', 'Koko',
+    'Mai', 'Midori', 'Mika', 'Mina', 'Misaki', 'Miyu', 'Mizuki', 'Momo',
+    'Nana', 'Nanami', 'Natsuki', 'Rei', 'Reina', 'Rika', 'Rina', 'Saki',
+    'Sakura', 'Sakuya', 'Sayuri', 'Shizuka', 'Tomoe', 'Tsubaki', 'Yoko',
+    'Yui', 'Yuki', 'Yumi', 'Yuzuki',
+}
+
+local JP_MALE =
+{
+    'Akira', 'Benkei', 'Daichi', 'Daiki', 'Daisuke', 'Hattori', 'Hayato',
+    'Haruki', 'Hiro', 'Hiroshi', 'Ichiro', 'Jiro', 'Kaito', 'Kazuki', 'Kazuma',
+    'Kenji', 'Kenshin', 'Kensuke', 'Kenta', 'Kohei', 'Kojiro', 'Makoto',
+    'Masaru', 'Musashi', 'Naoki', 'Raiden', 'Ren', 'Renji', 'Riku', 'Ryo',
+    'Ryota', 'Ryuu', 'Satoshi', 'Shinji', 'Shiro', 'Shun', 'Takeshi', 'Takumi',
+    'Taro', 'Tatsuya', 'Tetsu', 'Yuta', 'Yuto',
+}
+
+local JP_NEUTRAL =
+{
+    'Akatsuki', 'Arashi', 'Fubuki', 'Hayate', 'Hibiki', 'Hokuto', 'Inazuma',
+    'Kagero', 'Kaze', 'Kitsune', 'Kurogane', 'Mikazuki', 'Raikou', 'Ronin',
+    'Ryusei', 'Setsuna', 'Shigure', 'Shinobi', 'Sora', 'Tengu', 'Tenshi',
+    'Tsubasa',
+}
+
+-----------------------------------
+-- Archetype 4: Combinatorial Two-Root MMO Compounds (2,500+ unique combos)
+-- Produces natural fantasy / MMO compound handles without ever repeating
+-- a base name with a tacked-on suffix.
+-----------------------------------
+local COMP_FIRST =
+{
+    'Ash', 'Black', 'Blaze', 'Bramble', 'Bright', 'Cinder', 'Clear', 'Cloud',
+    'Cold', 'Copper', 'Crow', 'Dark', 'Dawn', 'Deep', 'Dew', 'Dusk',
+    'Ember', 'Ever', 'Fair', 'Fern', 'Fire', 'Flame', 'Flint', 'Fox',
+    'Frost', 'Gale', 'Gold', 'Grim', 'Grey', 'Hawk', 'High', 'Hollow',
+    'Iron', 'Jade', 'Lark', 'Light', 'Mist', 'Moon', 'Moss', 'Night',
+    'North', 'Oak', 'Pine', 'Quick', 'Rain', 'Raven', 'Red', 'River',
+    'Rose', 'Sage', 'Sea', 'Shade', 'Shadow', 'Silver', 'Sky', 'Snow',
+    'South', 'Star', 'Steel', 'Stone', 'Storm', 'Sun', 'Swift', 'Thorn',
+    'True', 'West', 'White', 'Wild', 'Wind', 'Winter', 'Wolf',
+}
+
+local COMP_SECOND =
+{
+    'bane', 'bark', 'blade', 'bloom', 'born', 'bough', 'brand', 'breaker',
+    'breeze', 'brook', 'caller', 'cliff', 'cloak', 'crest', 'crow', 'drift',
+    'fall', 'fang', 'feather', 'fell', 'field', 'fire', 'fist', 'flame',
+    'foot', 'ford', 'forge', 'gaze', 'glade', 'grove', 'guard', 'hart',
+    'haven', 'heart', 'helm', 'hill', 'hold', 'leaf', 'light', 'mane',
+    'mark', 'mere', 'moor', 'peak', 'ridge', 'runner', 'scale', 'shade',
+    'shield', 'song', 'spark', 'spear', 'spire', 'step', 'stride', 'strider',
+    'sworn', 'thorn', 'tide', 'vale', 'walker', 'ward', 'watch', 'water',
+    'weaver', 'wind', 'wing', 'wood',
+}
+
+-----------------------------------
+-- Archetype 5: Structured Fantasy Phonetic Generator (10,000+ natural names)
+-- Uses curated pronounceable onsets, nuclei, medial clusters, and gendered
+-- endings so generated names read like real MMO characters, never keyboard mash.
+-----------------------------------
+local PHON_ONSET =
+{
+    'B', 'C', 'D', 'F', 'G', 'H', 'J', 'K', 'L', 'M', 'N', 'P', 'R', 'S', 'T', 'V', 'W', 'Z',
+    'Br', 'Cr', 'Dr', 'Gr', 'Kr', 'Pr', 'Tr', 'Sh', 'Th', 'Ch', 'Al', 'Ar', 'El', 'Er', 'Il', 'Or',
+}
+local PHON_VOWEL = { 'a', 'e', 'i', 'o', 'u', 'ae', 'ai', 'ei', 'ia', 'io', 'ou' }
+local PHON_MEDIAL =
+{
+    'l', 'r', 'n', 'm', 's', 't', 'd', 'k', 'v', 'z',
+    'ld', 'nd', 'rd', 'rn', 'rk', 'st', 'th', 'll', 'rr', 'nn', 'ss', 'vr', 'dr', 'tr', 'lm', 'lv',
+}
+local PHON_END_M =
+{
+    'an', 'en', 'in', 'on', 'ar', 'er', 'ir', 'or', 'us', 'os', 'as', 'is', 'ek', 'ik', 'ak', 'ok', 'el', 'al', 'eth', 'ath', 'orn', 'ric', 'ian', 'ion',
+}
+local PHON_END_F =
+{
+    'a', 'ia', 'ra', 'na', 'la', 'sa', 'ta', 'va', 'yn', 'in', 'el', 'elle', 'ine', 'ina', 'ira', 'ara', 'ora', 'isa', 'ena', 'ana', 'lia', 'ria', 'nia',
+}
+local PHON_END_N =
+{
+    'en', 'is', 'el', 'ar', 'in', 'or', 'al', 'yn', 'ai', 'ei', 'ix', 'ex', 'ox', 'an', 'ir',
+}
+
+-----------------------------------
+-- Gender & race lookup helpers (public API preserved)
+-----------------------------------
 local function asSet(list)
     local set = {}
     for _, name in ipairs(list) do
         set[name:lower()] = true
     end
-
     return set
 end
 
-local FEMALE = asSet({
-    'Adelle', 'Aerith', 'Agrias', 'Akane', 'Alina', 'Alisaie', 'Alma', 'Alyssa', 'Amaterasu',
-    'Amelia', 'Amethyst', 'Anabella', 'Andromeda', 'Anya', 'Aoi', 'Aranea', 'Aria', 'Ariadne',
-    'Artemis', 'Ashe', 'Ashelia', 'Astrid', 'Asuka', 'Athena', 'Aurora', 'Ayame', 'Ayeta', 'Bastet',
-    'Beatrix', 'Belgemine', 'Benedikta', 'Benten', 'Brigid', 'Brynhild', 'Calypso', 'Cassandra',
-    'Cater', 'Celes', 'Celeste', 'Celestia', 'Chihiro', 'Cindy', 'Cinque', 'Circe', 'Cissnei',
-    'Clara', 'Crystal', 'Dagger', 'Daisy', 'Daryl', 'Dawn', 'Deuce', 'Dona', 'Drace', 'Edea',
-    'Eiko', 'Eira', 'Elara', 'Electra', 'Elena', 'Elise', 'Ellone', 'Elma', 'Eos', 'Evelyn', 'Fang',
-    'Faris', 'Fiona', 'Fran', 'Freya', 'Freyja', 'Frigg', 'Fujin', 'Gaia', 'Garnet', 'Gentiana',
-    'Guinevere', 'Hana', 'Hazel', 'Heather', 'Hecate', 'Helena', 'Hikari', 'Hilda', 'Hotaru',
-    'Hydaelyn', 'Idun', 'Igeyorhm', 'Ingrid', 'Iris', 'Isabella', 'Ishtar', 'Isis', 'Isolde', 'Ivy',
-    'Jasmine', 'Jessie', 'Jihl', 'Jill', 'Josephine', 'Jote', 'Julia', 'Kaede', 'Kaela', 'Kagura',
-    'Kairi', 'Kanaeren', 'Kasumi', 'Katarina', 'Krile', 'Lani', 'Leblanc', 'Lebreau', 'Leila',
-    'Lenna', 'Lenne', 'Lightning', 'Lilia', 'Lilith', 'Lily', 'Liora', 'Lucil', 'Lucrecia', 'Lulu',
-    'Lumina', 'Luna', 'Lunafreya', 'Lyna', 'Lyra', 'Lyse', 'Mai', 'Maren', 'Maria', 'Marilith',
-    'Marina', 'Marlene', 'Matoya', 'Medea', 'Meliadoul', 'Merlwyb', 'Midori', 'Mikoto', 'Minfilia',
-    'Mira', 'Misaki', 'Mjrn', 'Moenbryda', 'Monica', 'Morgana', 'Morrigan', 'Nadia', 'Nanami',
-    'Nanamo', 'Natalia', 'Nora', 'Nyx', 'Opal', 'Ophelia', 'Ovelia', 'Paine', 'Pandemona',
-    'Pandora', 'Pearl', 'Penelo', 'Penelope', 'Persephone', 'Pixie', 'Porom', 'Pryna', 'Queen',
-    'Quistis', 'Rachel', 'Raine', 'Rapha', 'Refia', 'Relm', 'Rem', 'Reynn', 'Rhea', 'Rhiannon',
-    'Rikku', 'Rinoa', 'Rosa', 'Rosalind', 'Rose', 'Ruby', 'Rydia', 'Ryne', 'Sabrina', 'Sakura',
-    'Sakuya', 'Sania', 'Sapphire', 'Sara', 'Sarah', 'Sasha', 'Scarlet', 'Sekhmet', 'Selene',
-    'Selphie', 'Serah', 'Seraphina', 'Shelke', 'Sherlotta', 'Shiva', 'Shizuka', 'Sice', 'Sif',
-    'Siren', 'Skadi', 'Sophia', 'Sphene', 'Stella', 'Syldra', 'Talia', 'Tarja', 'Tataru', 'Tatiana',
-    'Terra', 'Thalia', 'Tiamat', 'Tifa', 'Titania', 'Tomoe', 'Tsubaki', 'Ultimecia', 'Unei',
-    'Valeria', 'Valkyrie', 'Vanille', 'Venat', 'Violet', 'Vivienne', 'Willa', 'Willow', 'Wuklamat',
-    'Xu', 'Yara', 'Yeul', 'Ysayle', 'Yshtola', 'Yuffie', 'Yugiri', 'Yumi', 'Yuna', 'Yvette', 'Zara',
-})
+local FEMALE = asSet(NAMES_FEMALE)
+for _, name in ipairs(JP_FEMALE) do
+    FEMALE[name:lower()] = true
+end
 
-local MALE = asSet({
-    'Ace', 'Achilles', 'Adrian', 'Ajax', 'Alaric', 'Aldric', 'Alexander', 'Alphinaud', 'Amarant',
-    'Angeal', 'Anubis', 'Apollo', 'Arc', 'Ardbert', 'Ardyn', 'Ares', 'Arthur', 'Asmodeus', 'Astos',
-    'Atlas', 'Aurelius', 'Auron', 'Aymeric', 'Azrael', 'Bahamut', 'Baigan', 'Bakool', 'Baku',
-    'Baldur', 'Balthier', 'Banon', 'Baralai', 'Barnabas', 'Barret', 'Barthandelus', 'Bartz',
-    'Basch', 'Bedivere', 'Belias', 'Benkei', 'Beowulf', 'Bergan', 'Biggs', 'Bjorn', 'Blank',
-    'Braska', 'Brother', 'Buddy', 'Byron', 'Caius', 'Cassius', 'Cecil', 'Cedric', 'Ceodore',
-    'Charon', 'Cid', 'Cidolfus', 'Cinna', 'Clarus', 'Clasko', 'Clive', 'Cloud', 'Cole', 'Cor',
-    'Cuchulainn', 'Cyan', 'Daedalus', 'Daisuke', 'Dajh', 'Damien', 'Darian', 'Dave', 'Dax',
-    'Delita', 'Denzel', 'Desch', 'Diabolos', 'Dion', 'Doga', 'Dorgann', 'Dycedarg', 'Edgar', 'Edge',
-    'Edmund', 'Edward', 'Eight', 'Elias', 'Elidibus', 'Elric', 'Elwin', 'Emetselch', 'Enkidu',
-    'Erenville', 'Estinien', 'Exdeath', 'Fandaniel', 'Felix', 'Finn', 'Firion', 'Fratley', 'Fusoya',
-    'Gabranth', 'Gabriel', 'Gadot', 'Gafgarion', 'Gage', 'Gaius', 'Galahad', 'Galuf', 'Gareth',
-    'Garland', 'Garrick', 'Gau', 'Gav', 'Gawain', 'Genesis', 'Ghis', 'Gilgamesh', 'Gippal',
-    'Gladiolus', 'Godric', 'Goetz', 'Golbez', 'Gordon', 'Gosetsu', 'Graha', 'Guy', 'Hades', 'Hanzo',
-    'Harpocrates', 'Hashmal', 'Hattori', 'Haurchefant', 'Hector', 'Heimdall', 'Helios', 'Hermes',
-    'Hien', 'Hiro', 'Hojo', 'Hope', 'Horus', 'Hugo', 'Hythlodaeus', 'Icarus', 'Ichigo', 'Ifrit',
-    'Ignis', 'Ingus', 'Irvine', 'Isaaru', 'Jack', 'Jax', 'Jecht', 'Jett', 'Josef', 'Joshua',
-    'Julian', 'Kadaj', 'Kain', 'Kaito', 'Kane', 'Kefka', 'Kelger', 'Kenji', 'Kenshin', 'Kieran',
-    'Kimahri', 'King', 'Kiros', 'Knox', 'Koana', 'Kojiro', 'Kuja', 'Kupka', 'Kurasame', 'Laguna',
-    'Lahabrea', 'Lancelot', 'Lann', 'Larsa', 'Leif', 'Leo', 'Leon', 'Leoric', 'Locke', 'Logos',
-    'Loki', 'Loz', 'Lucian', 'Lucifer', 'Lucius', 'Luneth', 'Luso', 'Machina', 'Maduin', 'Maechen',
-    'Magnus', 'Maqui', 'Marach', 'Marche', 'Marcus', 'Marduk', 'Mateus', 'Matthias', 'Mephisto',
-    'Merlin', 'Michael', 'Mid', 'Migelo', 'Minwu', 'Mordred', 'Musashi', 'Mustadio', 'Nanaki',
-    'Nash', 'Nero', 'Nida', 'Nine', 'Noctis', 'Noel', 'Nooj', 'Oakenshield', 'Oberon', 'Odin',
-    'Odine', 'Odysseus', 'Ondore', 'Orion', 'Orlandeau', 'Ormi', 'Oscar', 'Osiris', 'Osric', 'Otto',
-    'Palom', 'Papalymo', 'Percival', 'Perseus', 'Prometheus', 'Prompto', 'Puck', 'Ragnar', 'Raiden',
-    'Raijin', 'Ramuh', 'Ramza', 'Raphael', 'Rasler', 'Raubahn', 'Ravus', 'Reddas', 'Reed', 'Regis',
-    'Reks', 'Renji', 'Reno', 'Rex', 'Ricard', 'Riku', 'Roland', 'Ronan', 'Rude', 'Rufus', 'Ryu',
-    'Sabin', 'Sazh', 'Scott', 'Sebastian', 'Seifer', 'Sephiroth', 'Setzer', 'Seymour', 'Shadow',
-    'Shinra', 'Shiro', 'Shuyin', 'Sigurd', 'Silas', 'Snow', 'Squall', 'Steiner', 'Strago',
-    'Susanoo', 'Takeshi', 'Takka', 'Talcott', 'Tellah', 'Terence', 'Tetsu', 'Thancred', 'Theseus',
-    'Thor', 'Tidus', 'Titan', 'Trey', 'Tristan', 'Tseng', 'Tsukuyomi', 'Tyr', 'Umaro', 'Urianger',
-    'Uriel', 'Vaan', 'Vayne', 'Victor', 'Vincent', 'Vivi', 'Wakka', 'Ward', 'Wedge', 'Weskham',
-    'Wiegraf', 'Wulfric', 'Xezat', 'Yaag', 'Yang', 'Yazoo', 'Yojimbo', 'Yuj', 'Zack', 'Zalbaag',
-    'Zalera', 'Zane', 'Zangan', 'Zargabaath', 'Zed', 'Zell', 'Zemus', 'Zenos', 'Zidane', 'Zoraal',
-})
+local MALE = asSet(NAMES_MALE)
+for _, name in ipairs(JP_MALE) do
+    MALE[name:lower()] = true
+end
 
--- 'f', 'm' or nil (suits anyone).
 local function genderOf(name)
     name = name:lower()
     if FEMALE[name] then
@@ -298,7 +286,6 @@ local function genderOf(name)
     elseif MALE[name] then
         return 'm'
     end
-
     return nil
 end
 
@@ -317,7 +304,6 @@ xi.worldbotsNames.raceGender = function(race)
     return RACE_GENDER[race]
 end
 
--- face '4b' -> 7 (1a = 0, 1b = 1, ... 8b = 15), or a number as given.
 local function parseFace(face)
     if type(face) == 'number' then
         return (face >= 0 and face <= 23) and face or nil
@@ -332,8 +318,8 @@ local function parseFace(face)
     return nil
 end
 
--- Reserved entries, read: name -> { gender, race, face, size } (any may be nil).
-local reservedLook = {}
+-- Reserved entries: name -> { gender, race, face, size } (any may be nil).
+local reservedLook  = {}
 local reservedNames = {}
 for _, entry in ipairs(RESERVED) do
     local name, look = entry, {}
@@ -352,17 +338,14 @@ for _, entry in ipairs(RESERVED) do
     end
 end
 
--- A reserved name's fixed look: { race, face, size } (any may be nil), or nil.
 xi.worldbotsNames.look = function(name)
     local look = reservedLook[name:lower()]
     if look and (look.race or look.face or look.size) then
         return look
     end
-
     return nil
 end
 
--- Keep the random pools clear of reserved names (and so of their variants).
 local reservedSet = {}
 for _, name in ipairs(reservedNames) do
     reservedSet[name:lower()] = true
@@ -375,67 +358,122 @@ local function withoutReserved(pool)
             table.insert(kept, name)
         end
     end
-
     return kept
 end
 
-POOL        = withoutReserved(POOL)
-PLAYER_POOL = withoutReserved(PLAYER_POOL)
-
--- Short tags real players bolt on when their first choice is gone.
-local PREFIXES = { 'X', 'Z', 'Lil', 'Mr', 'Sir', 'Dark', 'Neo', 'Kid', 'Old', 'Big', 'King' }
-local SUFFIXES = { 'x', 'z', 'y', 'ie', 'ii', 'kun', 'chan', 'xi', 'ffxi', 'jr', 'san' }
+HANDLES_NEUTRAL = withoutReserved(HANDLES_NEUTRAL)
+NAMES_FEMALE    = withoutReserved(NAMES_FEMALE)
+NAMES_MALE      = withoutReserved(NAMES_MALE)
+JP_FEMALE       = withoutReserved(JP_FEMALE)
+JP_MALE         = withoutReserved(JP_MALE)
+JP_NEUTRAL      = withoutReserved(JP_NEUTRAL)
 
 local function validName(name)
-    return #name >= 3 and #name <= 15 and name:match('^%a+$') ~= nil
+    if #name < 3 or #name > 15 or name:match('^%a+$') == nil then
+        return false
+    end
+    -- Reject awkward triple identical letters (e.g. 'lll', 'aaa').
+    if name:lower():match('(.)%1%1') ~= nil then
+        return false
+    end
+    return true
 end
 
 local function capitalise(name)
     return name:sub(1, 1):upper() .. name:sub(2):lower()
 end
 
--- A "taken" workaround for base: doubled last letter, prefix or suffix.
-local function variant(base)
-    local roll = math.random(3)
-    if roll == 1 and base:sub(-1) ~= base:sub(-2, -2) then -- never "Nightfalll"
-        return base .. base:sub(-1)
-    elseif roll == 2 then
-        return PREFIXES[math.random(#PREFIXES)] .. base:lower()
-    else
-        return base .. SUFFIXES[math.random(#SUFFIXES)]
+-----------------------------------
+-- Archetype generators
+-----------------------------------
+local function compoundName()
+    for _ = 1, 8 do
+        local a = COMP_FIRST[math.random(#COMP_FIRST)]
+        local b = COMP_SECOND[math.random(#COMP_SECOND)]
+        if a:lower() ~= b:lower() and a:sub(-1):lower() ~= b:sub(1, 1):lower() then
+            local combined = capitalise(a .. b)
+            if #combined >= 6 and #combined <= 14 and validName(combined) then
+                return combined
+            end
+        end
     end
+    return capitalise(COMP_FIRST[math.random(#COMP_FIRST)] .. COMP_SECOND[math.random(#COMP_SECOND)])
 end
 
--- Last resort: two or three random syllables.
-local ONSETS = { 'b', 'd', 'f', 'g', 'k', 'l', 'm', 'n', 'r', 's', 't', 'v', 'z', 'br', 'dr', 'gr', 'kr', 'th', 'tr', '' }
-local VOWELS = { 'a', 'e', 'i', 'o', 'u', 'a', 'e', 'ia', 'ou' }
-local CODAS  = { '', '', '', 'n', 'r', 's', 'l', 'th', 'x', 'k', 'd' }
-
-local function syllableName()
-    local name = ''
-    for _ = 1, math.random(2, 3) do
-        name = name .. ONSETS[math.random(#ONSETS)] .. VOWELS[math.random(#VOWELS)]
+local function phoneticName(gender)
+    local endings = gender == 'f' and PHON_END_F or (gender == 'm' and PHON_END_M or PHON_END_N)
+    for _ = 1, 8 do
+        local onset = PHON_ONSET[math.random(#PHON_ONSET)]
+        local tail  = endings[math.random(#endings)]
+        local mid   = PHON_MEDIAL[math.random(#PHON_MEDIAL)]
+        local raw
+        -- If onset already ends in a vowel (e.g. 'Al'/'El' end in consonant; single letters don't),
+        -- build onset + vowel + medial + ending (2-3 syllables, 5-9 chars).
+        local lastCh = onset:sub(-1):lower()
+        if lastCh == 'a' or lastCh == 'e' or lastCh == 'i' or lastCh == 'o' or lastCh == 'u' then
+            raw = onset .. mid .. tail
+        elseif #onset == 2 and (onset:sub(1, 1):lower() == 'a' or onset:sub(1, 1):lower() == 'e' or onset:sub(1, 1):lower() == 'i' or onset:sub(1, 1):lower() == 'o') then
+            -- Vowel-led onset like 'Al', 'Ar', 'El', 'Or' -> 'Al' + vowel + medial + ending or 'Al' + ending
+            if math.random() < 0.45 then
+                raw = onset .. tail
+            else
+                raw = onset .. PHON_VOWEL[math.random(1, 5)] .. mid .. tail
+            end
+        else
+            local v = PHON_VOWEL[math.random(#PHON_VOWEL)]
+            raw = onset .. v .. mid .. tail
+        end
+        local name = capitalise(raw)
+        if #name >= 5 and #name <= 10 and validName(name) then
+            return name
+        end
     end
+    return capitalise('Kael' .. endings[math.random(#endings)])
+end
 
-    return capitalise((name .. CODAS[math.random(#CODAS)]):sub(1, 12))
+local function pickArchetypeName(gender)
+    local roll = math.random(100)
+    if roll <= 22 then
+        -- Archetype 1: Curated MMO / nature / quirky handle
+        return HANDLES_NEUTRAL[math.random(#HANDLES_NEUTRAL)]
+    elseif roll <= 50 then
+        -- Archetype 2: Combinatorial two-root MMO compound
+        return compoundName()
+    elseif roll <= 68 then
+        -- Archetype 3: Classical / mythic / given name (gender-matched)
+        if gender == 'f' then
+            return NAMES_FEMALE[math.random(#NAMES_FEMALE)]
+        elseif gender == 'm' then
+            return NAMES_MALE[math.random(#NAMES_MALE)]
+        end
+        local pool = math.random() < 0.5 and NAMES_FEMALE or NAMES_MALE
+        return pool[math.random(#pool)]
+    elseif roll <= 80 then
+        -- Archetype 4: Authentic single-word Japanese player handle
+        if math.random() < 0.35 then
+            return JP_NEUTRAL[math.random(#JP_NEUTRAL)]
+        elseif gender == 'f' then
+            return JP_FEMALE[math.random(#JP_FEMALE)]
+        elseif gender == 'm' then
+            return JP_MALE[math.random(#JP_MALE)]
+        end
+        local pool = math.random() < 0.5 and JP_FEMALE or JP_MALE
+        return pool[math.random(#pool)]
+    else
+        -- Archetype 5: Structured fantasy phonetic name
+        return phoneticName(gender)
+    end
 end
 
 -- Candidate names for one bot, in the order to try them: every reserved name
--- (shuffled) that suits it, then a pool name as-is, then player-style variants
--- of pool names, then syllable names. The caller tries each until one isn't
--- taken, so the first free reserved name always wins. count = how many
--- non-reserved names. gender ('m' / 'f', from its race - raceGender): only
--- names that suit it; a reserved name with a fixed race is always offered
--- (its look - xi.worldbotsNames.look - overrides the race the caller rolled).
+-- (shuffled) that suits it, followed by `count` unique, non-variant MMO names
+-- drawn across all five archetypes (always finishing with combinatorial +
+-- phonetic names so generation never runs dry even with 2,000+ bots).
 xi.worldbotsNames.candidates = function(count, gender)
-    count = count or 10
-
-    local function suits(name)
-        local g = genderOf(name)
-        return gender == nil or g == nil or g == gender
-    end
+    count = count or 12
 
     local list = {}
+    local seen = {}
 
     local reserved = {}
     for _, name in ipairs(reservedNames) do
@@ -450,36 +488,44 @@ xi.worldbotsNames.candidates = function(count, gender)
     end
 
     for _, name in ipairs(reserved) do
-        table.insert(list, name)
-    end
-
-    local function add(name)
-        name = capitalise(name)
-        if validName(name) and not reservedSet[name:lower()] then
+        local key = name:lower()
+        if not seen[key] then
+            seen[key] = true
             table.insert(list, name)
         end
     end
 
-    -- Roughly half of bots pick a Final Fantasy name, half a general player-style
-    -- one; each bot sticks to one style for its variants too. Only names that
-    -- suit its gender.
-    local source = math.random() < 0.5 and POOL or PLAYER_POOL
-    local pool = {}
-    for _, name in ipairs(source) do
-        if suits(name) then
-            table.insert(pool, name)
+    local function add(name)
+        if type(name) ~= 'string' then
+            return false
         end
+        name = capitalise(name)
+        local key = name:lower()
+        if validName(name) and not reservedSet[key] and not seen[key] then
+            seen[key] = true
+            table.insert(list, name)
+            return true
+        end
+        return false
     end
 
-    add(pool[math.random(#pool)])
-    add(pool[math.random(#pool)])
-
-    while #list < #reserved + count - 2 do
-        add(variant(pool[math.random(#pool)]))
+    local target = #list + count
+    local tries  = 0
+    -- Fill first count - 4 slots from the weighted 5-archetype mix.
+    while #list < target - 4 and tries < count * 6 do
+        tries = tries + 1
+        add(pickArchetypeName(gender))
     end
-
-    add(syllableName())
-    add(syllableName())
+    -- Guarantee the last 4 slots are high-entropy compound + phonetic names so
+    -- even a densely populated server never falls back to collisions.
+    for _ = 1, 6 do
+        if #list >= target - 2 then break end
+        add(compoundName())
+    end
+    for _ = 1, 6 do
+        if #list >= target then break end
+        add(phoneticName(gender))
+    end
 
     return list
 end

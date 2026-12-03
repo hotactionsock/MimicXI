@@ -55,3 +55,141 @@
 # Ru'Aun Gardens: the entrance platform (survival guide, arrivals from Delkfutt's Tower) and the main island.
 130 -    3.9 -55.0 -585.5 147.9 -42.0 -442.7   # blue entrance-Main (east pad)
 130 -    3.9 -55.0 -585.5 -147.9 -42.0 -442.7   # blue entrance-Main (west pad)
+
+# Pso'Xja (9): cutscene stone gates blocking HP #1 / Shrouded Maw and Tower F -> Promyvion-Vahzl.
+9 _i97   -60.0 38.4 21.0 -60.0 38.4 29.0       # Stone Gate between HP #1 / Shrouded Maw and Tower E
+9 _i98   -330.0 -1.9 314.0 -330.0 -1.9 323.0   # Stone Door in Tower F toward Promyvion-Vahzl
+
+# Phomiuna Aqueducts (27): F1 <-> B1 shaft ladders and iron gates.
+27 -     -159.3 -2.5 60.0 -159.4 -22.6 60.0    # West shaft ladder F1 <-> B1
+27 -     199.3 -2.5 60.0 199.4 -22.6 60.0      # East shaft ladder F1 <-> B1
+27 _ir7  -74.0 -1.5 60.0 -67.0 -1.5 60.0       # Iron gate _ir7
+27 _ir8  20.0 -1.5 46.5 20.0 -1.5 53.5         # Iron gate _ir8
+27 _ir9  70.0 -1.5 136.5 70.0 -1.5 143.5       # Iron gate _ir9
+
+# Promyvion-Holla (16): Memory Stream floor portals <-> return pads (F1 <-> F2 <-> F3 <-> F4/Spire).
+16 -     -40.0 0.0 200.0 -120.0 0.0 0.0        # F1 -> F2
+16 -     -240.0 0.0 40.0 160.0 0.0 240.0       # F2 -> F3E
+16 -     -160.0 0.0 -200.0 160.0 0.0 240.0     # F2 -> F3E (alt)
+16 -     -280.0 0.0 -40.0 -160.0 0.0 120.0     # F2 -> F3W
+16 -     0.0 0.0 -40.0 -160.0 0.0 120.0        # F2 -> F3W (alt)
+16 -     -280.0 0.0 280.0 120.0 0.0 -320.0     # F3W -> F4
+16 -     40.0 0.0 320.0 120.0 0.0 -320.0       # F3E -> F4
+
+# Promyvion-Dem (18): Memory Stream floor portals <-> return pads (F1 <-> F2 <-> F3 <-> F4/Spire).
+18 -     120.0 0.0 -280.0 -280.0 0.0 0.0       # F1 -> F2
+18 -     -80.0 0.0 -80.0 -160.0 0.0 440.0      # F2 -> F3N
+18 -     -360.0 0.0 40.0 -160.0 0.0 440.0      # F2 -> F3N (alt)
+18 -     -80.0 0.0 80.0 0.0 0.0 -320.0         # F2 -> F3S
+18 -     -280.0 0.0 -200.0 0.0 0.0 -320.0      # F2 -> F3S (alt)
+18 -     40.0 0.0 -200.0 360.0 0.0 240.0       # F3S -> F4
+18 -     -320.0 0.0 160.0 360.0 0.0 240.0      # F3N -> F4
+
+# Promyvion-Mea (20): Memory Stream floor portals <-> return pads (F1 <-> F2 <-> F3 <-> F4/Spire).
+20 -     -280.0 0.0 240.0 0.0 0.0 -120.0       # F1 -> F2
+20 -     -80.0 0.0 -40.0 160.0 0.0 -280.0      # F2 -> F3E
+20 -     80.0 0.0 -240.0 160.0 0.0 -280.0      # F2 -> F3E (alt)
+20 -     -320.0 0.0 -360.0 -160.0 0.0 160.0    # F2 -> F3W
+20 -     -40.0 0.0 -320.0 -160.0 0.0 160.0     # F2 -> F3W (alt)
+20 -     -320.0 0.0 -40.0 -80.0 0.0 360.0      # F3W -> F4
+20 -     200.0 0.0 0.0 -80.0 0.0 360.0         # F3E -> F4
+
+# Promyvion-Vahzl (22): Memory Stream floor portals <-> return pads (F1 <-> F2 <-> F3 <-> F4 <-> F5/Spire).
+22 -     -40.0 0.0 -360.0 -40.0 0.0 200.0      # F1 -> F2
+22 -     80.0 0.0 -40.0 -40.0 0.0 200.0        # F1 -> F2 (alt)
+22 -     -160.0 0.0 200.0 320.0 0.0 -280.0     # F2 -> F3
+22 -     160.0 0.0 -160.0 280.0 0.0 40.0       # F3 -> F4
+22 -     240.0 0.0 -40.0 280.0 0.0 40.0        # F3 -> F4 (alt)
+22 -     120.0 0.0 40.0 -40.0 0.0 0.0          # F4 -> F5
+22 -     440.0 0.0 40.0 -40.0 0.0 0.0          # F4 -> F5 (alt)
+
+# Riverne - Site #A01 (30): Spatial Displacements connecting Misareaux entry, HP #1 / BCNM, and Monarch Linn.
+30 -     660.7 -35.2 -463.0 654.9 -3.2 583.1   # entry island -> north chain (off 9 <-> off 0)
+30 -     654.9 -3.2 583.1 572.5 1.7 307.5      # north chain (off 0 <-> off 1)
+30 -     572.5 1.7 307.5 371.7 1.8 267.9       # north chain -> HP #1 / BCNM island (off 1 <-> off 2)
+30 -     -12.6 0.6 308.0 -132.3 1.8 429.4      # HP #1 island -> NW island (off 6 <-> off 7)
+30 -     -132.3 1.8 429.4 -213.3 1.8 548.3     # NW chain (off 7 <-> off 8)
+30 -     -213.3 1.8 548.3 -386.8 -18.2 -507.4  # NW chain -> west south-map island (off 8 <-> off 27)
+30 -     737.1 -35.2 -575.7 737.0 -7.2 -660.1  # entry island -> south chain (off 11 <-> off 12)
+30 -     737.0 -7.2 -660.1 706.6 49.8 -827.4   # south chain (off 12 <-> off 13)
+30 -     706.6 49.8 -827.4 612.5 17.8 -813.5   # south chain (off 13 <-> off 14)
+30 -     546.8 17.8 -812.4 496.9 35.7 -860.2   # south chain (off 15 <-> off 17)
+30 -     496.9 35.7 -860.2 383.1 36.7 -819.6   # south chain (off 17 <-> off 18)
+30 -     381.2 36.8 -895.7 297.2 72.8 -899.8   # south chain (off 20 <-> off 21)
+30 -     259.5 72.8 -902.9 219.6 92.8 -896.7   # south chain (off 22 <-> off 26)
+30 -     219.6 92.8 -896.7 -218.6 44.8 -824.0  # south chain central bridge (off 26 <-> off 25)
+30 -     -218.6 44.8 -824.0 -261.1 16.8 -776.5 # west chain (off 25 <-> off 31)
+30 -     -221.0 16.8 -703.3 -266.6 1.8 -586.9  # west chain (off 30 <-> off 29)
+30 -     -266.6 1.8 -586.9 -423.6 -23.2 -578.4 # west chain (off 29 <-> off 28)
+30 -     -423.6 -23.2 -578.4 -386.8 -18.2 -507.4 # west chain (off 28 <-> off 27)
+30 -     -376.9 16.8 -619.5 -458.9 15.6 -703.5 # west chain (off 33 <-> off 32)
+30 -     -458.9 15.6 -703.5 -547.6 21.7 -613.4 # west chain (off 32 <-> off 39)
+30 -     -547.6 21.7 -613.4 -587.2 21.8 -507.6 # west chain (off 39 <-> off 34)
+30 -     -386.8 -18.2 -507.4 -587.2 21.8 -507.6 # west chain (off 27 <-> off 34)
+30 -     -587.2 21.8 -507.6 -533.6 -6.3 -412.5 # west chain -> Monarch Linn island (off 34 <-> off 36)
+30 -     -652.8 21.8 -506.2 -706.8 -42.3 -373.2 # far west island (off 38 <-> off 37)
+
+# Riverne - Site #B01 (29): Spatial Displacements connecting Misareaux entry, HP #1 / Monarch Linn, and BCNM island.
+29 -     663.4 -27.2 340.1 734.6 -3.2 -703.6   # entry island -> south chain (off 7 <-> off 0)
+29 -     734.6 -3.2 -703.6 698.4 -3.2 -503.8   # south chain (off 0 <-> off 1)
+29 -     698.4 -3.2 -503.8 539.0 -3.2 -422.4   # south chain (off 1 <-> off 2)
+29 -     539.0 -3.2 -422.4 423.0 -3.2 -379.7   # south chain (off 2 <-> off 3)
+29 -     423.0 -3.2 -379.7 260.0 -3.2 -423.4   # south chain (off 3 <-> off 4)
+29 -     260.0 -3.2 -423.4 -56.4 -4.4 -420.4   # south chain (off 4 <-> off 5)
+29 -     -56.4 -4.4 -420.4 -132.0 1.6 -587.7   # south chain (off 5 <-> off 6)
+29 -     729.7 -20.3 407.2 661.0 16.8 543.7    # entry island -> north chain (entry <-> off 9)
+29 -     661.0 16.8 543.7 620.3 16.8 697.3     # north chain (off 9 <-> off 10)
+29 -     620.3 16.8 697.3 497.1 36.8 740.1     # north chain (off 10 <-> off 11)
+29 -     497.1 36.8 740.1 422.9 36.8 784.9     # north chain (off 11 <-> off 13)
+29 -     421.2 44.8 662.6 385.7 49.8 693.7     # north chain (off 14 <-> off 15)
+29 -     385.7 49.8 693.7 255.5 12.8 738.3     # north chain (off 15 <-> off 16)
+29 -     422.9 36.8 784.9 255.5 12.8 738.3     # north chain (off 13 <-> off 16)
+29 -     255.5 12.8 738.3 183.3 12.8 738.9     # north chain (off 16 <-> off 18)
+29 -     183.3 12.8 738.9 59.5 48.8 743.4      # north chain (off 18 <-> off 19)
+29 -     59.5 48.8 743.4 -18.0 47.6 776.3      # north chain (off 19 <-> off 20)
+29 -     18.7 48.8 704.0 55.4 24.8 657.9       # north chain (off 21 <-> off 22)
+29 -     -18.0 47.6 776.3 -189.3 33.8 732.2    # central bridge (off 20 <-> off 24)
+29 -     59.2 24.8 623.4 -188.0 33.8 667.3     # central bridge alt (off 23 <-> off 26)
+29 -     -189.3 33.8 732.2 -333.7 33.8 773.0   # west chain (off 24 <-> off 25)
+29 -     -333.7 33.8 773.0 -466.3 1.8 775.2    # west chain (off 25 <-> off 28)
+29 -     -466.3 1.8 775.2 -500.0 -3.2 663.1    # west chain (off 28 <-> off 29)
+29 -     -500.0 -3.2 663.1 -502.9 -23.2 581.0  # west chain (off 29 <-> off 30)
+29 -     -502.9 -23.2 581.0 -520.0 -18.9 505.0 # west chain -> HP #1 / Monarch Linn island (off 30 <-> HP #1)
+29 -     -520.0 -18.9 505.0 -613.6 1.7 625.8   # HP #1 / Monarch Linn island -> BCNM island (HP #1 <-> off 36)
+29 -     -613.6 1.7 625.8 -706.4 1.7 573.5     # far west chain (off 36 <-> off 37)
+29 -     -706.4 1.7 573.5 -773.0 0.6 507.9     # far west chain (off 37 <-> off 38)
+29 -     -773.0 0.6 507.9 -827.0 -30.4 373.1   # far west chain (off 38 <-> off 39)
+29 -     -826.6 -30.3 307.0 -787.4 -42.3 172.1 # far west chain (off 40 <-> off 41)
+
+# Ve'Lugannon Palace (177): Monolith-controlled Cermet Doors (_4x0.._4xe) blocking
+# Zipacna, Steam Cleaner (Lower Chambers), Curtana QM1, and Brigandish Blade QM2.
+177 _4x0  54.0 -3.0 -360.0 66.0 -3.0 -360.0    # Cermet Door _4x0 (E-W)
+177 _4x0  60.0 -3.0 -366.0 60.0 -3.0 -354.0    # Cermet Door _4x0 (N-S)
+177 _4x1  154.0 -3.0 -380.0 166.0 -3.0 -380.0  # Cermet Door _4x1 (E-W)
+177 _4x1  160.0 -3.0 -386.0 160.0 -3.0 -374.0  # Cermet Door _4x1 (N-S)
+177 _4x2  334.0 -3.0 -240.0 346.0 -3.0 -240.0  # Cermet Door _4x2 (E-W)
+177 _4x2  340.0 -3.0 -246.0 340.0 -3.0 -234.0  # Cermet Door _4x2 (N-S)
+177 _4x3  374.0 -3.0 0.0 386.0 -3.0 0.0        # Cermet Door _4x3 (E-W)
+177 _4x3  380.0 -3.0 -6.0 380.0 -3.0 6.0       # Cermet Door _4x3 (N-S)
+177 _4x4  334.0 -3.0 240.0 346.0 -3.0 240.0    # Cermet Door _4x4 (E-W)
+177 _4x4  340.0 -3.0 234.0 340.0 -3.0 246.0    # Cermet Door _4x4 (N-S)
+177 _4x5  354.0 -3.0 340.0 366.0 -3.0 340.0    # Cermet Door _4x5 (E-W)
+177 _4x5  360.0 -3.0 334.0 360.0 -3.0 346.0    # Cermet Door _4x5 (N-S)
+177 _4x6  154.0 -3.0 380.0 166.0 -3.0 380.0    # Cermet Door _4x6 (E-W)
+177 _4x6  160.0 -3.0 374.0 160.0 -3.0 386.0    # Cermet Door _4x6 (N-S)
+177 _4x7  74.0 -3.0 460.0 86.0 -3.0 460.0      # Cermet Door _4x7 (E-W)
+177 _4x7  80.0 -3.0 454.0 80.0 -3.0 466.0      # Cermet Door _4x7 (N-S)
+177 _4x8  -86.0 -3.0 460.0 -74.0 -3.0 460.0    # Cermet Door _4x8 (E-W)
+177 _4x8  -80.0 -3.0 454.0 -80.0 -3.0 466.0    # Cermet Door _4x8 (N-S)
+177 _4x9  -166.0 -3.0 380.0 -154.0 -3.0 380.0  # Cermet Door _4x9 (E-W)
+177 _4x9  -160.0 -3.0 374.0 -160.0 -3.0 386.0  # Cermet Door _4x9 (N-S)
+177 _4xa  -346.0 -3.0 240.0 -334.0 -3.0 240.0  # Cermet Door _4xa (E-W)
+177 _4xa  -340.0 -3.0 234.0 -340.0 -3.0 246.0  # Cermet Door _4xa (N-S)
+177 _4xb  -386.0 -3.0 0.0 -374.0 -3.0 0.0      # Cermet Door _4xb (E-W)
+177 _4xb  -380.0 -3.0 -6.0 -380.0 -3.0 6.0     # Cermet Door _4xb (N-S)
+177 _4xc  -346.0 -3.0 -240.0 -334.0 -3.0 -240.0 # Cermet Door _4xc (E-W)
+177 _4xc  -340.0 -3.0 -246.0 -340.0 -3.0 -234.0 # Cermet Door _4xc (N-S)
+177 _4xd  -166.0 -3.0 -380.0 -154.0 -3.0 -380.0 # Cermet Door _4xd (E-W)
+177 _4xd  -160.0 -3.0 -386.0 -160.0 -3.0 -374.0 # Cermet Door _4xd (N-S)
+177 _4xe  -66.0 -3.0 -360.0 -54.0 -3.0 -360.0  # Cermet Door _4xe (E-W)
+177 _4xe  -60.0 -3.0 -366.0 -60.0 -3.0 -354.0  # Cermet Door _4xe (N-S)

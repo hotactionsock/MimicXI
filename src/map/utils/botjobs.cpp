@@ -53,7 +53,7 @@ namespace botutils
 namespace
 {
 
-constexpr float kMogHouseReachYalms = 8.0f; // how close to a Mog House entrance counts as "at home"
+constexpr float kMogHouseReachYalms = 12.0f; // how close to a Mog House entrance counts as "at home"
 
 auto liveBot(uint32 charId) -> CCharEntity*
 {

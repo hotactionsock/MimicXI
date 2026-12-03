@@ -67,7 +67,9 @@ auto GetBotNMTargets(uint32 charId, uint8 maxHops) -> std::vector<BotNM>;
 // One chosen NM by mob id, at any route distance (a sponsor's NM campaign).
 // Any mob of the same name in its zone counts; the one that's up is returned,
 // with every such mob's id in ids. Nothing if it isn't an NM or can't be reached.
-auto GetBotNMTarget(uint32 charId, uint32 mobId) -> std::optional<BotNM>;
+// via: zones it can warp into (the Sky's Ru'Aun Gardens - Lua decides who may):
+// an NM no zone line leads to counts as reachable within a couple of hops of one.
+auto GetBotNMTarget(uint32 charId, uint32 mobId, const std::vector<uint16>& via = {}) -> std::optional<BotNM>;
 
 // An NM up right now near the bot: unclaimed, with its prize - gear or a
 // Rare item among its drops the bot doesn't own yet (in any bag), 0 if none.

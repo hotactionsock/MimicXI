@@ -1,6 +1,7 @@
 -----------------------------------
 -- Common Requires
 -----------------------------------
+require('scripts/globals/worldbots_hnm')
 require('modules/module_utils')
 require('scripts/globals/npc_util')
 -----------------------------------
@@ -22,7 +23,7 @@ local hnmSystem = Module:new('custom_HNM_System')
 -- Module enable/disable
 -----------------------------------
 -- Do not use along era_HNM_System module. Choose one or the other.
-hnmSystem:setEnabled(false)
+hnmSystem:setEnabled(true) -- (MimicXI: on - with it off, Fafnir/Behemoth/Adamantoise never spawned)
 
 -----------------------------------
 -- Dragon's Aery: Fafnir, Nidhogg
@@ -54,7 +55,7 @@ hnmSystem:addOverride('xi.zones.Dragons_Aery.mobs.Fafnir.onMobDespawn', function
     super(mob)
 
     -- Server Variable work.
-    local randomPopTime = 75600 + math.randomInt(0, 6) * 1800
+    local randomPopTime = xi.worldbots.hnmRespawn('Fafnir', 75600 + math.randomInt(0, 6) * 1800)
 
     SetServerVariable('[HNM]Fafnir', GetSystemTime() + randomPopTime) -- Save next pop time.
 
@@ -104,7 +105,7 @@ hnmSystem:addOverride('xi.zones.Valley_of_Sorrows.mobs.Adamantoise.onMobDespawn'
     super(mob)
 
     -- Server Variable work.
-    local randomPopTime = 75600 + math.randomInt(0, 6) * 1800
+    local randomPopTime = xi.worldbots.hnmRespawn('Adamantoise', 75600 + math.randomInt(0, 6) * 1800)
 
     SetServerVariable('[HNM]Adamantoise', GetSystemTime() + randomPopTime) -- Save next pop time.
 
@@ -154,7 +155,7 @@ hnmSystem:addOverride('xi.zones.Behemoths_Dominion.mobs.Behemoth.onMobDespawn', 
     super(mob)
 
     -- Server Variable work.
-    local randomPopTime = 75600 + math.randomInt(0, 6) * 1800
+    local randomPopTime = xi.worldbots.hnmRespawn('Behemoth', 75600 + math.randomInt(0, 6) * 1800)
 
     SetServerVariable('[HNM]Behemoth', GetSystemTime() + randomPopTime) -- Save next pop time.
 

@@ -212,7 +212,7 @@ def api_me_away():
             cards.append({**bot, 'summary': s, 'highlight': highlight, 'now': _now(cur, bot, zones),
                           'campaign': campaign, 'nudges': _nudges(cur, bot, s, campaign)})
         return jsonify(since=since, now=now, first_visit=first, window=window if window in WINDOWS else 'visit',
-                       bots=cards, limit=sp.BOTS_PER_ACCOUNT)
+                       bots=cards, limit=sp.bot_limit(cur, accid))
     finally:
         cur.close()
         conn.close()

@@ -6,35 +6,58 @@
   <title>Watch live — MimicXI</title>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:ital,wght@0,400;0,500;0,600;1,400&family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Archivo:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="styles.css">
   <link rel="stylesheet" href="bots.css">
   <script>window.MIMIC_API_BASE = "";</script>
   <style>
     /* Embedded in the Spotlight (spotlight.html): just the live view. */
-    html.is-embed .site-header, html.is-embed .site-footer, html.is-embed #back-link { display: none !important; }
+    html.is-embed .site-header, html.is-embed .site-footer, html.is-embed #back-link, html.is-embed .watch-rule, html.is-embed .watch-eyebrow,
+    html.is-embed .section-subnav, html.is-embed .news-ticker, html.is-embed .nav-drawer, html.is-embed .nav-scrim { display: none !important; }
     html.is-embed body { padding-top: 0 !important; }
-    html.is-embed .watch-shell { padding-top: 12px; }
+    html.is-embed .watch-shell { padding-top: 0; padding-bottom: 0; }
+    /* The spotlight's map panel: the live map and the side stats only - the spotlight card above already names who it is. */
+    html.is-embed .watch-head, html.is-embed .watch-key, html.is-embed .watch-tabs, html.is-embed .watch-pane,
+    html.is-embed .watch-camp-note, html.is-embed #jobs-card, html.is-embed .watch-credit { display: none !important; }
+    html.is-embed .watch-shell .container { max-width: none; padding: 0; }
+    /* A square map on the left; its vitals and party on the right, no taller than the map (the party scrolls). */
+    html.is-embed .watch-layout { grid-template-columns: minmax(0, 1fr) 280px; gap: 14px; align-items: stretch; }
+    html.is-embed .watch-map { aspect-ratio: 1 / 1; }
+    html.is-embed .watch-side { gap: 10px; height: 0; min-height: 100%; overflow-y: auto; scrollbar-width: thin; }
+    html.is-embed .watch-side > [data-ribbon="mobs"], html.is-embed .watch-side > [data-ribbon="chars"] { display: none !important; }
+    html.is-embed .watch-controls { margin-top: 8px; gap: 4px; flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; }
+    html.is-embed .watch-controls .filter-chip { padding: 4px 8px; font-size: 0.72rem; min-height: 0; white-space: nowrap; }
+    html.is-embed .party-zone, html.is-embed .party-fx, html.is-embed .party-pet { display: none !important; }
+    html.is-embed .party-row { padding-top: 6px; padding-bottom: 6px; }
+    @media (max-width: 640px) {
+      html.is-embed .watch-layout { grid-template-columns: minmax(0, 1fr); }
+      html.is-embed .watch-side { height: auto; overflow: visible; }
+    }
   </style>
   <script>if (new URLSearchParams(location.search).get("embed")) document.documentElement.classList.add("is-embed");</script>
+  <link rel="stylesheet" href="theme.css">
 </head>
 <body data-screen-label="Watch live">
 
   <div class="bots-shell watch-shell">
     <div class="container">
-      <a class="back-link" id="back-link" href="bots.html">← Profile</a>
+      <nav class="fx-crumbs" id="back-link" aria-label="Breadcrumb"><a href="bots.html">Adventurers</a><span class="sep">/</span><a id="crumb-bot" href="bots.html">Adventurer</a><span class="sep">/</span><span>Watch live</span></nav>
 
       <div class="watch-head">
         <div>
+          <span class="eyebrow watch-eyebrow">Watch live</span>
           <h1 class="watch-name" id="watch-name">Watching…</h1>
           <p class="watch-where"><span id="watch-zone">–</span> · <span id="watch-state">connecting</span></p>
           <p class="watch-doing" id="watch-doing" hidden><span class="watch-doing-label">Goal</span> <span id="watch-doing-text"></span></p>
         </div>
         <div class="watch-head-actions" style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
           <span id="watch-follow"></span>
+          <a id="watch-3d" class="filter-chip" hidden target="_blank" rel="noopener" title="The 3D live view (Xim) - this machine only">Watch in 3D</a>
+          <a class="filter-chip" href="index.html#spotlight" title="Follows the biggest fight, hunt or gathering right now">Spotlight</a>
           <span class="watch-live" id="watch-live"><span class="live-dot"></span><span id="watch-live-text">Connecting</span></span>
         </div>
       </div>
+      <div class="fx-rule watch-rule"></div>
 
       <div class="watch-layout">
         <div class="watch-map-wrap">
@@ -207,6 +230,16 @@
     (function () {
       const B       = window.MimicBots;
       const charid  = Number(new URLSearchParams(location.search).get("id"));
+      // The 3D live view (xim_view.py: /xim/) - for its sponsor and GMs only.
+      if (charid) {
+        fetch(`/api/xim/may?bot=${charid}`, { credentials: "include" }).then(r => r.ok ? r.json() : null).then(d => {
+          if (!d || !d.ok) return;
+          const a3d = document.getElementById("watch-3d");
+          a3d.href = `/xim/?mode=live&bot=${charid}`;
+          a3d.title = "Watch it in 3D, as it plays (your own bot)";
+          a3d.hidden = false;
+        }).catch(() => {});
+      }
       if (charid) document.getElementById("watch-follow").innerHTML = B.followButton(charid);
       let bonds = {};  // charid -> 'friend' / 'rival' (bots.py _bonds): tags in Adventurers nearby
       const POLL_MS = 2000;
@@ -221,7 +254,10 @@
       document.querySelectorAll("[data-ribbon]").forEach(r => {
         const key = `watch-ribbon-${r.dataset.ribbon}`;
         try { r.open = localStorage.getItem(key) === "1"; } catch (e) { /* storage off: closed */ }
+        // In the spotlight, the party is the point - open it.
+        if (document.documentElement.classList.contains("is-embed") && r.dataset.ribbon === "party") r.open = true;
         r.addEventListener("toggle", () => {
+          if (document.documentElement.classList.contains("is-embed")) return; // (the spotlight's choices aren't kept)
           try { localStorage.setItem(key, r.open ? "1" : "0"); } catch (e) { /* fine */ }
         });
       });
@@ -254,7 +290,7 @@
         document.getElementById("watch-name").textContent = "No adventurer chosen";
         return;
       }
-      document.getElementById("back-link").href = `bot.html?id=${charid}`;
+      document.getElementById("crumb-bot").href = `bot.html?id=${charid}`;
 
       // ── Colours from the site theme ──────────────────────────────────────
       function css(name, fallback) {
@@ -699,6 +735,7 @@
       function renderSide(data) {
         const s = data.snapshot;
         document.getElementById("watch-name").textContent = data.name;
+        document.getElementById("crumb-bot").textContent = data.name;
         document.title = `${data.name} live — MimicXI`;
         renderJobs(data.jobs);
         if (!s) return;
@@ -1333,6 +1370,10 @@
       const campaignPanel = document.getElementById("campaign-panel");
       let tab = "log";
       try { tab = localStorage.getItem(TAB_KEY) || "log"; } catch (e) { /* default */ }
+      // A link straight to a tab (my-bots.html "Set a goal" -> #campaign); the
+      // Campaign tab only appears once its panel fills, so it's kept until then.
+      let wanted = location.hash.slice(1);
+      if (wanted) tab = wanted;
 
       function showTab(name) {
         const button = tabBar.querySelector(`[data-tab="${name}"]`);
@@ -1362,7 +1403,8 @@
         const empty  = !campaignPanel.innerHTML.trim();
         if (button.hidden !== empty) {
           button.hidden = empty;
-          showTab(tab);
+          showTab(wanted && !empty ? wanted : tab);
+          if (!empty) wanted = "";
         }
       }).observe(campaignPanel, { childList: true });
 

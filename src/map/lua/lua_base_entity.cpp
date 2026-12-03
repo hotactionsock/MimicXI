@@ -12758,7 +12758,9 @@ auto CLuaBaseEntity::enterBattlefield(const sol::object& area) const -> bool
     }
     else
     {
-        PBattlefield = m_PBaseEntity->loc.zone->battlefieldHandler()->GetBattlefieldByArea(area.as<uint8>());
+        auto*  PChar  = static_cast<CCharEntity*>(m_PBaseEntity);
+        uint16 bcnmId = PChar->StatusEffectContainer ? PChar->StatusEffectContainer->GetConfrontationEffect() : 0;
+        PBattlefield  = m_PBaseEntity->loc.zone->battlefieldHandler()->GetBattlefieldByArea(area.as<uint8>(), bcnmId);
     }
 
     return PBattlefield ? PBattlefield->InsertEntity(m_PBaseEntity, true) : false;

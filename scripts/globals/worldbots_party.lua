@@ -106,7 +106,10 @@ local HEALING_SUBS  = { WHM = true, RDM = true, SCH = true, DNC = true }
 
 -- Stand-ins when a party lacks a role, best first.
 local TANK_STANDINS   = { 'WAR', 'NIN', 'RUN', 'PLD', 'DRK', 'SAM', 'MNK', 'DRG' }
-local HEALER_STANDINS = { 'RDM', 'SCH', 'PLD', 'DNC', 'BRD' }
+-- Healers (user's order, 2026-12-02): a White Mage or Scholar; else Red
+-- Mage, Summoner /WHM, Dancer, Paladin (not the only tank); a Bard only as a
+-- last backup with /WHM. 'MAIN/SUB' = that main with that subjob.
+local HEALER_STANDINS = { 'RDM', 'SMN/WHM', 'DNC', 'PLD', 'BRD/WHM' }
 
 -- Kept on the module table so a script reload (FileWatcher) doesn't wipe
 -- every party: rebuilt records counted as brand new parties, which the
@@ -208,6 +211,20 @@ end
 -- members = { { charId, job }... } -> { [charId] = role }. Fills tank and
 -- healer with stand-ins when no natural one is present, so every party has
 -- someone holding hate and someone curing if at all possible.
+-- Does this member fit a stand-in entry ('RDM', or 'SMN/WHM' for a main with that sub)?
+local function fitsStandIn(m, entry)
+    local main, sub = entry:match('^(%a+)/(%a+)$')
+    main = main or entry
+    if jobName(m.job) ~= main then
+        return false
+    end
+    if sub == nil then
+        return true
+    end
+    local p = GetPlayerByID(m.charId)
+    return p ~= nil and jobName(p:getSubJob()) == sub
+end
+
 local function designateRoles(members)
     local roles = {}
     local have  = {}
@@ -226,7 +243,7 @@ local function designateRoles(members)
             for _, m in ipairs(members) do
                 local current = roles[m.charId]
                 -- Don't strip the only tank/healer to make another.
-                if jobName(m.job) == name and current ~= 'tank' and current ~= 'healer' then
+                if fitsStandIn(m, name) and current ~= 'tank' and current ~= 'healer' then
                     roles[m.charId] = role
                     have[role] = 1
                     return
@@ -348,8 +365,73 @@ function party.role(bot, charId, now)
 end
 
 -- How many fight together (1 solo) - widens prey (IsBotPrey).
+-- Harder mobs need a healer AND a tank (user's rule, 2026-12-02: "anything
+-- below a 6 man party begs for trouble unless that group includes at least
+-- 1 healer and tank"; 80+ mobs never without a full balanced party). Judged
+-- by main jobs (worldbots_jobs ROLE_OF: WHM/SCH heal, PLD/NIN/RUN tank) of
+-- living members in its zone - or only those within `radius` when given.
+-- A party lacking either hunts as a pair does (UNBALANCED_SIZE): Even Match
+-- at most, no Tough or harder, no NM above Decent Challenge.
+local UNBALANCED_SIZE = 2
+
+-- How good a healer a job is: 0 White Mage / Scholar, then the stand-ins
+-- in order (1 RDM ...), nil for none.
+function party.healerRank(mainJob, subJob)
+    local name = jobName(mainJob)
+    if name == 'WHM' or name == 'SCH' then
+        return 0
+    end
+    for i, entry in ipairs(HEALER_STANDINS) do
+        local main, sub = entry:match('^(%a+)/(%a+)$')
+        if (main or entry) == name and (sub == nil or jobName(subJob) == sub) then
+            return i
+        end
+    end
+    return nil
+end
+
+function party.balanced(bot, radius)
+    local engine = GetBotParty(bot:getID())
+    if engine == nil then
+        return false, false, false
+    end
+    local roleOf = xi.worldbots.jobs and xi.worldbots.jobs.roleOf
+    if roleOf == nil then
+        return true, true, true -- (jobs not loaded: as before)
+    end
+
+    -- The healer: a White Mage / Scholar, or the stand-in its party named
+    -- (HEALER_STANDINS); the tank: a tank job not doing the healing.
+    local record = partyOf(bot:getID())
+    local named  = record and record.roles or {}
+    local healer, tank = false, false
+    for _, m in ipairs(engine) do
+        if not m.dead and m.zoneId == bot:getZoneID() then
+            local near = true
+            if radius then
+                local dx, dz = m.x - bot:getXPos(), m.z - bot:getZPos()
+                near = math.sqrt(dx * dx + dz * dz) <= radius
+            end
+            if near then
+                local role = roleOf(m.mainJob)
+                healer = healer or role == 'healer' or named[m.charId] == 'healer'
+                tank   = tank or (role == 'tank' and named[m.charId] ~= 'healer')
+            end
+        end
+    end
+    return healer and tank, healer, tank
+end
+
+-- What a group of this many with these jobs may take on.
+local function rolesCap(bot, n, radius)
+    if n > UNBALANCED_SIZE and not party.balanced(bot, radius) then
+        return UNBALANCED_SIZE
+    end
+    return n
+end
+
 function party.huntSize(bot)
-    return math.max(1, bot:getPartySize())
+    return rolesCap(bot, math.max(1, bot:getPartySize()))
 end
 
 -- Members actually with it (alive, in its zone, close): what a pull is sized
@@ -372,7 +454,7 @@ function party.presentSize(bot)
         end
     end
 
-    return math.max(1, n)
+    return rolesCap(bot, math.max(1, n), PRESENT_YALMS)
 end
 
 -- The lowest true (unsynced) level in the party led by leaderId, and whose it
@@ -1829,11 +1911,26 @@ local function memberStep(bot, charId, state, now, moving, record)
         end
 
         -- Its role between fights: cures, party buffs (worldbots_roles.lua).
+        -- Never pre-buff, sing, roll, or summon pets in towns, while mustering
+        -- before departure, or while passing through safe low-level zones.
         if IsBotCasting(charId) then
             return true
         end
 
-        if not moving and now >= (state.nextRoleActAt or 0) then
+        local curZone   = bot:getZoneID()
+        local inTown    = xi.worldbots.isTown and xi.worldbots.isTown(curZone)
+        local mustering = false
+        if xi.worldbots.endgame and xi.worldbots.endgame.eventOf then
+            local ev = xi.worldbots.endgame.eventOf(charId)
+            if ev and ev.phase ~= 'running' and ev.muster and not ev.departed then
+                mustering = true
+            end
+        end
+        local atDest    = record.zoneId == nil or curZone == record.zoneId
+        local canBuff   = not inTown and not mustering and record.assembled and
+            (atDest or (xi.worldbots.travel and #(xi.worldbots.travel.scan(charId, bot:getPartySize())) > 0))
+
+        if canBuff and not moving and now >= (state.nextRoleActAt or 0) then
             state.nextRoleActAt = now + 1
             xi.worldbots.gear.base(bot, charId, state)
             if
@@ -1860,9 +1957,13 @@ local function memberStep(bot, charId, state, now, moving, record)
 
         local dx, dz = leader.x - bot:getXPos(), leader.z - bot:getZPos()
         local dist   = math.sqrt(dx * dx + dz * dz)
+        local inEndgame = record.endgame or (xi.worldbots.endgame and xi.worldbots.endgame.busy and xi.worldbots.endgame.busy(charId))
+        if inEndgame and xi.worldbots.travel.proactiveStealth and xi.worldbots.travel.proactiveStealth(bot, charId, state, now) then
+            return true
+        end
         if dist > FOLLOW_FAR_YALMS then
-            -- A long way to the leader (into camp): hidden on the way.
-            if dist > COVER_FOLLOW_YALMS and xi.worldbots.travel.cover(bot, charId, state, now) then
+            -- Always cover while following (never walk un-stealthed through mobs the leader slipped past).
+            if xi.worldbots.travel.cover(bot, charId, state, now) then
                 return true
             end
             local zone   = bot:getZone()
@@ -1877,7 +1978,8 @@ local function memberStep(bot, charId, state, now, moving, record)
     return false
 end
 
--- Everyone alive in the party, in the leader's zone and within `range` of it?
+-- Everyone alive in the party (plus any endgame alliance members when this bot
+-- is the event organiser), in the leader's zone and within `range` of it?
 -- Dead members don't count - they make their own way back after homepointing.
 local function together(bot, charId, range, record)
     local engine = GetBotParty(charId)
@@ -1888,8 +1990,10 @@ local function together(bot, charId, range, record)
     local here   = { x = bot:getXPos(), z = bot:getZPos() }
     local zoneId = bot:getZoneID()
     local behind = {}
+    local seen   = { [charId] = true }
     for _, m in ipairs(engine) do
         if m.charId ~= charId and not m.dead then
+            seen[m.charId] = true
             local close = nearLeader(m, here, zoneId, range)
             if close and record and record.excused then
                 record.excused[m.charId] = nil
@@ -1897,6 +2001,32 @@ local function together(bot, charId, range, record)
 
             if not close and not (record and isExcused(record, m.charId)) then
                 table.insert(behind, m.charId)
+            end
+        end
+    end
+
+    -- Alliance organiser travelling to an endgame target: wait for ALL sub-parties
+    -- in the event so the full alliance moves as one big group.
+    if record and record.endgame and xi.worldbots.endgame and xi.worldbots.endgame.active then
+        for _, ev in pairs(xi.worldbots.endgame.active) do
+            if ev.departed and ev.organiser == charId and ev.members then
+                for mid in pairs(ev.members) do
+                    if not seen[mid] then
+                        seen[mid] = true
+                        local mate = GetPlayerByID(mid)
+                        if mate and not mate:isDead() then
+                            local mz = mate:getZoneID()
+                            local dx, dz = mate:getXPos() - here.x, mate:getZPos() - here.z
+                            local close = mz == zoneId and (dx * dx + dz * dz) <= (range + 8) * (range + 8)
+                            if close and record.excused then
+                                record.excused[mid] = nil
+                            end
+                            if not close and not isExcused(record, mid) then
+                                table.insert(behind, mid)
+                            end
+                        end
+                    end
+                end
             end
         end
     end
@@ -1992,12 +2122,15 @@ function party.holdForParty(bot, charId, state, now)
     if record.regroupSince == nil then
         record.regroupSince = now
         StopBot(charId)
-    elseif now >= record.regroupSince + REGROUP_WAIT_MAX_SEC then
-        -- Someone's stuck: carry on, and don't wait on them again until
-        -- they've caught up.
-        excuse(record, behind)
-        record.regroupSince = nil
-        return false
+    else
+        local maxWait = record.endgame and (5 * 60) or REGROUP_WAIT_MAX_SEC
+        if now >= record.regroupSince + maxWait then
+            -- Someone's stuck: carry on, and don't wait on them again until
+            -- they've caught up.
+            excuse(record, behind)
+            record.regroupSince = nil
+            return false
+        end
     end
 
     return true

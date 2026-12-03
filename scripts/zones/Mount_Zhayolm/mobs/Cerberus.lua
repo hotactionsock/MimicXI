@@ -2,6 +2,7 @@
 -- Area: Mount Zhayolm
 --   NM: Cerberus
 -----------------------------------
+require('scripts/globals/worldbots_hnm')
 ---@type TMobEntity
 local entity = {}
 
@@ -36,7 +37,7 @@ entity.spawnPoints =
 }
 
 entity.onMobInitialize = function(mob)
-    mob:setRespawnTime(math.randomInt(48, 72) * 3600) -- 48 - 72 hours with 1 hour windows
+    mob:setRespawnTime(xi.worldbots.hnmRespawn('Cerberus', math.randomInt(48, 72) * 3600)) -- 48 - 72 hours with 1 hour windows
     xi.mob.updateNMSpawnPoint(mob)
 
     mob:addImmunity(xi.immunity.LIGHT_SLEEP)
@@ -189,7 +190,7 @@ entity.onMobDeath = function(mob, player, optParams)
 end
 
 entity.onMobDespawn = function(mob)
-    mob:setRespawnTime(math.randomInt(48, 72) * 3600) -- 48 - 72 hours with 1 hour windows
+    mob:setRespawnTime(xi.worldbots.hnmRespawn('Cerberus', math.randomInt(48, 72) * 3600)) -- 48 - 72 hours with 1 hour windows
 end
 
 return entity

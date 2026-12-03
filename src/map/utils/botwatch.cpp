@@ -45,7 +45,15 @@
 #include "zone.h"
 #include "zone_entities.h"
 
+#include "entities/trust_entity.h"
+
+#include <asio/io_context.hpp>
+#include <asio/ip/address_v4.hpp>
+#include <asio/ip/udp.hpp>
+#include <asio/ts/buffer.hpp>
+
 #include <algorithm>
+#include <chrono>
 #include <deque>
 #include <format>
 #include <string>
@@ -65,6 +73,12 @@ constexpr float  kCharRadius     = 80.0f;
 constexpr size_t kMaxMobs        = 60;
 constexpr size_t kMaxChars       = 40;
 constexpr float  kMovingYalms    = 0.3f;  // moved this far since the last snapshot = walking
+
+// The live stream (UpdateBotStream).
+constexpr uint16 kStreamPort      = 54231;
+constexpr float  kStreamRadius    = 50.0f;
+constexpr size_t kStreamMax       = 90;
+constexpr uint32 kStreamLookEvery = 40; // frames: every look again this often (a viewer that just opened)
 
 std::unordered_map<uint32, position_t> g_lastPos; // per watched bot, for "moving"
 std::unordered_set<uint32>              g_watched; // as of the last update
@@ -593,6 +607,211 @@ void UpdateBotWatch()
     g_watched = std::move(stillWatched);
 }
 
+namespace
+{
+
+struct StreamSocket
+{
+    asio::io_context      io;
+    asio::ip::udp::socket sock{ io };
+    asio::ip::udp::endpoint to;
+    bool                  ok{ false };
+    bool                  tried{ false };
+};
+
+void streamSend(const std::string& msg)
+{
+    static StreamSocket s;
+    if (!s.tried)
+    {
+        s.tried = true;
+        asio::error_code ec;
+        s.sock.open(asio::ip::udp::v4(), ec);
+        if (!ec)
+        {
+            s.sock.non_blocking(true, ec);
+            s.to = asio::ip::udp::endpoint(asio::ip::make_address_v4("127.0.0.1"), kStreamPort);
+            s.ok = true;
+        }
+    }
+    if (!s.ok || msg.size() > 60000)
+    {
+        return;
+    }
+    asio::error_code ec;
+    s.sock.send_to(asio::buffer(msg.data(), msg.size()), s.to, 0, ec); // (nobody listening: dropped)
+}
+
+std::unordered_map<uint32, std::unordered_map<uint32, uint64>> g_sentLooks; // watched bot -> entity -> look hash
+std::unordered_map<uint32, uint32>                             g_streamFrame;
+
+auto lookHash(const CBaseEntity* PEntity) -> uint64
+{
+    const auto& l = PEntity->look;
+    uint64      h = 1469598103934665603ULL;
+    for (const uint16 v : { l.size, l.modelid, l.head, l.body, l.hands, l.legs, l.feet, l.main, l.sub, l.ranged })
+    {
+        h = (h ^ v) * 1099511628211ULL;
+    }
+    for (const char c : PEntity->getName())
+    {
+        h = (h ^ static_cast<uint8>(c)) * 1099511628211ULL;
+    }
+    return h;
+}
+
+} // namespace
+
+void UpdateBotStream()
+{
+    TracyZoneScoped;
+
+    for (const auto charId : g_watched)
+    {
+        auto* PChar = liveBot(charId);
+        if (PChar == nullptr || PChar->loc.zone == nullptr)
+        {
+            continue;
+        }
+
+        auto& sent  = g_sentLooks[charId];
+        auto& frame = g_streamFrame[charId];
+        if (frame % 4 == 0)
+        {
+            // Who it can see: a bot never fills its spawn lists of players,
+            // pets and trusts (no client asks), and the zone only sends a
+            // character's actions to those who have it listed - so a watched
+            // bot's party swung at nothing on the live view. Once a second,
+            // watched bots only.
+            PChar->loc.zone->SpawnPCs(PChar);
+            PChar->loc.zone->SpawnPETs(PChar);
+            PChar->loc.zone->SpawnTRUSTs(PChar);
+        }
+        if (frame++ % kStreamLookEvery == 0)
+        {
+            sent.clear();
+        }
+
+        struct Item
+        {
+            float        dist;
+            CBaseEntity* e;
+            uint8        kind; // 0 it, 1 a character, 2 a monster, 3 a pet / trust / ally
+        };
+        std::vector<Item> items;
+        items.push_back(Item{ 0.0f, PChar, 0 });
+
+        // clang-format off
+        PChar->loc.zone->ForEachChar([&](CCharEntity* POther)
+        {
+            if (POther == PChar || POther->status == xi::Status::Disappear)
+            {
+                return;
+            }
+            const float d = distance(PChar->loc.p, POther->loc.p);
+            if (d <= kStreamRadius)
+            {
+                items.push_back(Item{ d, POther, 1 });
+            }
+        });
+        PChar->loc.zone->GetZoneEntities()->ForEachMob([&](CMobEntity* PMob)
+        {
+            if (PMob->status == xi::Status::Disappear)
+            {
+                return;
+            }
+            const float d = distance(PChar->loc.p, PMob->loc.p);
+            if (d <= kStreamRadius)
+            {
+                const bool ally = PMob->PMaster != nullptr || PMob->allegiance != xi::Allegiance::Mob;
+                items.push_back(Item{ d, PMob, static_cast<uint8>(ally ? 3 : 2) });
+            }
+        });
+        // clang-format on
+        // (pets and trusts of characters: their own lists)
+        PChar->loc.zone->ForEachChar(
+            [&](CCharEntity* POther)
+            {
+                if (POther->PPet != nullptr && POther->PPet->status != xi::Status::Disappear)
+                {
+                    const float d = distance(PChar->loc.p, POther->PPet->loc.p);
+                    if (d <= kStreamRadius)
+                    {
+                        items.push_back(Item{ d, POther->PPet, 3 });
+                    }
+                }
+                for (auto* PTrust : POther->PTrusts)
+                {
+                    if (PTrust != nullptr && PTrust->status != xi::Status::Disappear && distance(PChar->loc.p, PTrust->loc.p) <= kStreamRadius)
+                    {
+                        items.push_back(Item{ distance(PChar->loc.p, PTrust->loc.p), PTrust, 3 });
+                    }
+                }
+            });
+
+        std::sort(items.begin(), items.end(),
+                  [](const Item& a, const Item& b)
+                  {
+                      return a.dist < b.dist;
+                  });
+        if (items.size() > kStreamMax)
+        {
+            items.resize(kStreamMax);
+        }
+
+        std::string ents;
+        std::string looks;
+        for (const auto& it : items)
+        {
+            auto*       e    = it.e;
+            auto*       PBat = dynamic_cast<CBattleEntity*>(e);
+            const uint8 hpp  = PBat ? PBat->GetHPP() : 100;
+            ents += std::format("{}[{},{},{:.2f},{:.2f},{:.2f},{},{},{},{},{},{}]", ents.empty() ? "" : ",", e->id, it.kind, e->loc.p.x, e->loc.p.y, e->loc.p.z,
+                                e->loc.p.rotation, hpp, static_cast<uint8>(e->animation), static_cast<uint8>(e->status), e->GetSpeed(),
+                                PBat && PBat->GetBattleTarget() ? PBat->GetBattleTarget()->id : 0);
+
+            const uint64 h = lookHash(e);
+            if (const auto f = sent.find(e->id); f == sent.end() || f->second != h)
+            {
+                sent[e->id] = h;
+                const auto& l    = e->look;
+                const auto  name = it.kind == 1 || it.kind == 0 ? e->getName() : HumanName(e->getName());
+                looks += std::format(R"({}{{"id":{},"k":{},"n":"{}","sz":{},"m":{},"eq":[{},{},{},{},{},{},{},{}],"lv":{}}})", looks.empty() ? "" : ",", e->id,
+                                     it.kind, JsonEscape(name), l.size, l.modelid, l.head, l.body, l.hands, l.legs, l.feet, l.main, l.sub, l.ranged,
+                                     PBat ? PBat->GetMLevel() : 0);
+            }
+        }
+
+        // (gone from around it: forgotten, so a return re-sends its look)
+        std::unordered_set<uint32> here;
+        for (const auto& it : items)
+        {
+            here.insert(it.e->id);
+        }
+        std::erase_if(sent,
+                      [&](const auto& entry)
+                      {
+                          return !here.contains(entry.first);
+                      });
+
+        streamSend(std::format(R"({{"t":"f","c":{},"ms":{},"z":{},"me":{{"hp":{},"mhp":{},"mp":{},"mmp":{},"tp":{}}},"e":[{}],"l":[{}]}})", charId,
+                               std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count(),
+                               static_cast<uint16>(PChar->getZone()), PChar->health.hp, PChar->GetMaxHP(), PChar->health.mp, PChar->GetMaxMP(),
+                               PChar->health.tp, ents, looks));
+    }
+
+    std::erase_if(g_sentLooks,
+                  [&](const auto& entry)
+                  {
+                      return !g_watched.contains(entry.first);
+                  });
+    std::erase_if(g_streamFrame,
+                  [&](const auto& entry)
+                  {
+                      return !g_watched.contains(entry.first);
+                  });
+}
+
 void CaptureBotBattlePacket(CCharEntity* PChar, CBasicPacket& packet)
 {
     const auto type = packet.getType();
@@ -697,6 +916,9 @@ void CaptureBotBattlePacket(CCharEntity* PChar, CBasicPacket& packet)
                              message, caster, JsonEscape(entityName(PChar, caster)), (circle.contains(caster) || isAdventurerPet(PChar, caster)) ? 1 : 0, target,
                              JsonEscape(entityName(PChar, target)), (circle.contains(target) || isAdventurerPet(PChar, target)) ? 1 : 0, data, data2);
     }
+
+    // (and to the live stream now - the 3D viewer plays it as it happens)
+    streamSend(std::format(R"({{"t":"e","c":{},"r":{}}})", PChar->id, record));
 
     auto& log = g_battle[PChar->id];
     log.push_back(std::move(record));

@@ -30,6 +30,9 @@ xi.worldbots = xi.worldbots or {}
 xi.worldbots.session = xi.worldbots.session or {}
 
 local session = xi.worldbots.session
+pcall(require, 'scripts/globals/worldbots_tz') -- (new files: the reload doesn't pick them up on their own)
+pcall(require, 'scripts/globals/worldbots_lifecycle')
+pcall(require, 'scripts/globals/worldbots_wishes')
 
 local loadedAt = GetSystemTime()
 
@@ -66,7 +69,12 @@ local function enabled()
     return map == nil or map.WORLDBOTS_SESSIONS ~= false
 end
 
-local function hourNow()
+-- (its own clock - worldbots_tz.lua: a JP bot's evening is the UK morning)
+local function hourNow(charId)
+    local tz = xi.worldbots.tz
+    if charId and tz and tz.localHour then
+        return tz.localHour(charId)
+    end
     return tonumber(os.date('%H'))
 end
 
@@ -79,9 +87,9 @@ local function isQuiet(hour)
 end
 
 -- How long the next session lasts, in seconds.
-local function sessionLength()
+local function sessionLength(charId)
     local minutes = math.random(SESSION_MIN_MIN, SESSION_MAX_MIN)
-    if isEvening(hourNow()) then
+    if isEvening(hourNow(charId)) then
         minutes = math.floor(minutes * EVENING_STRETCH)
     end
 
@@ -89,9 +97,10 @@ local function sessionLength()
 end
 
 -- How long to stay away, in seconds - mostly not logging back in at 4am.
-local function offlineLength(now)
+local function offlineLength(now, charId)
     local offline    = math.random(OFFLINE_MIN_HOURS * 3600, OFFLINE_MAX_HOURS * 3600)
-    local loginHour  = tonumber(os.date('%H', now + offline))
+    local tz         = xi.worldbots.tz
+    local loginHour  = (charId and tz and tz.localHour) and tz.localHour(charId, now + offline) or tonumber(os.date('%H', now + offline))
 
     if isQuiet(loginHour) and math.randomFloat(0, 1) < QUIET_PUSH_CHANCE then
         local hoursToPeak = (PEAK_FROM_HOUR - loginHour) % 24
@@ -104,8 +113,17 @@ end
 -- Logs the bot off now. The entity is gone afterwards - don't touch it.
 function session.logOff(bot, charId, where)
     local now = GetSystemTime()
+    local offline = offlineLength(now, charId)
+    -- (now and then a long break - asleep 8-72 hours: worldbots_lifecycle.lua)
+    local L = xi.worldbots.lifecycle
+    if L and L.onLogOff then
+        local ok, sec = pcall(L.onLogOff, bot, charId, now, offline)
+        if ok and type(sec) == 'number' then
+            offline = sec
+        end
+    end
     xi.worldbots.forget(charId) -- a fresh session (and state) when it's back
-    LogOffBot(charId, offlineLength(now), where)
+    LogOffBot(charId, offline, where)
 end
 
 -- Its sponsor sent it to rest: leave any party and log off right where it is.

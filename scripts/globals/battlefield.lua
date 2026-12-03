@@ -1248,7 +1248,18 @@ function Battlefield:handleWipe(battlefield, players)
 
     -- Party has already wiped.
     else
-        if (elapsed - wipeTime) > utils.minutes(3) then
+        -- All-bot runs with no Reraise release the arena quickly instead of holding it for 3 minutes.
+        local botsOnly = IsBotCharacter ~= nil and #players > 0
+        if botsOnly then
+            for _, player in pairs(players) do
+                if not IsBotCharacter(player:getID()) or player:hasStatusEffect(xi.effect.RERAISE) then
+                    botsOnly = false
+                    break
+                end
+            end
+        end
+        local grace = botsOnly and 20 or utils.minutes(3)
+        if (elapsed - wipeTime) > grace then
             battlefield:setStatus(xi.battlefield.status.LOST)
         else
             -- Cancel the wipe timer if any players are alive once again

@@ -2,6 +2,7 @@
 -- Area: King Ranperre's Tomb
 --   NM: Vrtra
 -----------------------------------
+require('scripts/globals/worldbots_hnm')
 ---@type TMobEntity
 local entity = {}
 
@@ -111,7 +112,7 @@ entity.onMobInitialize = function(mob)
     mob:addImmunity(xi.immunity.TERROR)
     mob:setMobMod(xi.mobMod.AOE_HIT_ALL, 1)
 
-    mob:setRespawnTime(math.randomInt(144, 240) * 1800) -- 3 to 5 days in 30 minute windows
+    mob:setRespawnTime(xi.worldbots.hnmRespawn('Vrtra', math.randomInt(144, 240) * 1800)) -- 3 to 5 days in 30 minute windows
 end
 
 entity.onMobSpawn = function(mob)
@@ -224,7 +225,7 @@ end
 entity.onMobDespawn = function(mob)
     -- Set Vrtra's spawnpoint and respawn time (3-5 days)
     xi.mob.updateNMSpawnPoint(mob)
-    mob:setRespawnTime(math.randomInt(144, 240) * 1800) -- 3 to 5 days in 30 minute windows
+    mob:setRespawnTime(xi.worldbots.hnmRespawn('Vrtra', math.randomInt(144, 240) * 1800)) -- 3 to 5 days in 30 minute windows
 end
 
 return entity

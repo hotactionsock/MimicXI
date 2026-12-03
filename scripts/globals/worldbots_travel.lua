@@ -26,15 +26,17 @@ xi.worldbots.travel = xi.worldbots.travel or {}
 
 local travel = xi.worldbots.travel
 
-local SCAN_RADIUS_YALMS     = 45   -- look this far for threats
+local SCAN_RADIUS_YALMS     = 50   -- look this far for threats
 local SCAN_INTERVAL_SEC     = 1
-local DETECT_MARGIN_YALMS   = 10   -- hide when within detection range + this
+local DETECT_MARGIN_YALMS   = 14   -- hide when within detection range + this
+local REFRESH_BELOW_SEC     = 25   -- refresh Sneak/Invisible before it wears off mid-room
 local WAIT_MARGIN_YALMS     = 6    -- wait when within detection range + this of an unavoidable mob
 local BACKOFF_MARGIN_YALMS  = 3    -- back off when an unavoidable mob closes to detection range + this
 local BACKOFF_YALMS         = 10   -- how far to back off
 local WAIT_MAX_SEC          = 45   -- give up waiting after this...
 local WAIT_COOLDOWN_SEC     = 30   -- ...and don't wait again for this long
 local ITEM_USE_PAUSE_SEC    = 3    -- hold still while an item is used
+local PARTY_COVER_YALMS     = 18   -- WHM/RDM/SCH can Sneak/Invis party members within this range
 
 local SNEAK_ITEMS     = { 'POT_OF_SILENT_OIL' }
 local INVISIBLE_ITEMS = { 'PINCH_OF_PRISM_POWDER' }
@@ -44,7 +46,18 @@ local function safetyState(state)
     return state.safety
 end
 
--- Tries the spell, then any item that gives the effect. True if one started.
+-- True if the bot lacks `effectId` or it has less than REFRESH_BELOW_SEC remaining.
+local function needsEffect(bot, effectId)
+    local eff = bot:getStatusEffect(effectId)
+    if eff == nil then
+        return true
+    end
+    local ok, rem = pcall(function() return eff:getTimeRemaining() end)
+    return ok and type(rem) == 'number' and rem > 0 and rem < REFRESH_BELOW_SEC * 1000
+end
+
+-- Tries the spell (including Ninjutsu Monomi/Tonko), then any item that gives the effect.
+-- True if one started.
 local function applyCover(bot, charId, state, now, family, items)
     if xi.worldbots.magic.castFamily(bot, charId, state, now, family) then
         return true
@@ -62,6 +75,8 @@ local function applyCover(bot, charId, state, now, family, items)
 end
 
 -- Spectral Jig, if it knows it and it's ready: both covers at once.
+-- Note: spectral_jig.lua fails with NO_EFFECT if SNEAK is already active,
+-- so drop SNEAK right before jigging (just as a player cancels Sneak to refresh).
 local function spectralJig(bot, charId, state, now)
     local jig = xi.jobAbility and xi.jobAbility.SPECTRAL_JIG
     if jig == nil or GetBotAbilities == nil or UseBotAbility == nil then
@@ -69,15 +84,104 @@ local function spectralJig(bot, charId, state, now)
     end
     for _, ability in ipairs(GetBotAbilities(charId) or {}) do
         if ability.id == jig then
-            if ability.ready and UseBotAbility(charId, jig, 0) then
-                safetyState(state).busyUntil = now + ITEM_USE_PAUSE_SEC
-                xi.worldbots.log.event(bot, xi.worldbots.log.DETAIL, 'travel', 'cover',
-                    string.format('%s used Spectral Jig to slip past', bot:getName()), {})
-                return true
+            if ability.ready then
+                if bot:hasStatusEffect(xi.effect.SNEAK) then
+                    bot:delStatusEffectSilent(xi.effect.SNEAK)
+                end
+                if UseBotAbility(charId, jig, 0) then
+                    safetyState(state).busyUntil = now + ITEM_USE_PAUSE_SEC
+                    xi.worldbots.log.event(bot, xi.worldbots.log.DETAIL, 'travel', 'cover',
+                        string.format('%s used Spectral Jig to slip past', bot:getName()), {})
+                    return true
+                end
             end
             return false
         end
     end
+    return false
+end
+
+-- Safe town zone where mobs do not exist (no need to burn oils/powders/MP).
+local function isTownZone(zoneId)
+    return xi.worldbots.isTown and xi.worldbots.isTown(zoneId)
+end
+
+-- Proactive Sneak + Invisible for endgame travel (and healers/support covering
+-- nearby party members who lack stealth). Only fires outside towns, after
+-- departing muster, and only when actually travelling through dangerous
+-- territory (aggroable mobs present within scan radius) — never in safe
+-- low-level zones or while mustering. True = holding this tick to apply cover.
+function travel.proactiveStealth(bot, charId, state, now)
+    if bot:isEngaged() or bot:isDead() or isTownZone(bot:getZoneID()) then
+        return false
+    end
+    local eg = xi.worldbots.endgame
+    if eg and eg.eventOf then
+        local ev = eg.eventOf(charId)
+        if ev and ev.phase ~= 'running' and ev.muster and not ev.departed then
+            return false
+        end
+    end
+    local safety = safetyState(state)
+    if IsBotCasting(charId) or now < (safety.busyUntil or 0) then
+        return true
+    end
+    if now < (safety.nextProactiveAt or 0) then
+        return false
+    end
+    safety.nextProactiveAt = now + 2
+
+    -- Only burn Sneak/Invisible (and oils/powders) when dangerous/aggroable
+    -- mobs are actually present in this area (skip safe low-level zones).
+    local threats = travel.scan(charId, bot:getPartySize())
+    if #threats == 0 then
+        return false
+    end
+
+    local needSneak     = needsEffect(bot, xi.effect.SNEAK)
+    local needInvisible = needsEffect(bot, xi.effect.INVISIBLE)
+
+    -- Apply Sneak BEFORE Invisible (casting Sneak or using Silent Oil drops Invisible).
+    if needSneak or needInvisible then
+        if spectralJig(bot, charId, state, now) then
+            StopBot(charId)
+            return true
+        end
+        if needSneak and applyCover(bot, charId, state, now, 'sneak', SNEAK_ITEMS) then
+            StopBot(charId)
+            return true
+        end
+        if needInvisible and applyCover(bot, charId, state, now, 'invisible', INVISIBLE_ITEMS) then
+            StopBot(charId)
+            return true
+        end
+    end
+
+    -- White Magic Sneak/Invisible casters also cover nearby un-stealthed party members.
+    if xi.worldbots.magic.castPartyCover and bot:getPartySize() > 1 and bot:getMP() >= 30 then
+        local engine = GetBotParty and GetBotParty(charId)
+        local zoneId = bot:getZoneID()
+        local bx, bz = bot:getXPos(), bot:getZPos()
+        for _, m in ipairs(engine or {}) do
+            if m.charId ~= charId and not m.dead and m.zoneId == zoneId then
+                local dx, dz = m.x - bx, m.z - bz
+                if dx * dx + dz * dz <= PARTY_COVER_YALMS * PARTY_COVER_YALMS then
+                    local mate = GetPlayerByID(m.charId)
+                    if mate and not mate:isEngaged() and not mate:isDead() then
+                        if needsEffect(mate, xi.effect.SNEAK) and xi.worldbots.magic.castPartyCover(bot, charId, state, now, 'sneak', m.charId) then
+                            StopBot(charId)
+                            return true
+                        end
+                        if needsEffect(mate, xi.effect.INVISIBLE) and xi.worldbots.magic.castPartyCover(bot, charId, state, now, 'invisible', m.charId) then
+                            StopBot(charId)
+                            return true
+                        end
+                    end
+                end
+            end
+        end
+    end
+
     return false
 end
 
@@ -125,17 +229,23 @@ function travel.cover(bot, charId, state, now, excludeId)
     if IsBotCasting(charId) or now < (safety.busyUntil or 0) then
         return true
     end
+    -- Endgame outings keep Sneak + Invisible up proactively while travelling.
+    if excludeId == nil and xi.worldbots.endgame and xi.worldbots.endgame.busy and xi.worldbots.endgame.busy(charId) then
+        if travel.proactiveStealth(bot, charId, state, now) then
+            return true
+        end
+    end
     if now < (safety.nextCoverAt or 0) then
         return false
     end
     safety.nextCoverAt = now + SCAN_INTERVAL_SEC
 
-    local hasSneak, hasInvisible = bot:hasStatusEffect(xi.effect.SNEAK), bot:hasStatusEffect(xi.effect.INVISIBLE)
+    local needSnkEff, needInvEff = needsEffect(bot, xi.effect.SNEAK), needsEffect(bot, xi.effect.INVISIBLE)
     local needSneak, needInvisible = false, false
     for _, threat in ipairs(travel.scan(charId, bot:getPartySize(), excludeId)) do
         if not threat.trueDetection and threat.mobId ~= excludeId then
-            needSneak     = needSneak or (threat.sound and not hasSneak and threat.distance < threat.soundRange + DETECT_MARGIN_YALMS)
-            needInvisible = needInvisible or (threat.sight and not hasInvisible and threat.distance < threat.sightRange + DETECT_MARGIN_YALMS)
+            needSneak     = needSneak or (threat.sound and needSnkEff and threat.distance < threat.soundRange + DETECT_MARGIN_YALMS)
+            needInvisible = needInvisible or (threat.sight and needInvEff and threat.distance < threat.sightRange + DETECT_MARGIN_YALMS)
         end
     end
 
@@ -160,6 +270,14 @@ function travel.step(bot, charId, state, now)
         return true
     end
 
+    -- Endgame outings keep Sneak + Invisible up proactively while travelling outside town.
+    if xi.worldbots.endgame and xi.worldbots.endgame.busy and xi.worldbots.endgame.busy(charId) then
+        if travel.proactiveStealth(bot, charId, state, now) then
+            safety.holding = true
+            return true
+        end
+    end
+
     -- Re-use the last verdict between scans.
     if now < (safety.nextScanAt or 0) then
         return safety.holding == true
@@ -168,8 +286,8 @@ function travel.step(bot, charId, state, now)
     safety.nextScanAt = now + SCAN_INTERVAL_SEC
     safety.holding    = false
 
-    local hasSneak     = bot:hasStatusEffect(xi.effect.SNEAK)
-    local hasInvisible = bot:hasStatusEffect(xi.effect.INVISIBLE)
+    local needSnkEff   = needsEffect(bot, xi.effect.SNEAK)
+    local needInvEff   = needsEffect(bot, xi.effect.INVISIBLE)
     local needSneak, needInvisible = false, false
     local unavoidable
 
@@ -184,8 +302,8 @@ function travel.step(bot, charId, state, now)
                     unavoidable = unavoidable or threat
                 end
             else
-                needSneak     = needSneak or (hearsUs and not hasSneak)
-                needInvisible = needInvisible or (seesUs and not hasInvisible)
+                needSneak     = needSneak or (hearsUs and needSnkEff)
+                needInvisible = needInvisible or (seesUs and needInvEff)
             end
         end
     end

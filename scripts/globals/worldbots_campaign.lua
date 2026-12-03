@@ -690,12 +690,15 @@ end
 -- party or an event, rested since the last one - the first it can take on.
 function campaign.selfUpgrade(bot)
     local now = GetSystemTime()
+    local missingAccess = xi.worldbots.quests and xi.worldbots.quests.access and xi.worldbots.quests.access(bot) or nil
+    -- Only hold off self-upgrades for Rank 6 / Zilart Sky access, NOT CoP 29 (Sea):
+    -- blocking on Sea prevented nearly every Lv 75 bot from farming Sky pop items!
+    local needsSkyOrRank = missingAccess ~= nil and (missingAccess.rank or missingAccess.sky)
     if
         bot:getMainLvl() < SELF_MIN_LEVEL or
         bot:getPartySize() > 1 or
         now < bot:getCharVar('WB_A_NEXT') or
-        -- (endgame access comes first: its next rank / Zilart / Promathia mission - worldbots_quests.lua)
-        (xi.worldbots.quests and select(2, xi.worldbots.quests.access(bot)) ~= nil) or
+        needsSkyOrRank or
         (xi.worldbots.endgame and xi.worldbots.endgame.busy and xi.worldbots.endgame.busy(bot:getID()))
     then
         return false
@@ -779,12 +782,36 @@ local function skyDefFor(mobId)
     return nil
 end
 
--- How far above it a farm's monster may be: a Sky farm with its party, more.
+-- How far above it a farm's monster may be (2026-12-02 rule: Tough and
+-- harder - anything above its level - only with a healer and a tank in the
+-- party; Lv 80+ monsters only with a full balanced party):
+--   alone, or a party lacking a healer or a tank  - its own level at most
+--   a party with both                             - FARM_LEVEL_OVER + 2
+--   a Sky farm's full balanced party (6)          - SKY_FARM_OVER
+-- and never Lv 80+ short of a full balanced party (farmLevelOk).
+local FULL_PARTY = 6
+local HARD_MOB_LEVEL = 80
+
+local function balancedParty(bot)
+    return bot:getPartySize() >= SKY_PARTY_MIN and xi.worldbots.party.balanced(bot)
+end
+
 local function farmOver(bot, c)
-    if campaign.isSkyFarm(c) and bot:getPartySize() >= SKY_PARTY_MIN then
+    if not balancedParty(bot) then
+        return 0
+    end
+    if campaign.isSkyFarm(c) and bot:getPartySize() >= FULL_PARTY then
         return SKY_FARM_OVER
     end
     return FARM_LEVEL_OVER + 2
+end
+
+-- May it fight a farm monster of this level now?
+local function farmLevelOk(bot, c, mobLevel)
+    if mobLevel > bot:getMainLvl() + farmOver(bot, c) then
+        return false
+    end
+    return mobLevel < HARD_MOB_LEVEL or (bot:getPartySize() >= FULL_PARTY and balancedParty(bot))
 end
 
 -- Free 75s from its endgame linkshell asked along for a Sky farm (while it's
@@ -804,10 +831,10 @@ local function recruitSkyParty(bot, charId, state, now, c)
     local picked, names = {}, {}
     local farmMob  = GetMobByID(c.a)
     local farmZone = farmMob and farmMob:getZoneID()
+    -- Free members by what they bring: a healer and a tank first (no party
+    -- without both - 2026-12-02), then anyone, up to a full six.
+    local free = {}
     for _, id in ipairs(info.members or {}) do
-        if #picked + 1 >= SKY_PARTY_MAX then
-            break
-        end
         local m  = id ~= charId and IsBotCharacter(id) and GetPlayerByID(id)
         local st = m and xi.worldbots.internal.getState(id, now)
         if
@@ -819,12 +846,44 @@ local function recruitSkyParty(bot, charId, state, now, c)
             not xi.worldbots.hire.isHired(st) and not (st.goal and st.goal.kind == 'craft') and
             now >= (st.noPartyUntil or 0)
         then
-            table.insert(picked, id)
-            table.insert(names, m:getName())
+            local role = xi.worldbots.jobs.roleOf(m:getMainJob())
+            local heal = role ~= 'tank' and xi.worldbots.party.healerRank(m:getMainJob(), m:getSubJob()) or nil
+            table.insert(free, { id = id, name = m:getName(), role = heal and 'healer' or role, heal = heal })
         end
     end
-    if #picked + 1 < SKY_PARTY_MIN then
-        return -- (not enough of them free: on its own for now - asked again later)
+    -- (A healer: a White Mage or Scholar first, else the party's stand-in
+    -- order - RDM, SMN/WHM, DNC, BRD/WHM; worldbots_party.lua.)
+    local ownRole = xi.worldbots.jobs.roleOf(bot:getMainJob())
+    if ownRole ~= 'tank' and xi.worldbots.party.healerRank(bot:getMainJob(), bot:getSubJob()) then
+        ownRole = 'healer'
+    end
+    local has = { [ownRole] = true }
+    local function take(f)
+        table.insert(picked, f.id)
+        table.insert(names, f.name)
+        has[f.role] = true
+        f.taken = true
+    end
+    if not has.healer then
+        table.sort(free, function(a, b) return (a.heal or 99) < (b.heal or 99) end)
+    end
+    for _, want in ipairs({ 'healer', 'tank' }) do
+        for _, f in ipairs(free) do
+            if not has[want] and f.role == want and not f.taken then
+                take(f)
+            end
+        end
+    end
+    for _, f in ipairs(free) do
+        if #picked + 1 >= SKY_PARTY_MAX then
+            break
+        end
+        if not f.taken then
+            take(f)
+        end
+    end
+    if #picked + 1 < SKY_PARTY_MIN or not (has.healer and has.tank) then
+        return -- (not enough of them free, or no healer or tank among them: asked again later)
     end
 
     xi.worldbots.party.stopSeeking(charId)
@@ -1180,7 +1239,7 @@ function campaign.pickGoal(bot, charId, state, zoneId)
     elseif c.kind == campaign.NM then
         if c.a > 0 and campaign.isSkyFarm(c) then
             recruitSkyParty(bot, charId, state, now, c)
-            if bot:getPartySize() < SKY_PARTY_MIN then
+            if not balancedParty(bot) then
                 return levelGoal(bot, charId, state, zoneId) -- (waiting for helpers)
             end
             local def, opts = skyDefFor(c.a), { endgame = true }
@@ -1226,7 +1285,7 @@ function campaign.pickGoal(bot, charId, state, zoneId)
             recruitSkyParty(bot, charId, state, now, c)
         end
         local mob = GetMobByID(c.a)
-        if mob == nil or mob:getMainLvl() > bot:getMainLvl() + farmOver(bot, c) then
+        if mob == nil or not farmLevelOk(bot, c, mob:getMainLvl()) then
             return levelGoal(bot, charId, state, zoneId)
         end
         if not levelGoal(bot, charId, state, zoneId, mob:getZoneID()) then
@@ -1248,14 +1307,13 @@ function campaign.farmTarget(bot, charId, state)
     if farm == nil or bot:getZoneID() ~= farm.zoneId then
         return nil
     end
-    local over = farmOver(bot, campaign.get(bot))
     local zone = bot:getZone()
     local list = zone and zone:queryEntitiesByName(farm.name) or {}
     local best, bestDist = nil, math.huge
     local x, y, z = bot:getXPos(), bot:getYPos(), bot:getZPos()
     for _, mob in ipairs(list) do
         if mob:isMob() and mob:isSpawned() and not mob:isDead() and not mob:isEngaged() and
-           mob:getMainLvl() <= bot:getMainLvl() + over then
+           farmLevelOk(bot, campaign.get(bot), mob:getMainLvl()) then
             local dx, dy, dz = mob:getXPos() - x, mob:getYPos() - y, mob:getZPos() - z
             local d = math.sqrt(dx * dx + dy * dy + dz * dz)
             if d < bestDist then

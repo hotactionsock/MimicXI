@@ -213,7 +213,7 @@ auto GetBotNMTargets(uint32 charId, uint8 maxHops) -> std::vector<BotNM>
 // One chosen NM, wherever it is (a sponsor's NM-hunting campaign): any mob
 // of the same name in its zone counts - NMs with several spawn points share
 // a name - and the one that's up wins. Drops don't matter here.
-auto GetBotNMTarget(uint32 charId, uint32 mobId) -> std::optional<BotNM>
+auto GetBotNMTarget(uint32 charId, uint32 mobId, const std::vector<uint16>& via) -> std::optional<BotNM>
 {
     auto* PChar = liveBot(charId);
     if (PChar == nullptr)
@@ -239,6 +239,35 @@ auto GetBotNMTarget(uint32 charId, uint32 mobId) -> std::optional<BotNM>
                 hops  = n;
                 found = true;
                 break;
+            }
+        }
+
+        // No zone line leads there (the Sky - a teleport in): a zone it can
+        // warp into, and the NM within a couple of walkable hops of it.
+        // (MimicXI 2026-11-28: every Sky NM was "out of reach", and a
+        // linkshell called for Ullikummi "could not set out".)
+        constexpr uint8 kWarpHops  = 3;
+        constexpr uint8 kInnerHops = 2;
+        for (const uint16 entry : via)
+        {
+            if (found)
+            {
+                break;
+            }
+            if (entry == zoneId)
+            {
+                hops  = kWarpHops;
+                found = true;
+                break;
+            }
+            for (const auto& [reachable, n] : GetBotReachableZones(static_cast<xi::ZoneId>(entry), kInnerHops))
+            {
+                if (reachable == zoneId)
+                {
+                    hops  = static_cast<uint8>(kWarpHops + n);
+                    found = true;
+                    break;
+                }
             }
         }
 
@@ -543,13 +572,52 @@ auto TradeBotItemToNpc(uint32 charId, uint32 npcId, uint16 itemId, uint32 quanti
 
     auto* PInventory = PChar->getStorage(LOC_INVENTORY);
     uint8 slot       = 0;
-    for (uint8 i = 1; i <= PInventory->GetSize(); ++i)
+    const auto findInInventory = [&]() -> uint8
     {
-        auto* PItem = PInventory->GetItem(i);
-        if (PItem != nullptr && PItem->getID() == itemId && PItem->getQuantity() >= quantity && !PItem->isBusy())
+        for (uint8 i = 1; i <= PInventory->GetSize(); ++i)
         {
-            slot = i;
-            break;
+            auto* PItem = PInventory->GetItem(i);
+            if (PItem != nullptr && PItem->getID() == itemId && PItem->getQuantity() >= quantity && !PItem->isBusy())
+            {
+                return i;
+            }
+        }
+        return 0;
+    };
+
+    slot = findInInventory();
+
+    // If the pop item was stowed in another bag (e.g. Curtana in Wardrobe), pull it into inventory.
+    if (slot == 0 && PInventory->GetFreeSlotsCount() > 0)
+    {
+        constexpr std::array<CONTAINER_ID, 11> kOtherBags = {
+            LOC_MOGSATCHEL, LOC_MOGSACK, LOC_MOGCASE,
+            LOC_WARDROBE, LOC_WARDROBE2, LOC_WARDROBE3, LOC_WARDROBE4,
+            LOC_WARDROBE5, LOC_WARDROBE6, LOC_WARDROBE7, LOC_WARDROBE8,
+        };
+        for (const auto bag : kOtherBags)
+        {
+            auto* PBag = PChar->getStorage(bag);
+            if (PBag == nullptr)
+            {
+                continue;
+            }
+            for (uint8 i = 1; i <= PBag->GetSize(); ++i)
+            {
+                auto* PItem = PBag->GetItem(i);
+                if (PItem != nullptr && PItem->getID() == itemId && PItem->getQuantity() >= quantity && !PItem->isBusy())
+                {
+                    if (charutils::MoveItem(PChar, bag, i, LOC_INVENTORY) == 0)
+                    {
+                        slot = findInInventory();
+                    }
+                    break;
+                }
+            }
+            if (slot != 0)
+            {
+                break;
+            }
         }
     }
 

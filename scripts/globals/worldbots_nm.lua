@@ -30,6 +30,39 @@ xi.worldbots.nm = xi.worldbots.nm or {}
 
 local nm = xi.worldbots.nm
 
+-- The Sky (2026-11-28: "I need Sky farm/popsets to work cleanly"): no zone
+-- line leads in - bots get there by survival guide or home point into Ru'Aun
+-- Gardens and walk on (worldbots.lua WARP_ENTRY_ZONES). Every NM lookup gets
+-- that way in for a bot whose story opens the Sky (botnm.cpp GetBotNMTarget's
+-- via list) - a linkshell called for Ullikummi "could not set out" because
+-- its leader stood in San d'Oria, and the board had every Sky NM out of reach.
+xi.worldbots._rawGetBotNMTarget = xi.worldbots._rawGetBotNMTarget or GetBotNMTarget
+if xi.worldbots._rawGetBotNMTarget then
+    GetBotNMTarget = function(charId, mobId, via)
+        local raw = xi.worldbots._rawGetBotNMTarget
+        if via == nil and xi.worldbots._nmViaOk ~= false then
+            local bot = GetPlayerByID(charId)
+            local Q   = xi.worldbots.quests
+            if bot and Q and Q.mayEnter and xi.zone.RUAUN_GARDENS and Q.mayEnter(bot, xi.zone.RUAUN_GARDENS) then
+                via = { xi.zone.RUAUN_GARDENS }
+            end
+        end
+        if via then
+            -- (an engine from before the via list takes two arguments: tried once)
+            if xi.worldbots._nmViaOk == nil then
+                local ok, res = pcall(raw, charId, mobId, via)
+                xi.worldbots._nmViaOk = ok
+                if ok then
+                    return res
+                end
+                return raw(charId, mobId)
+            end
+            return raw(charId, mobId, via)
+        end
+        return raw(charId, mobId)
+    end
+end
+
 local NM_MIN_LEVEL       = 10
 local NM_CHECK_SEC       = 15 * 60 -- consider an NM camp at most this often
 local NM_CHANCE          = 0.5     -- ...and then only this often
@@ -325,24 +358,33 @@ end
 -- true: a linkshell's endgame camp - no level check (HNMs are nearly all 80+:
 -- Guivre is 84, incredibly tough to any 75, and it's what they came for).
 function nm.campChosen(bot, charId, state, now, mobId, waitAnyway, opts)
+    -- (false, why: a linkshell event says why it couldn't set out)
     if xi.worldbots.hire.isHired(state) then
-        return false
+        return false, 'its leader is hired'
     end
 
     local inParty = bot:getPartySize() > 1
     if inParty and not xi.worldbots.party.isLeader(bot, charId, now) then
-        return false -- the party is together; its leader decides
+        return false, 'its leader is not leading the party' -- the party is together; its leader decides
     end
 
     local target = GetBotNMTarget(charId, mobId)
     local mem    = xi.worldbots.memory
     -- (A linkshell's endgame call overrides what killed it before: it goes
     -- with the team, and a strategy, this time.)
-    if target == nil or (not (opts and (opts.endgame or opts.helped)) and mem.avoid(bot, mem.NM, target.mobId, now)) then
-        return false
+    if target == nil then
+        return false, 'no way there'
+    end
+    if not (opts and (opts.endgame or opts.helped)) and mem.avoid(bot, mem.NM, target.mobId, now) then
+        return false, 'avoided'
     end
 
     local size = xi.worldbots.party.huntSize(bot)
+    -- Helpers or not: Tough and harder only with a healer and a tank along
+    -- (2026-12-02). (Endgame teams are built by role already.)
+    if opts and opts.helped and not opts.endgame and target.con >= CON_TOUGH and not xi.worldbots.party.balanced(bot) then
+        return false, 'no healer and tank with it'
+    end
     if target.con > maxCon(size) and not (opts and (opts.endgame or opts.helped)) then
         if not inParty then
             xi.worldbots.party.maybeSeek(bot, charId, now)
@@ -377,14 +419,15 @@ function nm.campChosen(bot, charId, state, now, mobId, waitAnyway, opts)
     end
 
     if plan == nil then
-        return false -- not up and nothing to camp yet (a far-off window, no pop item): level meanwhile
+        return false, 'nothing to camp' -- not up and nothing to camp yet (a far-off window, no pop item): level meanwhile
     end
 
-    plan.mobId   = target.mobId
-    plan.name    = target.name
-    plan.zoneId  = target.zoneId
-    plan.untilAt = now + CAMP_MAX_SEC
-    plan.chosen  = true
+    plan.mobId         = target.mobId
+    plan.name          = target.name
+    plan.zoneId        = target.zoneId
+    plan.untilAt       = now + CAMP_MAX_SEC
+    plan.chosen        = true
+    plan.phSearchYalms = opts and opts.phSearchYalms or nil
     xi.worldbots.internal.setGoal(charId, state, 'nm', target.zoneId)
     state.goal.nm        = plan
     state.goal.untilTime = plan.untilAt
@@ -764,6 +807,28 @@ local function reachableHere(charId, zoneId, target)
     return ok and r ~= nil and r.here == true
 end
 
+-- Exclude 18-man / endgame HNMs (Hydra, Cerberus, Khimaira, Fafnir, etc.) from
+-- casual EXP-party opportunity chases.
+local ENDGAME_HNM_NAMES =
+{
+    ['Hydra'] = true, ['Cerberus'] = true, ['Khimaira'] = true,
+    ['Fafnir'] = true, ['Nidhogg'] = true, ['Behemoth'] = true, ['King Behemoth'] = true,
+    ['Adamantoise'] = true, ['Aspidochelone'] = true, ['Tiamat'] = true,
+    ['Jormungand'] = true, ['Vrtra'] = true, ['Kirin'] = true,
+    ['Byakko'] = true, ['Genbu'] = true, ['Seiryu'] = true, ['Suzaku'] = true,
+    ['Jailer of Love'] = true, ['Absolute Virtue'] = true,
+}
+
+local function isEndgameHnm(target)
+    if target == nil then
+        return false
+    end
+    if target.name and ENDGAME_HNM_NAMES[target.name] then
+        return true
+    end
+    return false
+end
+
 -- Per tick, ahead of the NM camp step. True = handled (going for an NM).
 function nm.opportunity(bot, charId, state, now, zoneId)
     local chase = state.nmChase
@@ -815,6 +880,19 @@ function nm.opportunity(bot, charId, state, now, zoneId)
             end
         end
 
+        -- Stall detection: if the bot isn't getting any closer to the NM (e.g.
+        -- cliff, ledge, or disconnected navmesh island in Wajaom Woodlands),
+        -- drop the chase cleanly instead of freezing the whole party for 10 min.
+        if not chase.engaged and status.distance then
+            if status.distance < (chase.bestDist or math.huge) - 3 then
+                chase.bestDist   = status.distance
+                chase.progressAt = now
+            elseif now >= (chase.progressAt or now) + 35 then
+                opportunityOver(bot, state, now, 'could not reach it')
+                return false
+            end
+        end
+
         chase.engaged = chase.engaged or status.distance <= ENGAGE_RANGE
         attack(bot, charId, status, chase.mobId)
         return true
@@ -862,6 +940,7 @@ function nm.opportunity(bot, charId, state, now, zoneId)
         local worthIt = prizeName ~= nil or target.prizeId == 0 or bot:getCharVar(NM_KILL_VAR .. target.mobId) == 0
         if
             worthIt and
+            not isEndgameHnm(target) and
             target.con <= limit and
             now >= (cooldown[target.mobId] or 0) and
             not mem.avoid(bot, mem.NM, target.mobId, now) and
@@ -873,7 +952,7 @@ function nm.opportunity(bot, charId, state, now, zoneId)
             -- behind its Sahagin-key doors.)
             reachableHere(charId, zoneId, target)
         then
-            state.nmChase = { mobId = target.mobId, name = target.name, untilAt = now + OPPORTUNITY_MAX_SEC }
+            state.nmChase = { mobId = target.mobId, name = target.name, untilAt = now + OPPORTUNITY_MAX_SEC, progressAt = now }
             xi.worldbots.log.nmSpotted(bot, target.name, prizeName)
             return true
         end
@@ -1002,9 +1081,10 @@ function nm.step(bot, charId, state, now, zoneId)
     -- Not up yet.
     if plan.mode == 'lottery' then
         -- Kill its placeholders as they come up.
+        local phRange = plan.phSearchYalms or PH_SEARCH_YALMS
         for _, phId in ipairs(plan.phs) do
             local ph = GetBotMobStatus(charId, phId)
-            if ph.alive and not ph.claimed and ph.distance <= PH_SEARCH_YALMS then
+            if ph.alive and not ph.claimed and ph.distance <= phRange then
                 attack(bot, charId, ph, phId)
                 return true
             end

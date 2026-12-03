@@ -6,16 +6,16 @@
   <title>Linkshells — MimicXI</title>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:ital,wght@0,400;0,500;0,600;1,400&family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Archivo:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="styles.css">
   <link rel="stylesheet" href="bots.css">
   <script>window.MIMIC_API_BASE = "";</script>
+  <link rel="stylesheet" href="theme.css">
 </head>
 <body data-screen-label="Linkshells">
 
   <section class="page-hero">
     <div class="container">
-      <a class="back-link" href="bots.html">← All adventurers</a>
       <span class="eyebrow">The living world</span>
       <h1>Linkshells</h1>
       <p class="lede">Two kinds, and an adventurer can be in one of each. <strong>Endgame linkshells</strong> are HNM shells for adventurers with a main job at 70+: they take applications, recruit the jobs and roles they're short of, and run the endgame - Dynamis, HNMs, KSNMs - with a loot council (<a href="loot-priorities.html">loot priorities</a>). <strong>Social linkshells</strong> are circles of friends of any level: friends found them, newcomers join where they have a friend, and members who stop fitting in drift away. Linkshell mates party together first.</p>
@@ -24,6 +24,10 @@
 
   <section class="bots-shell">
     <div class="container">
+      <div id="live-endgame-wrap" hidden style="margin-bottom:28px">
+        <h2 class="section-label">Happening now — live endgame</h2>
+        <div id="live-endgame" aria-live="polite"></div>
+      </div>
       <h2 class="section-label">Endgame linkshells</h2>
       <div id="shells-endgame" class="ls-grid" aria-live="polite">
         <div class="bots-loading">Gathering the linkshells…</div>
@@ -56,12 +60,33 @@
       const REFRESH_MS = 60000;
 
       function card(ls) {
+        const ev = ls.live_event;
+        const sky = ls.sky_ready;
+        const badges = [];
+        if (ev) {
+          badges.push(`<span class="party-tag is-called">${B.esc(ev.name || "Event")} · ${B.esc(B.phaseLabel(ev.phase))}</span>`);
+        }
+        if (sky && sky.kirin_ready) {
+          badges.push(`<span class="party-tag is-hnm">Kirin Ready!</span>`);
+        } else if (sky && sky.gods && sky.gods.length) {
+          badges.push(`<span class="party-tag is-called">${B.esc(sky.gods.join(", "))} Ready</span>`);
+        } else if (sky && sky.seals_ready > 0) {
+          badges.push(`<span class="console-meta">Kirin ${sky.seals_ready}/4 seals</span>`);
+        }
+        const f = ls.flair || null;
         return `
           <a class="ls-card" href="linkshell.html?id=${ls.id}">
             <span class="ls-pearl" style="--ls-color:${B.esc(ls.color || "#6fb2e6")}"></span>
             <span class="ls-card-body">
-              <span class="ls-name" style="color:${B.esc(ls.color || "")}">${B.esc(ls.name)}</span>
+              <span class="ls-card-head">
+                <span class="ls-name" style="color:${B.esc(ls.color || "")}">${B.esc(ls.name)}</span>
+                ${f && f.vibe ? `<span class="ls-vibe">${B.esc(f.vibe)}</span>` : ""}
+              </span>
               <span class="ls-sub">${ls.leader ? `Led by ${B.esc(ls.leader.name)} · ` : ""}founded ${B.ago(ls.founded)}</span>
+              ${ls.raid_window ? `<span class="ls-sub" title="Raid hours - its members' evening (${B.esc(ls.raid_window.region)} crowd${ls.raid_window.offset ? `, ${B.esc(ls.raid_window.local_start)}-${B.esc(ls.raid_window.local_end)} their time` : ""})">Raids ${B.esc(ls.raid_window.start)}-${B.esc(ls.raid_window.end)} UK · ${B.esc(ls.raid_window.region)}</span>` : ""}
+              ${f && f.charter ? `<span class="ls-charter">${B.esc(f.charter)}</span>` : ""}
+              ${f && f.seeking ? `<span class="ls-seeking"><strong>Seeking:</strong> ${B.esc(f.seeking)}</span>` : ""}
+              ${badges.length ? `<span class="ls-sub" style="display:flex;flex-wrap:wrap;gap:6px;margin-top:4px">${badges.join("")}</span>` : ""}
               <span class="ls-stats">
                 <span><strong>${ls.members}</strong> member${ls.members === 1 ? "" : "s"}</span>
                 <span><span class="bot-presence ${ls.online ? "is-online" : ""}"></span>${ls.online} online</span>
@@ -71,14 +96,37 @@
           </a>`;
       }
 
+      function liveBoardHtml(endgame) {
+        const active = endgame.filter(ls => ls.live_event);
+        if (!active.length) return "";
+        return active.map(ls => `
+          <div class="ls-endgame" style="margin-bottom:12px">
+            <div class="ls-eg-row" style="margin-bottom:4px">
+              <a href="linkshell.html?id=${ls.id}" style="font-weight:600;color:${B.esc(ls.color || "")}">${B.esc(ls.name)}</a>
+              · <a class="console-meta" href="linkshell.html?id=${ls.id}&tab=loot">Events &amp; loot &rarr;</a>
+            </div>
+            ${B.liveEventHtml(ls.live_event, { compact: true })}
+          </div>`).join("");
+      }
+
       async function load() {
         const root = document.getElementById("shells");
         const eg   = document.getElementById("shells-endgame");
+        const liveWrap = document.getElementById("live-endgame-wrap");
+        const liveEl   = document.getElementById("live-endgame");
         try {
           const d = await B.getJson("/api/linkshells");
           const list = d.linkshells || [];
           const social  = list.filter(ls => ls.kind !== "endgame");
           const endgame = list.filter(ls => ls.kind === "endgame");
+          const liveHtml = liveBoardHtml(endgame);
+          if (liveHtml) {
+            liveWrap.hidden = false;
+            liveEl.innerHTML = liveHtml;
+          } else {
+            liveWrap.hidden = true;
+            liveEl.innerHTML = "";
+          }
           root.innerHTML = social.length ? social.map(card).join("")
             : `<p class="feed-empty">No linkshells yet. They form once adventurers have made a few friends.</p>`;
           eg.innerHTML = endgame.length ? endgame.map(card).join("")
@@ -86,6 +134,7 @@
         } catch (e) {
           root.innerHTML = `<div class="bots-loading">The linkshells are unavailable right now.</div>`;
           eg.innerHTML = "";
+          liveWrap.hidden = true;
         }
       }
 

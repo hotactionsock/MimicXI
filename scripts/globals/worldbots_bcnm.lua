@@ -32,10 +32,10 @@ end
 
 local LEADER_REST_SEC     = 60 * 60     -- after leading a run (seals to save up)
 local MEMBER_REST_SEC     = 25 * 60     -- after taking part in one
-local MAX_RUNS            = 18          -- bot runs at once, server-wide
-local BOT_AREAS_PER_ZONE  = 2           -- of a zone's 3 arenas: one always left for real players
+local MAX_RUNS            = 36          -- bot runs at once, server-wide
 local GATHER_YALMS        = 12          -- at the entrance: everyone within this of it
 local GATHER_TIMEOUT_SEC  = 60 * 60     -- the team never got together: call it off (a cross-map trek takes a while)
+local WAIT_TIMEOUT_SEC    = 15 * 60     -- gathered at the entrance waiting for a free arena: don't stall for 90 minutes
 local ENGAGE_RANGE        = 3
 local ARENA_STUCK_SEC     = 8           -- not moving this long while short of the target: put it next to it
 local ARENA_FAR_YALMS     = 90          -- inside the battlefield but this far from its monsters: not in the arena
@@ -69,12 +69,99 @@ bcnm.KS_ORBS =
 -----------------------------------
 local catalogue = nil
 
+-- ENMs (2026-11-27: "open up bots to ENMs now - if they have access to the
+-- zones via missions"): Promathia's key-item battlefields. Each needs its key
+-- item, for every member (used up on entry); a bot gets it as a player does
+-- from the quest NPC - simulated, ENM_KEY_COOLDOWN_SEC apart (retail's
+-- five days) - and only once its Promathia story reaches the area (the
+-- mission file whose completion opens it).
+local ENM_KEYS = nil -- built on first use (enum load order)
+local ENM_KEY_COOLDOWN_SEC = 5 * 24 * 3600
+local function enmKeys()
+    if ENM_KEYS == nil then
+        local ki = xi.ki or xi.keyItem or {}
+        ENM_KEYS = {}
+        local function add(name, opens)
+            if ki[name] then
+                ENM_KEYS[ki[name]] = opens
+            end
+        end
+        add('CENSER_OF_ABANDONMENT', '1_2_Below_the_Arks')       -- Spire of Holla
+        add('CENSER_OF_ANTIPATHY', '1_2_Below_the_Arks')         -- Spire of Dem
+        add('CENSER_OF_ANIMUS', '1_2_Below_the_Arks')            -- Spire of Mea
+        add('MONARCH_BEARD', '2_5_Ancient_Vows')                 -- Monarch Linn
+        add('ASTRAL_COVENANT', '3_5_Darkness_Named')             -- The Shrouded Maw (Test Your Mite)
+        add('CENSER_OF_ACRIMONY', '5_2_Desires_of_Emptiness')    -- Spire of Vahzl
+        add('SHAFT_2716_OPERATING_LEVER', '5_3_Three_Paths')     -- Mine Shaft #2716
+        add('MIASMA_FILTER', '5_3_Three_Paths')                  -- Boneyard Gully
+        add('ZEPHYR_FAN', '5_3_Three_Paths')                     -- Bearclaw Pinnacle
+    end
+    return ENM_KEYS
+end
+
+-- Its Promathia story reaches this ENM's area (the mission that opens it is done)?
+local function enmOpen(bot, entry)
+    local Q = xi.worldbots.quests
+    if Q == nil or Q.catalogue == nil then
+        return false
+    end
+    local file = enmKeys()[entry.keyItem]
+    for i, m in ipairs(Q.catalogue().lines.cop or {}) do
+        if m.file and string.find(m.file, file, 1, true) then
+            return math.max(0, bot:getCharVar('[WB]ML_cop')) >= i
+        end
+    end
+    return false
+end
+
+-- No road there (the Spires through Promyvion's memory flux, Monarch Linn
+-- through Riverne's displacements - none of it on the bots' routes): the trek
+-- is taken as done - the team is put at the entrance as the run starts, and
+-- back where each one was when it's over. Queued, and done after a zone's bot
+-- loop (bcnm.flushWarps from worldbots.lua): a bot moved in the middle of a
+-- tick leaves a freed handle behind (the 16:01 crash, 2026-11-27).
+bcnm._warps = bcnm._warps or {}
+local function queueWarp(charId, zoneId, x, y, z)
+    table.insert(bcnm._warps, { charId = charId, zoneId = zoneId, x = x, y = y, z = z })
+end
+
+function bcnm.flushWarps()
+    if #bcnm._warps == 0 or TeleportBotCharacter == nil then
+        return
+    end
+    local list = bcnm._warps
+    bcnm._warps = {}
+    for _, w in ipairs(list) do
+        if GetPlayerByID(w.charId) then
+            TeleportBotCharacter(w.charId, w.zoneId, w.x, w.y, w.z, math.random(0, 255))
+        end
+    end
+end
+
+-- Can it go in: the area open to it, and its key item in hand or due again.
+function bcnm.enmReady(bot, entry, now)
+    if not entry.enm or not enmOpen(bot, entry) then
+        return false
+    end
+    return bot:hasKeyItem(entry.keyItem) or now >= bot:getCharVar('[WB]EnmKey_' .. entry.keyItem) + ENM_KEY_COOLDOWN_SEC
+end
+
+-- Its key item, as from the quest NPC (and the cooldown from now).
+local function giveEnmKey(bot, entry, now)
+    if not bot:hasKeyItem(entry.keyItem) then
+        bot:addKeyItem(entry.keyItem)
+        bot:setCharVar('[WB]EnmKey_' .. entry.keyItem, now)
+    end
+end
+
 function bcnm.catalogue()
     if catalogue == nil then
         catalogue = {}
         for id, content in pairs(xi.battlefield.contents or {}) do
             local orb = content.requiredItems and content.requiredItems[1]
-            if orb and (bcnm.ORBS[orb] or bcnm.KS_ORBS[orb]) then
+            local key = content.requiredKeyItems and content.requiredKeyItems[1]
+            local enm = key ~= nil and enmKeys()[key] ~= nil
+            if (orb and (bcnm.ORBS[orb] or bcnm.KS_ORBS[orb])) or enm then
                 -- Drop chance of every item: weight / group total, per group.
                 local drops = {}
                 for _, group in ipairs(content.loot or {}) do
@@ -95,9 +182,11 @@ function bcnm.catalogue()
                     id       = id,
                     content  = content,
                     name     = content.name or string.lower(GetBattlefieldName and GetBattlefieldName(id) or tostring(id)),
-                    orb      = orb,
-                    seals    = bcnm.ORBS[orb] or 0,
-                    ks       = bcnm.KS_ORBS[orb] ~= nil,
+                    orb      = (not enm) and orb or nil,
+                    seals    = (not enm) and (bcnm.ORBS[orb] or 0) or 0,
+                    ks       = (not enm) and bcnm.KS_ORBS[orb] ~= nil or false,
+                    enm      = enm or nil,
+                    keyItem  = enm and key or nil,
                     zoneId   = content.zoneId,
                     levelCap = content.levelCap or 0,
                     size     = content.maxPlayers,
@@ -209,6 +298,7 @@ local function entrancePos(entry)
 
     return nil
 end
+bcnm.entrancePos = entrancePos
 
 -- The battlefield's monsters. getMobs lists the ones a fight sets up by mob
 -- id; fights set up by name (addEssentialMobs - Birds of a Feather's Macha
@@ -409,16 +499,141 @@ local function runCount()
     return n
 end
 
--- Arenas in this zone held by bot runs right now.
-local function botAreasIn(zoneId)
-    local n = 0
+-- Actual arena count per zone (mirrors onBattlefieldHandlerInitialize in battlefield.lua).
+local ONE_AREA_ZONES =
+{
+    [xi.zone.GHELSBA_OUTPOST]       = true,
+    [xi.zone.RIVERNE_SITE_B01]      = true,
+    [xi.zone.THE_GARDEN_OF_RUHMET]  = true,
+}
+
+local function zoneMaxAreas(zoneId)
+    if ONE_AREA_ZONES[zoneId] then
+        return 1
+    end
+    return 3
+end
+
+-- Mirrors CBattlefieldHandler::AllowsPerBcnmArenas(): strictly one active
+-- battlefield per physical arena room (areas 1..3) so two BCNMs never spawn
+-- on top of each other in the same physical arena.
+local function zoneAllowsPerBcnm(zoneId)
+    return false
+end
+
+local function conflictGroup(zoneId, entryId)
+    if not zoneAllowsPerBcnm(zoneId) or entryId == nil then
+        return 0
+    end
+    if entryId >= 5 and entryId <= 7 then
+        return 5
+    elseif entryId >= 70 and entryId <= 72 then
+        return 70
+    elseif entryId >= 101 and entryId <= 103 then
+        return 101
+    elseif entryId >= 194 and entryId <= 196 then
+        return 194
+    elseif entryId >= 517 and entryId <= 519 then
+        return 517
+    elseif entryId == 677 or entryId == 678 then
+        return 677
+    end
+    return entryId
+end
+
+-- True if any real player (non-bot, non-hidden GM) is currently in zoneId.
+local function realPlayersInZone(zoneId)
+    local zone = GetZone(zoneId)
+    for _, p in pairs(zone and zone:getPlayers() or {}) do
+        if not IsBotCharacter(p:getID()) and p:getCharVar('GMHidden') ~= 1 then
+            return true
+        end
+    end
+    return false
+end
+
+-- How many arenas bots may hold in this zone (for a conflict group):
+-- all physical arenas when no real player is present; reserve 1 when a real player is in the zone.
+local function botAreaCap(zoneId)
+    local maxA = zoneMaxAreas(zoneId)
+    if realPlayersInZone(zoneId) then
+        return maxA > 1 and (maxA - 1) or 0
+    end
+    return maxA
+end
+
+-- Arenas currently occupied by active bot runs for this zone / conflict group.
+local function botAreasIn(zoneId, entryId)
+    local grp = conflictGroup(zoneId, entryId)
+    local n   = 0
     for _, run in pairs(runs) do
         if run.entry.zoneId == zoneId and run.area then
-            n = n + 1
+            if grp == 0 or conflictGroup(zoneId, run.entry.id) == grp then
+                n = n + 1
+            end
         end
     end
 
     return n
+end
+
+-- Total bot demand (in-arena + travelling + orb-buying plans) for this zone / conflict group.
+local function botDemandFor(zoneId, entryId)
+    local grp = conflictGroup(zoneId, entryId)
+    local n   = 0
+    for _, run in pairs(runs) do
+        if run.entry.zoneId == zoneId then
+            if grp == 0 or conflictGroup(zoneId, run.entry.id) == grp then
+                n = n + 1
+            end
+        end
+    end
+    local cat = bcnm.catalogue()
+    for _, plan in pairs(plans) do
+        local e = cat[plan.entryId]
+        if e and e.zoneId == zoneId then
+            if grp == 0 or conflictGroup(zoneId, e.id) == grp then
+                n = n + 1
+            end
+        end
+    end
+    return n
+end
+
+-- Total runs + plans heading for or inside zoneId (across all fights, for gentle spread).
+local function zoneDemand(zoneId)
+    local n = 0
+    for _, run in pairs(runs) do
+        if run.entry.zoneId == zoneId then
+            n = n + 1
+        end
+    end
+    local cat = bcnm.catalogue()
+    for _, plan in pairs(plans) do
+        local e = cat[plan.entryId]
+        if e and e.zoneId == zoneId then
+            n = n + 1
+        end
+    end
+    return n
+end
+
+-- FIFO: is `run` the earliest gathered team waiting for an arena in its conflict group?
+local function isFirstWaiting(run)
+    local z   = run.entry.zoneId
+    local grp = conflictGroup(z, run.entry.id)
+    local myT = run.waitingSince or run.gatherSince or run.startedAt or 0
+    for _, other in pairs(runs) do
+        if
+            other ~= run and other.phase == 'travel' and other.waitingSince and
+            other.entry.zoneId == z and (grp == 0 or conflictGroup(z, other.entry.id) == grp)
+        then
+            if other.waitingSince < myT or (other.waitingSince == myT and other.leaderId < run.leaderId) then
+                return false
+            end
+        end
+    end
+    return true
 end
 
 -- Spectating: real players with GM rights online hear when a bot team goes
@@ -498,6 +713,9 @@ local function endRun(run, outcome, reason)
     end
 
     run.ended = true
+    for id, o in pairs(run.enmOrigin or {}) do
+        queueWarp(id, o.zoneId, o.x, o.y, o.z) -- (back from the trek: no road out either)
+    end
     for _, id in ipairs(run.members) do
         memberOf[id] = nil
         local state = xi.worldbots.internal.getState(id, GetSystemTime())
@@ -600,7 +818,34 @@ bcnm.sweep = sweep
 -- Starts a run: leaderId holds (or is given, by a GM) the orb; members (the
 -- leader first) are formed into a party and head for the battlefield.
 -- Returns the run, or nil + a reason.
+-- (A member with no road to the arena - Monarch Linn behind Riverne's
+-- displacements, the Spires behind Promyvion: the trek taken as done, at the
+-- entrance as the run starts and back after - 2026-11-28: Ancient Vows teams
+-- "travelled" for hours and were called off, holding their members.)
+local function trekIn(run, entry)
+    local at = entrancePos(entry)
+    if at == nil then
+        return
+    end
+    run.enmOrigin = run.enmOrigin or {}
+    for _, id in ipairs(run.members or {}) do
+        local m = GetPlayerByID(id)
+        if m and m:getZoneID() ~= entry.zoneId and GetBotRouteNextLine(m:getZoneID(), entry.zoneId, id) == nil then
+            run.enmOrigin[id] = { zoneId = m:getZoneID(), x = m:getXPos(), y = m:getYPos(), z = m:getZPos() }
+            queueWarp(id, entry.zoneId, at.x + math.random(-3, 3), at.y, at.z + math.random(-3, 3))
+        end
+    end
+end
+
 function bcnm.start(entry, memberIds, now, giveOrb, opts)
+    local run, why = bcnm.startRun(entry, memberIds, now, giveOrb, opts)
+    if run then
+        pcall(trekIn, run, entry)
+    end
+    return run, why
+end
+
+function bcnm.startRun(entry, memberIds, now, giveOrb, opts)
     opts = opts or {}
     if runCount() >= MAX_RUNS then
         return nil, 'too many bot battlefield runs at once'
@@ -732,7 +977,7 @@ function bcnm.start(entry, memberIds, now, giveOrb, opts)
     local why = ''
     if run.focus then
         why = string.format(', after %s (%s)', run.focus.name,
-            run.focus.why == 'learn' and 'to learn' or run.focus.why == 'wear' and 'to wear' or 'to sell')
+            run.focus.why == 'learn' and 'to learn' or run.focus.why == 'wear' and 'to wear' or run.focus.why == 'exp' and 'for the merits' or 'to sell')
     end
 
     note(run, 'bcnm_set_off', string.format('%s set off for %s with %d other%s to fight %s%s%s',
@@ -763,12 +1008,13 @@ local function enter(run, now)
         return false, 'the leader is gone'
     end
 
-    if botAreasIn(entry.zoneId) >= BOT_AREAS_PER_ZONE then
-        return false, nil -- wait: bots already hold their share of this zone's arenas
+    if botAreasIn(entry.zoneId, entry.id) >= botAreaCap(entry.zoneId) then
+        return false, nil -- wait: bots already hold their share of this arena group
     end
 
     local area, result
-    for tryArea = 1, 3 do
+    local maxA = zoneMaxAreas(entry.zoneId)
+    for tryArea = 1, maxA do
         result = leader:registerBattlefield(entry.id, tryArea, run.leaderId, entry.content)
         if result == xi.battlefield.returnCode.CUTSCENE then
             area = tryArea
@@ -1056,9 +1302,16 @@ function bcnm.step(bot, charId, state, now, zoneId)
         end
 
         if charId == run.leaderId and gathered(run, spot) then
-            local ok, reason = enter(run, now)
-            if not ok and reason then
-                endRun(run, 'abandoned', reason)
+            run.waitingSince = run.waitingSince or now
+            if isFirstWaiting(run) then
+                local ok, reason = enter(run, now)
+                if not ok and reason then
+                    endRun(run, 'abandoned', reason)
+                elseif not ok and now >= run.waitingSince + WAIT_TIMEOUT_SEC then
+                    endRun(run, 'abandoned', 'all arenas stayed busy too long')
+                end
+            elseif now >= run.waitingSince + WAIT_TIMEOUT_SEC then
+                endRun(run, 'abandoned', 'the queue at the entrance took too long')
             end
         elseif charId == run.leaderId and now >= run.gatherSince + GATHER_TIMEOUT_SEC then
             endRun(run, 'abandoned', 'the party never got together')
@@ -1415,6 +1668,7 @@ end
 -----------------------------------
 local CONSIDER_EVERY_SEC = 20 * 60 -- a bot looks at the fights at most this often
 local START_SPACING_SEC  = 15      -- server-wide: bots start a run at most this often
+local ENM_XP_PER_POINT   = 100     -- an ENM's EXP reward: this much is worth a point (3000: 30)
 local MIN_RUN_VALUE      = 12      -- worth at least this much (points, below) to organise one...
 local RUN_CHANCE_PER     = 150     -- ...and then a chance of value / this (5-40%): a good fight isn't the only thing to do
 local LEVEL_SPREAD       = 15      -- leads fights capped down to this many levels under it (loot still sells)
@@ -1502,6 +1756,14 @@ local function bfWish(charId, itemId, now)
 end
 
 local function itemWorth(charId, itemId, now)
+    -- Promyvion ENM Visions & Images are untradable placeholders; value them by the
+    -- actual gear / material Venessa trades them for in Ru'Lude Gardens.
+    if xi.worldbots.gear and xi.worldbots.gear.venessaRewards then
+        local rew = xi.worldbots.gear.venessaRewards()[itemId]
+        if rew and rew > 0 then
+            itemId = rew
+        end
+    end
     if bfWish(charId, itemId, now) then
         local gain = EvaluateBotGearItem(charId, itemId) or 0
         return math.max(BFWISH_POINTS, gain * GEAR_POINTS_PER * BFWISH_FACTOR), 'wish'
@@ -1529,14 +1791,18 @@ function bcnm.bestFight(bot, charId, now)
         if
             not entry.ks and
             level >= entry.levelCap and
-            level <= entry.levelCap + LEVEL_SPREAD and
-            (seals >= entry.seals or hasUsableOrb(bot, entry.orb)) and
-            botAreasIn(entry.zoneId) < BOT_AREAS_PER_ZONE
+            (entry.enm or level <= entry.levelCap + LEVEL_SPREAD) and -- (an ENM: any level over its cap - it levels them down, as players run them)
+            (entry.enm and bcnm.enmReady(bot, entry, now) or
+             (not entry.enm and (seals >= entry.seals or hasUsableOrb(bot, entry.orb)))) and
+            botDemandFor(entry.zoneId, entry.id) < botAreaCap(entry.zoneId)
         then
             local walk = 0
             if zoneId ~= entry.zoneId then
                 local route = GetBotRouteNextLine(zoneId, entry.zoneId, charId)
                 walk = route and route.walk
+                if walk == nil and entry.enm and entrancePos(entry) then
+                    walk = 0 -- (the trek: bcnm.flushWarps)
+                end
             end
 
             if walk then
@@ -1548,15 +1814,22 @@ function bcnm.bestFight(bot, charId, now)
                         focus, focusValue = { itemId = itemId, why = why }, chance * worth
                     end
                 end
-
-                -- Others already on it (running, or buying the orb): less appeal,
-                -- so bots spread over the fights rather than queue at one.
-                local crowd = planCount(entry.id)
-                for _, other in pairs(runs) do
-                    if other.entry.id == entry.id then
-                        crowd = crowd + 1
+                -- (an ENM's big EXP reward - what players ran them for: merits
+                -- at 75; most of the drops are Rare/Ex and worth nothing to sell)
+                local xp = entry.enm and entry.content and entry.content.grantXP or 0
+                if xp > 0 then
+                    local evMult = xi.worldbots.events and xi.worldbots.events.mod and xi.worldbots.events.mod('enmMult', 1.0) or 1.0
+                    local enmBoost = (bot:getMainLvl() >= 75 and 1.8 or (bot:getMainLvl() >= 50 and 1.5 or 1.0)) * evMult
+                    local xpWorth = (xp / ENM_XP_PER_POINT) * enmBoost
+                    value = value + xpWorth
+                    if xpWorth > focusValue then
+                        focus, focusValue = { itemId = 0, why = 'exp' }, xpWorth
                     end
                 end
+
+                -- Others already on this fight or in this zone: spread bots across
+                -- fights and zones rather than crowding one entrance.
+                local crowd = botDemandFor(entry.zoneId, entry.id) + zoneDemand(entry.zoneId) * 0.25
 
                 local score = value * bcnm.successChance(entry.id) * WALK_DECAY_PER_KM ^ (walk / 1000) * CROWD_FACTOR ^ crowd
                 if focus and (best == nil or score > best.score) then
@@ -1636,16 +1909,41 @@ function bcnm.consider(bot, charId, state, now)
     local entry = best.entry
     local team, changes = bcnm.assemble(entry, entry.size, entry.levelCap, charId)
     local need  = entry.size >= 6 and 5 or entry.size
+    if entry.enm then
+        -- (an ENM: everyone needs the area open and the key item - those who
+        -- can't come are left out)
+        local kept = {}
+        for _, id in ipairs(team) do
+            local m = GetPlayerByID(id)
+            if m and bcnm.enmReady(m, entry, now) then
+                table.insert(kept, id)
+            end
+        end
+        team = kept
+        need = math.min(need, 6)
+    end
     if #team < need then
         return false -- not enough free bots of the right level: another time (no seals spent)
     end
+    if entry.enm then
+        for _, id in ipairs(team) do
+            local m = GetPlayerByID(id)
+            if m then
+                giveEnmKey(m, entry, now)
+            end
+        end
+        xi.worldbots.log.event(bot, xi.worldbots.log.NOTABLE, 'bcnm', 'enm_keys',
+            string.format('%s got the %s and gathered %d for %s', bot:getName(),
+                (GetKeyItemName and GetKeyItemName(entry.keyItem)) or 'key item', #team, bcnm.title(entry.id)),
+            { battlefield = entry.id, key_item = entry.keyItem, members = #team })
+    end
 
-    best.focus.name = itemName(best.focus.itemId)
+    best.focus.name = best.focus.itemId == 0 and 'experience' or itemName(best.focus.itemId)
 
     -- No orb yet: to Shami for one first, alone - as a player would - and
     -- recruit once it's in hand. (A team sent ahead stood at Balga's Dais
     -- while its leader crossed the map from Windurst to Port Jeuno.)
-    if not hasUsableOrb(bot, entry.orb) then
+    if entry.orb and not hasUsableOrb(bot, entry.orb) then
         local shami = shamiPos()
         if shami == nil then
             return false
@@ -1664,7 +1962,7 @@ function bcnm.consider(bot, charId, state, now)
         return true
     end
 
-    local run = bcnm.start(entry, team, now, false, { focus = best.focus, auto = true, jobChanges = changes })
+    local run = bcnm.start(entry, team, now, false, { focus = best.focus, auto = true, jobChanges = changes, noOrb = entry.enm or nil })
     if run then
         bcnm._lastAutoStart = now
     end
@@ -1735,7 +2033,7 @@ function bcnm.planStep(bot, charId, state, now, zoneId)
     -- Orb in hand: the team. Not enough free right now: it keeps the orb and
     -- tries again at its next goal (consider: a usable orb counts as the seals).
     local team, changes = bcnm.assemble(entry, entry.size, entry.levelCap, charId)
-    if #team < (entry.size >= 6 and 5 or entry.size) or runCount() >= MAX_RUNS or botAreasIn(entry.zoneId) >= BOT_AREAS_PER_ZONE then
+    if #team < (entry.size >= 6 and 5 or entry.size) or runCount() >= MAX_RUNS or botDemandFor(entry.zoneId, entry.id) >= botAreaCap(entry.zoneId) then
         state.bcnmConsiderAt = now + 10 * 60
         return false
     end

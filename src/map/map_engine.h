@@ -107,6 +107,7 @@ private:
     Maybe<Scheduler::Token> botLogPruneToken_;
     Maybe<Scheduler::Token> botLoginToken_;
     Maybe<Scheduler::Token> botWatchToken_;
+    Maybe<Scheduler::Token> botStreamToken_;
     Maybe<Scheduler::Token> botConsoleToken_;
 
     std::unique_ptr<MapStatistics> mapStatistics_;

@@ -447,7 +447,11 @@ function warp.find(bot, state, now, zoneId, goalZoneId, crystals, hopsBetween, n
         if walkMode then
             -- Landing in the goal zone counts only on the goal spot's side of
             -- it (a party in a part of Quicksand Caves only a home point reaches).
-            local reach = state.goal and state.goal.reachSpot
+            -- Only apply reachSpot when targeting state.goal.zoneId itself — not
+            -- when warp.find is called for a WARP_ENTRY_ZONES intermediate (e.g.
+            -- Ru'Aun Gardens on the way to The Shrine of Ru'Avitau), otherwise
+            -- goal coordinates from one zone are tested against another zone's navmesh.
+            local reach = state.goal and state.goal.zoneId == goalZoneId and state.goal.reachSpot or nil
             if dest[5] == goalZoneId and reach and GetBotNavRoute then
                 local r = GetBotNavRoute(dest[5], dest[1], dest[2], dest[3], reach.x, reach.y, reach.z)
                 if r.route == nil and (r.fromIsland or 0) ~= 0 and r.fromIsland ~= r.toIsland then
@@ -528,18 +532,40 @@ function warp.find(bot, state, now, zoneId, goalZoneId, crystals, hopsBetween, n
         end
     end
 
-    -- Home point warps from the nearest crystal in the zone (city or field).
+    -- Home point warps from the nearest reachable crystal in the zone (city or field).
+    -- Multi-floor / split-island zones (Tavnazia, Uleguerand, Quicksand Caves, Ru'Aun)
+    -- have crystals on separate islands or heights: sort by 3D distance and pick the
+    -- first one reachable from where the bot stands.
     local here = posOf(bot)
-    local crystal, crystalDist = nil, math.huge
-    local allCrystals = xi.homepoint.inZone(zoneId)
+    local function dist3d(a, b)
+        local dx, dy, dz = a.x - b.x, (a.y or 0) - (b.y or 0), a.z - b.z
+        return math.sqrt(dx * dx + dy * dy + dz * dz)
+    end
+    local function canWalkTo(spot)
+        if GetBotNavRoute == nil then
+            return true
+        end
+        local r = GetBotNavRoute(zoneId, here.x, here.y, here.z, spot.x, spot.y, spot.z)
+        if r == nil then
+            return true
+        end
+        return r.route ~= nil or (r.fromIsland or 0) == 0 or (r.toIsland or 0) == 0 or r.fromIsland == r.toIsland
+    end
+
+    local allCrystals = {}
+    for _, spot in ipairs(xi.homepoint.inZone(zoneId)) do
+        table.insert(allCrystals, spot)
+    end
     for _, spot in ipairs(crystals or {}) do
         table.insert(allCrystals, spot)
     end
+    table.sort(allCrystals, function(a, b) return dist3d(here, a) < dist3d(here, b) end)
 
+    local crystal = nil
     for _, spot in ipairs(allCrystals) do
-        local dist = distance2d(here, spot)
-        if dist < crystalDist then
-            crystal, crystalDist = spot, dist
+        if canWalkTo(spot) then
+            crystal = spot
+            break
         end
     end
 
@@ -553,12 +579,18 @@ function warp.find(bot, state, now, zoneId, goalZoneId, crystals, hopsBetween, n
         end
     end
 
-    -- Survival guides: from the nearest one in the zone to any other zone's.
-    local guide, guideDist = nil, math.huge
+    -- Survival guides: from the nearest reachable one in the zone to any other zone's.
+    local allGuides = {}
     for _, spot in ipairs(guidesIn(zoneId)) do
-        local dist = distance2d(here, spot)
-        if dist < guideDist then
-            guide, guideDist = spot, dist
+        table.insert(allGuides, spot)
+    end
+    table.sort(allGuides, function(a, b) return dist3d(here, a) < dist3d(here, b) end)
+
+    local guide = nil
+    for _, spot in ipairs(allGuides) do
+        if canWalkTo(spot) then
+            guide = spot
+            break
         end
     end
 
@@ -598,25 +630,49 @@ function warp.find(bot, state, now, zoneId, goalZoneId, crystals, hopsBetween, n
         return bestOnward + HOME_TO_GUARD_YALMS
     end
 
+    -- Home, then a home point warp from the crystal right where the bot lands:
+    -- opens up Tavnazia, Riverne, Sky, and distant zones from any field zone
+    -- with no crystal or guide of its own.
+    local function viaHomePoint(homeZoneId, homePos)
+        if itemOnly or xi.homepoint == nil or xi.homepoint.indexNear == nil then
+            return math.huge
+        end
+        local hOrigin = xi.homepoint.indexNear(homeZoneId, homePos)
+        if hOrigin == nil then
+            return math.huge
+        end
+        local bestOnward = math.huge
+        local onRaid = xi.worldbots.endgame and xi.worldbots.endgame.inEvent and xi.worldbots.endgame.inEvent(bot:getID())
+        for _, option in ipairs(xi.homepoint.destinations(bot, hOrigin)) do
+            if not deadly(option.zoneId) and (onRaid or bot:getGil() >= option.cost) then
+                bestOnward = math.min(bestOnward, landingHops(option.dest))
+            end
+        end
+        return bestOnward + WARP_OVERHEAD_YALMS
+    end
+
     -- A warp item: home from right here, no walk to a crystal or guard.
     local kind, itemId = warpItem(bot, now)
     local home = kind and GetBotHomePoint and GetBotHomePoint(bot:getID())
     if home and home.zoneId and home.zoneId ~= zoneId and not deadly(home.zoneId) then
-        local dest = { home.x, home.y, home.z, 0, home.zoneId }
-        local direct = landingHops(dest)
+        local dest    = { home.x, home.y, home.z, 0, home.zoneId }
+        local direct  = landingHops(dest)
         local outpost = viaOutpost(home.zoneId)
-        local hops = math.min(direct, outpost)
+        local hpVia   = viaHomePoint(home.zoneId, home)
+        local hops    = math.min(direct, outpost, hpVia)
         if dbg then
-            dbg.item = string.format('%s home %d: direct %.0f, via outpost %.0f, to beat %.0f', kind, home.zoneId, direct, outpost, bestHops)
+            dbg.item = string.format('%s home %d: direct %.0f, via outpost %.0f, via hp %.0f, to beat %.0f',
+                kind, home.zoneId, direct, outpost, hpVia, bestHops)
         end
         -- Ahead of a paid warp that's no better: a ring or cudgel costs
         -- nothing (a scroll only when it clearly beats what else is here).
         if hops < bestHops or (kind ~= 'scroll' and best ~= nil and hops <= bestHops) then
-            best, bestHops = { kind = 'item', item = kind, itemId = itemId, dest = dest, cost = 0, at = here, viaOutpost = outpost < direct }, hops
+            best, bestHops = { kind = 'item', item = kind, itemId = itemId, dest = dest, cost = 0, at = here, viaOutpost = outpost < direct or hpVia < direct }, hops
         end
     end
 
-    if best and bot:getGil() < best.cost then
+    local onRaid = xi.worldbots.endgame and xi.worldbots.endgame.inEvent and xi.worldbots.endgame.inEvent(bot:getID())
+    if best and not onRaid and bot:getGil() < best.cost then
         return nil
     end
 
@@ -628,17 +684,104 @@ function warp.itemReady(bot, now)
     return warpItem(bot, now) ~= nil
 end
 
+-- Bring gathered party / alliance companions along when a leader takes a shared
+-- warp (home point, survival guide, outpost) so the group never shatters mid-trip.
+-- Queued onto bcnm._warps (flushed after the zone tick) to avoid invalidating
+-- another bot's handle mid-loop.
+local GROUP_WARP_YALMS = 40
+
+local function bringGroupAlong(bot, charId, plan)
+    if plan.kind == 'item' or xi.worldbots.bcnm == nil or xi.worldbots.bcnm._warps == nil then
+        return
+    end
+    local zoneId = bot:getZoneID()
+    local here   = posOf(bot)
+    local dest   = plan.dest
+
+    -- Collect companions: same party (if we lead it) + any endgame alliance members
+    -- following us as organiser.
+    local companions = {}
+    local seen = { [charId] = true }
+
+    local engine = GetBotParty and GetBotParty(charId)
+    local isPartyLeader = false
+    if engine then
+        for _, m in ipairs(engine) do
+            if m.charId == charId and m.isLeader then
+                isPartyLeader = true
+                break
+            end
+        end
+        if isPartyLeader then
+            for _, m in ipairs(engine) do
+                if not seen[m.charId] then
+                    seen[m.charId] = true
+                    table.insert(companions, m.charId)
+                end
+            end
+        end
+    end
+
+    local eg = xi.worldbots.endgame
+    if eg and eg.active then
+        for _, ev in pairs(eg.active) do
+            if ev.departed and ev.organiser == charId and ev.members then
+                for mid in pairs(ev.members) do
+                    if not seen[mid] then
+                        seen[mid] = true
+                        table.insert(companions, mid)
+                    end
+                end
+            end
+        end
+    end
+
+    if #companions == 0 then
+        return
+    end
+
+    for _, cid in ipairs(companions) do
+        local mate = GetPlayerByID(cid)
+        if
+            mate and IsBotCharacter(cid) and not mate:isDead() and not mate:isEngaged() and
+            mate:getZoneID() == zoneId and distance2d(posOf(mate), here) <= GROUP_WARP_YALMS
+        then
+            if plan.cost > 0 and mate:getGil() >= plan.cost then
+                mate:delGil(plan.cost)
+            end
+            local st = xi.worldbots.internal and xi.worldbots.internal.peekState and xi.worldbots.internal.peekState(cid)
+            if st then
+                st.travel, st.walk = nil, nil
+                if st.goal then
+                    st.goal.warpsTaken = st.goal.warpsTaken or {}
+                    st.goal.warpsTaken[dest[5]] = true
+                end
+            end
+            table.insert(xi.worldbots.bcnm._warps, {
+                charId = cid,
+                zoneId = dest[5],
+                x      = dest[1] + (math.random() * 2 - 1),
+                y      = dest[2],
+                z      = dest[3] + (math.random() * 2 - 1),
+            })
+        end
+    end
+end
+
 -- At the guard or crystal: pay and go. True if the bot warped (the entity is
 -- gone - don't touch it).
 function warp.take(bot, charId, state, now, plan)
+    local tooFar = plan ~= nil and distance2d(posOf(bot), plan.at) > 8
+    local onRaid = xi.worldbots.endgame and xi.worldbots.endgame.inEvent and xi.worldbots.endgame.inEvent(charId)
     if
         plan == nil or
-        distance2d(posOf(bot), plan.at) > 8 or
-        bot:getGil() < plan.cost
+        tooFar or
+        (not onRaid and bot:getGil() < plan.cost)
     then
         state.warpRetryAt = now + WARP_RETRY_SEC
-        -- Couldn't get to it (or pay): not that landing again on this trip.
-        if plan and plan.dest and state.goal then
+        -- Only rule out the destination if we couldn't afford it, NOT when we simply
+        -- failed to walk to the origin crystal/guide.
+        if plan and plan.dest and state.goal and not tooFar then
             state.goal.warpsTaken = state.goal.warpsTaken or {}
             state.goal.warpsTaken[plan.dest[5]] = true
         end
@@ -677,7 +820,17 @@ function warp.take(bot, charId, state, now, plan)
     end
 
     if plan.cost > 0 then
-        bot:delGil(plan.cost)
+        local selfPay = math.min(bot:getGil(), plan.cost)
+        local shortfall = plan.cost - selfPay
+        if shortfall > 0 and onRaid and xi.worldbots.endgame and xi.worldbots.endgame.eventOf and xi.worldbots.lsbank and xi.worldbots.lsbank.fundRaidExpense then
+            local ev = xi.worldbots.endgame.eventOf(charId)
+            if ev and ev.lsId then
+                xi.worldbots.lsbank.fundRaidExpense(ev.lsId, bot, shortfall, 'raid travel')
+            end
+        end
+        if selfPay > 0 then
+            bot:delGil(selfPay)
+        end
     end
 
     xi.worldbots.log.event(bot, xi.worldbots.log.NOTABLE, 'travel', 'warp',
@@ -691,6 +844,8 @@ function warp.take(bot, charId, state, now, plan)
         state.goal.warpsTaken = state.goal.warpsTaken or {}
         state.goal.warpsTaken[dest[5]] = true
     end
+
+    bringGroupAlong(bot, charId, plan)
 
     if TeleportBotCharacter(charId, dest[5], dest[1], dest[2], dest[3], dest[4]) == nil then
         state.warpRetryAt = now + WARP_RETRY_SEC
