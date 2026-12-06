@@ -358,6 +358,7 @@ def find(cur, mob_id):
 
 # ---------------------------------------------------------------- every source (the gear planner)
 _sources = None
+_source_mobs = None  # the mobs source_items read (search.py's monsters: read once, not twice)
 
 
 def _battlefield_loot(item_ids):
@@ -399,13 +400,14 @@ def source_items(cur):
     everywhere gear comes from, for the gear planner - the huntable mobs of
     all_items plus scripted NMs and battlefield crates (orb fights, KSNMs).
     Voidwalker NMs stay out (_voidwalker_mobs)."""
-    global _sources
+    global _sources, _source_mobs
     with _lock:
         if _sources is not None:
             return _sources
     cur.execute('SELECT zoneid, name FROM zone_settings')
     zone_ids = {(name or '').lower(): zid for zid, name in cur.fetchall()}
     mobs = _build(zone_ids, want_all=True, scripted=True)
+    _source_mobs = mobs
     names = sorted({item for e in mobs for item, _ in e['drops']})
     ids = {}
     for i in range(0, len(names), 500):

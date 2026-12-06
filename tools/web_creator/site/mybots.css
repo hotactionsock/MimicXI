@@ -172,3 +172,32 @@
 .mb-ls-inv li { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
 .mb-ls-inv li > span { display: flex; gap: 6px; flex-shrink: 0; }
 .mb-buy-note { font-size: .8rem; margin: 0; }
+
+/* Player linkshells: the founder's controls (officers, recruitment, applications) */
+.mb-ls-card.is-wide { grid-column: 1 / -1; }
+.mb-ls-cols { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.2fr); gap: 24px; }
+.mb-ls-cols > div { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+.mb-ls-sub { margin: 4px 0 0; font-size: 11px; letter-spacing: .14em; text-transform: uppercase; color: var(--ink-soft); display: flex; gap: 8px; align-items: baseline; }
+.mb-ls-more { margin-left: auto; text-transform: none; letter-spacing: 0; font-size: .8rem; }
+.mb-ls-btns { display: flex; gap: 6px; flex-shrink: 0; }
+.mb-ls-ctl { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 8px 14px; align-items: center; font-size: .88rem; }
+.mb-ls-ctl > label { color: var(--ink-soft); }
+.mb-ls-ctl > p { grid-column: 2; margin: -4px 0 2px; font-size: .8rem; }
+.mb-seg { display: inline-flex; flex-wrap: wrap; border: 1px solid var(--line); width: max-content; max-width: 100%; }
+.mb-seg button { background: none; border: 0; border-right: 1px solid var(--line); color: var(--ink-soft); padding: 5px 11px; font: inherit; font-size: .82rem; cursor: pointer; }
+.mb-seg button:last-child { border-right: 0; }
+.mb-seg button:hover { color: #fff; }
+.mb-seg button.is-on { background: color-mix(in srgb, #F07A6A 22%, transparent); color: #fff; }
+.mb-ls-score { font-size: .78rem; font-family: var(--mono); }
+.mb-ls-score.is-ok { color: #8fd18f; }
+.mb-ls-score.is-low { color: #e0a868; }
+.mb-ls-apps li { border-top: 1px solid var(--line-soft); padding-top: 6px; }
+.mb-ls-dec li { font-size: .82rem; }
+@media (max-width: 760px) {
+  .mb-ls-cols { grid-template-columns: 1fr; }
+  .mb-ls-ctl { grid-template-columns: 1fr; }
+  .mb-ls-ctl > p { grid-column: 1; }
+}
+.mb-ls-members li { flex-wrap: wrap; }
+.mb-ls-members li > .mb-ls-btns { margin-left: auto; }
+.mb-ls-disband { white-space: nowrap; }

@@ -50,13 +50,22 @@
 --              and whether the shell needs its role; never one where
 --              someone can't stand it, nor one that turned it down lately
 --   review   - the leader or an officer online takes the applications in
---              turn: turned down if the reviewer distrusts it, someone
---              inside can't stand it, the shell is full, or it has plenty
---              of that role and the applicant is no star (talent); else in.
+--              turn: turned down outright if the reviewer distrusts it,
+--              someone inside can't stand it or the shell is full; else it
+--              is appraised (linkshell.appraise, asked for 2026-12-03) -
+--              its jobs at 75 (more for roles the shell is short of), its
+--              record (HNM victories, any shell - WB_EGW_), its gear and
+--              standing, its temperament and what it expects in loot, and
+--              how it gels with the members (the leader and officers count
+--              far more) - and gets in if the total clears the shell's bar
+--              (higher for a stronger shell, lower for a role it needs).
+--              Scores are kept for the website (WB_LSAPS_ / WB_LSAPG_).
 --              An application nobody looks at in EG_APP_EXPIRE_SEC lapses
---   recruit  - officers and the leader also invite eligible bots that fill
---              a role it's short of, and court stars - poaching them from a
---              clearly weaker endgame shell, as social shells do
+--   recruit  - nobody joins an endgame shell without applying: officers and
+--              the leader court eligible bots that fill a role it's short
+--              of, and stars - even from a clearly weaker endgame shell -
+--              who then apply (WB_LSAPC_ = who courted them; a courted
+--              bot from another shell moves over if it gets in)
 --   leaving, kicking, officers - as social shells (leaving less readily:
 --              an endgame shell is a commitment); a leader who leaves hands
 --              over to the most ambitious officer
@@ -113,6 +122,16 @@
 --               and joins as a member (no probation). The founder's bot is
 --               locked as leader; if it is taken out, the shell breaks up.
 -- Everyone else lives there as in any other shell.
+-- The founding sponsor runs it from the website (asked for 2026-12-03):
+--   officers - picked by the sponsor (playerOfficer); nobody is promoted on
+--              its own
+--   WB_LS_<id>_CFG  endgame settings, written by the website (player_ls.py):
+--              apps (0 officers decide, 1 the sponsor decides, 2 closed)
+--              + 4 * recruiting off + 8 * roles wanted (bits: tank 1,
+--              healer 2, support 4, damage 8; none = any)
+--              + 128 * standards (0 normal, 1 relaxed, 2 strict: the bar -/+ 10)
+--   With the sponsor deciding, applications wait up to a day (at most
+--   APP_MANUAL_MAX at once) for playerDecide.
 -----------------------------------
 xi = xi or {}
 xi.worldbots = xi.worldbots or {}
@@ -221,6 +240,19 @@ local EG_DISTRUST       = -30   -- the reviewer feels this badly about it: no
 local EG_STAR           = 0.5   -- talent at which a shell takes it whatever its role
 local EG_INVITE_CHANCE  = 0.3   -- per check, a shell's staff invite someone (times the inviter's ambition, at least half)
 local EG_LEAVE_FACTOR   = 0.5   -- leaving an endgame shell: this times as likely
+-- Appraising an application (linkshell.appraise): each part 0..100, weighted.
+local EG_WEIGHTS = { coverage = 0.25, history = 0.15, power = 0.2, personality = 0.15, gel = 0.25 }
+local EG_BAR_BASE     = 45    -- the total an application needs...
+local EG_BAR_PRESTIGE = 25    -- ...plus this times the shell's prestige (0..1)
+local EG_BAR_NEED     = 8     -- ...less this when it needs the role (more when it has plenty)
+local EG_WINS_FULL    = 10    -- HNM victories for a full record
+local EG_COURTED_GEL  = 10    -- courted by the leader or an officer: this much warmer
+local EG_GEL_WEIGHT   = { leader = 6, officer = 3, member = 1 }
+-- Player linkshells' settings (WB_LS_<id>_CFG - see the header).
+local ROLE_BITS             = { tank = 1, healer = 2, support = 4, damage = 8 }
+local STANDARDS_SHIFT       = { [0] = 0, [1] = -10, [2] = 10 }
+local APP_MANUAL_EXPIRE_SEC = 24 * 3600
+local APP_MANUAL_MAX        = 12
 
 -- Word lists for names. Must match tools/web_creator/linkshells.py.
 -- Multi-pattern, season-seeded linkshell name pools (each <= 20 ASCII letters).
@@ -515,7 +547,8 @@ local function load()
     for _, b in ipairs(GetBotList() or {}) do
         local id = GetServerVariable('WB_LSAP_' .. b.charId)
         if id > 0 then
-            if reg.shells[id] and reg.of.endgame[b.charId] == nil then
+            if reg.shells[id] and (reg.of.endgame[b.charId] == nil or
+                (reg.of.endgame[b.charId] ~= id and GetServerVariable('WB_LSAPC_' .. b.charId) > 0)) then
                 linkshell._apps[id] = linkshell._apps[id] or {}
                 linkshell._apps[id][b.charId] = GetServerVariable('WB_LSAPT_' .. b.charId)
             else
@@ -905,6 +938,40 @@ local function locked(charId, shell)
     return shell ~= nil and GetCharVar(charId, K[shell.kind].lock) == shell.id
 end
 
+-- A player linkshell's founding account and settings (re-read every check).
+local function refreshPlayer(shell)
+    shell.player = GetServerVariable('WB_LS_' .. shell.id .. '_PL')
+    local cfg = shell.player ~= 0 and GetServerVariable('WB_LS_' .. shell.id .. '_CFG') or 0
+    shell.cfg =
+    {
+        apps       = cfg % 4,
+        recruitOff = math.floor(cfg / 4) % 2 == 1,
+        roles      = math.floor(cfg / 8) % 16,
+        barShift   = STANDARDS_SHIFT[math.floor(cfg / 128) % 4] or 0,
+    }
+end
+
+local function cfgOf(shell)
+    if shell.cfg == nil then
+        refreshPlayer(shell)
+    end
+    return shell.cfg
+end
+
+-- Is this role one the shell's sponsor wants? (no roles picked: any)
+local function wantsRole(shell, role)
+    local roles = cfgOf(shell).roles
+    return roles == 0 or (ROLE_BITS[role] ~= nil and math.floor(roles / ROLE_BITS[role]) % 2 == 1)
+end
+
+local function appCount(shell)
+    local n = 0
+    for _ in pairs(linkshell._apps[shell.id] or {}) do
+        n = n + 1
+    end
+    return n
+end
+
 linkshell.locked = function(charId, kind)
     kind = kind == linkshell.ENDGAME and linkshell.ENDGAME or linkshell.SOCIAL
     local shell = load().shells[reg.of[kind][charId] or 0]
@@ -918,6 +985,14 @@ local function clearApplication(charId)
     end
     if GetServerVariable('WB_LSAP_' .. charId) ~= 0 then
         SetServerVariable('WB_LSAP_' .. charId, 0)
+    end
+    if GetServerVariable('WB_LSAPC_' .. charId) ~= 0 then
+        SetServerVariable('WB_LSAPC_' .. charId, 0)
+    end
+    for _, v in ipairs({ 'WB_LSAPN_', 'WB_LSAPJ_' }) do
+        if GetServerVariable(v .. charId) ~= 0 then
+            SetServerVariable(v .. charId, 0)
+        end
     end
 end
 
@@ -1504,6 +1579,9 @@ end
 -- officers), then - while it has fewer than officerTarget - the member the
 -- leader likes most (the leader must be online: its feelings are read off it).
 local function promote(shell)
+    if (cfgOf(shell) and shell.player or 0) ~= 0 then
+        return -- (a player linkshell: its sponsor picks the officers - playerOfficer)
+    end
     local name = linkshell.name(shell.id)
     if next(shell.officers) == nil then
         for charId, joinedAt in pairs(shell.members) do
@@ -1744,6 +1822,22 @@ local function roleNeed(shell, role)
     return (EG_ROLE_SHARE[role] or 0.25) * size - have
 end
 
+-- What an endgame shell is short of, for the website's "Seeking" line
+-- (linkshells.py): WB_LS_<id>_NEED = per role (tank, healer, support,
+-- damage) its roleNeed rounded and clamped to -9..9, plus 10, in base 20.
+local NEED_ROLES = { 'tank', 'healer', 'support', 'damage' }
+local function publishNeeds(shell)
+    local packed, mult = 0, 1
+    for _, role in ipairs(NEED_ROLES) do
+        local n = math.max(-9, math.min(9, math.floor(roleNeed(shell, role) + 0.5)))
+        packed = packed + (n + 10) * mult
+        mult = mult * 20
+    end
+    if GetServerVariable('WB_LS_' .. shell.id .. '_NEED') ~= packed then
+        SetServerVariable('WB_LS_' .. shell.id .. '_NEED', packed)
+    end
+end
+
 -- Most-needed non-DD role across open endgame shells (prefers shells in charId's raid timezone).
 function linkshell.shortRoleFor(charId)
     local tz = xi.worldbots.tz
@@ -1876,11 +1970,185 @@ local function egFounding(entry, free, now)
     return true
 end
 
+-- Appraises an application to an endgame shell (an online bot): each part
+-- 0..100 - coverage (jobs at 75, roles it's short of), history (HNM
+-- victories in any shell), power (gear for its level, and standing), and
+-- personality (temperament, and what it expects in loot), gel (how it gets
+-- on with them - the leader and officers weigh most) - the weighted total,
+-- the bar it has to clear, and the weakest part's reason.
+local REASONS =
+{
+    coverage    = 'not enough jobs at 75',
+    history     = 'no record of HNM victories',
+    power       = 'their gear is not up to it',
+    personality = 'their temperament does not fit',
+    gel         = 'they do not gel with the leadership',
+}
+function linkshell.appraise(shell, charId, courtedBy)
+    local bot = GetPlayerByID(charId)
+    local R   = xi.worldbots.relations
+    local J   = xi.worldbots.jobs
+    local a   = {}
+
+    -- Coverage: jobs at 75 (EG_LEVEL+ counts a little), a role it's short of.
+    local info = GetBotJobInfo and GetBotJobInfo(charId)
+    local at75, near, fills = 0, 0, false
+    for jid, lv in pairs(info and info.levels or {}) do
+        if jid > 0 and lv >= 75 then
+            at75 = at75 + 1
+            if J and roleNeed(shell, J.roleOf(jid)) > 0 and J.roleOf(jid) ~= 'damage' then
+                fills = true
+            end
+        elseif jid > 0 and lv >= EG_LEVEL then
+            near = near + 1
+        end
+    end
+    local cov = ({ [0] = 15, 45, 70, 85 })[at75] or 100
+    a.coverage = math.min(100, cov + math.min(10, near * 5) + (fills and 15 or 0))
+    a.at75 = at75
+
+    -- History: HNM victories, in any linkshell (WB_EGW_, counted since
+    -- 2026-12-03 - worldbots_endgame.lua), and before that what it has to
+    -- show: HNM items won in a loot council, LS events attended.
+    local wins = GetServerVariable('WB_EGW_' .. charId)
+    local record = wins + 2 * (bot and bot:getCharVar('[WB]HnmLoot') or 0) + 0.3 * GetServerVariable('WB_LSA_' .. charId)
+    a.history = math.floor(30 + 70 * math.min(1, record / EG_WINS_FULL))
+    a.wins = wins
+
+    -- Power: how up to date its gear is for its level, and its standing.
+    local ready = GetBotGearReadiness and (GetBotGearReadiness(charId).score or 0) or 0.5
+    a.power = math.floor(100 * math.max(0, math.min(1, 0.75 * ready + 0.25 * talent(charId))))
+
+    -- Personality: driven and loyal, not reckless; one who expects HNM gear
+    -- quickly (greedy, chasing it on its wishlist) is harder to keep happy
+    -- under a loot council. And a temperament like the leader's.
+    local trait = function(b, k) return R.trait(b, k) end
+    local W = xi.worldbots.wishes
+    local chasing = W and W.wantsHnm and W.wantsHnm(bot) and 1 or 0.5
+    local expects = trait(bot, 'greedy') * chasing
+    local leader = GetPlayerByID(shell.leader)
+    local alike = leader and (1 - math.abs(trait(bot, 'competitive') - trait(leader, 'competitive'))) or 0.5
+    local p = 0.3 * trait(bot, 'competitive') + 0.25 * trait(bot, 'loyal') + 0.15 * (1 - trait(bot, 'reckless')) +
+        0.3 * alike - 0.35 * expects
+    a.personality = math.floor(100 * math.max(0, math.min(1, p + 0.2)))
+    a.expects = expects >= 0.5
+
+    -- Gel: how they get on - both sides when the member is online, its own
+    -- feelings otherwise; the leader and officers weigh most.
+    local sum, weight = 0, 0
+    for otherId in pairs(shell.members) do
+        if otherId ~= charId then
+            local w = otherId == shell.leader and EG_GEL_WEIGHT.leader or (shell.officers[otherId] and EG_GEL_WEIGHT.officer or EG_GEL_WEIGHT.member)
+            local feel = GetPlayerByID(otherId) and R.mutual(charId, otherId) or R.affinity(bot, otherId)
+            sum, weight = sum + w * feel, weight + w
+        end
+    end
+    local gel = weight > 0 and sum / weight or 0 -- (-100..100)
+    a.gel = math.floor(math.max(0, math.min(100, 50 + gel / 2 + (courtedBy and courtedBy > 0 and EG_COURTED_GEL or 0))))
+
+    local total = 0
+    for k, w in pairs(EG_WEIGHTS) do
+        total = total + w * a[k]
+    end
+    a.total = math.floor(total + 0.5)
+
+    local need = roleNeed(shell, roleOf(charId))
+    a.need = need > 0 and 1 or (need <= -2 and -1 or 0) -- (short of the role / about right / plenty)
+    a.role = roleOf(charId)
+
+    -- The job it applies to play: its main at EG_LEVEL+ in that role (the
+    -- highest), else its highest main - what the shell would field it on.
+    local bestJob, bestLv, anyJob, anyLv = 0, 0, 0, 0
+    local packed = GetServerVariable('WB_MAINS_' .. charId)
+    while packed > 0 do
+        local jid = packed % 32
+        packed = math.floor(packed / 32)
+        local lv = info and info.levels and info.levels[jid] or 0
+        if jid > 0 and lv >= EG_LEVEL then
+            if J and J.roleOf(jid) == a.role and lv > bestLv then
+                bestJob, bestLv = jid, lv
+            end
+            if lv > anyLv then
+                anyJob, anyLv = jid, lv
+            end
+        end
+    end
+    a.job, a.jobLevel = bestJob > 0 and bestJob or anyJob, bestJob > 0 and bestLv or anyLv
+    a.bar = math.floor(EG_BAR_BASE + EG_BAR_PRESTIGE * prestige(shell) - EG_BAR_NEED * a.need + cfgOf(shell).barShift)
+    a.bar = math.max(0, math.min(100, a.bar))
+
+    -- (the part that cost it most, by its weight)
+    local weakest, low = 'gel', -math.huge
+    for k, w in pairs(EG_WEIGHTS) do
+        if w * (100 - a[k]) > low then
+            weakest, low = k, w * (100 - a[k])
+        end
+    end
+    a.weakest = weakest
+    a.reason = weakest == 'personality' and a.expects and 'they expect too much of the loot' or REASONS[weakest]
+    return a
+end
+
+-- Keeps an appraisal for the website (linkshells.py _applicants).
+local function storeAppraisal(charId, a)
+    SetServerVariable('WB_LSAPS_' .. charId, a.coverage + 101 * a.history + 101 * 101 * a.power + 101 * 101 * 101 * a.personality)
+    SetServerVariable('WB_LSAPG_' .. charId, a.gel + 101 * a.total + 101 * 101 * a.bar)
+    SetServerVariable('WB_LSAPN_' .. charId, a.need + 2) -- (1 plenty, 2 about right, 3 short of its role)
+    SetServerVariable('WB_LSAPJ_' .. charId, a.job + 32 * a.jobLevel) -- the job it applies to play: id + 32 * level
+end
+
+-- Into a log entry's data (flat: the log keeps no nested tables).
+local function appraisalData(data, a)
+    data.s_cov, data.s_his, data.s_pow, data.s_per, data.s_gel = a.coverage, a.history, a.power, a.personality, a.gel
+    data.s_total, data.s_bar, data.s_need = a.total, a.bar, a.need
+    data.role = data.role or a.role
+    data.s_job, data.s_jlv = a.job, a.jobLevel
+    return data
+end
+
+-- Puts in an application (courtedBy: the leader or officer who asked it to).
+local function applyTo(shell, charId, now, courtedBy)
+    linkshell._apps[shell.id] = linkshell._apps[shell.id] or {}
+    linkshell._apps[shell.id][charId] = now
+    SetServerVariable('WB_LSAP_' .. charId, shell.id)
+    SetServerVariable('WB_LSAPT_' .. charId, now)
+    SetServerVariable('WB_LSAPC_' .. charId, courtedBy or 0)
+    storeAppraisal(charId, linkshell.appraise(shell, charId, courtedBy))
+    local name = linkshell.name(shell.id)
+    local text = courtedBy and courtedBy > 0
+        and string.format('%s applied to join %s %s at %s\'s urging', nameOf(charId), K.endgame.label, name, nameOf(courtedBy))
+        or string.format('%s applied to join %s %s', nameOf(charId), K.endgame.label, name)
+    logFor(charId, 'applied', text, { linkshell = shell.id, name = name, kind = linkshell.ENDGAME, role = roleOf(charId), courted_by = courtedBy })
+end
+
+-- Does the shell raid in its hours? (worldbots_tz.lua: the same region -
+-- EU, NA, JP; a bot elsewhere, a shell within 4 hours of it.) Bots only
+-- apply to, and are only courted by, shells in their hours (asked for
+-- 2026-12-03: applications all round the world, turned down for never
+-- being on when the shell raids).
+local function sameHours(charId, shellId)
+    local tz = xi.worldbots.tz
+    if not (tz and tz.of and tz.region and tz.ofLinkshell) then
+        return true
+    end
+    local mine, theirs = tz.of(charId), tz.ofLinkshell(shellId)
+    if tz.region(mine) ~= 'other' then
+        return tz.region(mine) == tz.region(theirs)
+    end
+    local gap = math.abs(mine - theirs) % 24
+    return math.min(gap, 24 - gap) <= 4
+end
+linkshell.sameHours = sameHours
+
 -- How an eligible bot rates an endgame shell it could apply to (nil = it won't).
 local function rateShell(entry, shell, now)
     if
         isTesterShell(shell.id) or
+        not sameHours(entry.charId, shell.id) or
         memberCount(shell) >= EG_SIZE_CAP or
+        cfgOf(shell).apps == 2 or
+        (cfgOf(shell).apps == 1 and appCount(shell) >= APP_MANUAL_MAX) or
+        not wantsRole(shell, roleOf(entry.charId)) or
         (linkshell._apps[shell.id] and linkshell._apps[shell.id][entry.charId]) or
         (linkshell._rejected[entry.charId .. '_' .. shell.id] or 0) > now
     then
@@ -1906,12 +2174,7 @@ local function rateShell(entry, shell, now)
     local need     = roleNeed(shell, roleOf(entry.charId))
     -- (its hours: a shell that raids in its evening, not its small hours -
     -- worldbots_tz.lua; so shells settle into NA, JP and EU crowds)
-    local tz = xi.worldbots.tz
-    local hours = 0
-    if tz and tz.of and tz.ofLinkshell then
-        hours = tz.region(tz.of(entry.charId)) == tz.region(tz.ofLinkshell(shell.id)) and 30 or -20
-    end
-    return prestige(shell) * (40 + 60 * ambition) + friends * 15 + math.max(-2, math.min(3, need)) * 8 + hours
+    return prestige(shell) * (40 + 60 * ambition) + friends * 15 + math.max(-2, math.min(3, need)) * 8
 end
 
 local function egApply(entry, now)
@@ -1943,22 +2206,19 @@ local function egApply(entry, now)
         return false
     end
 
-    linkshell._apps[best.id] = linkshell._apps[best.id] or {}
-    linkshell._apps[best.id][entry.charId] = now
-    SetServerVariable('WB_LSAP_' .. entry.charId, best.id)
-    SetServerVariable('WB_LSAPT_' .. entry.charId, now)
-    local name = linkshell.name(best.id)
-    logFor(entry.charId, 'applied', string.format('%s applied to join %s %s', nameOf(entry.charId), K.endgame.label, name),
-        { linkshell = best.id, name = name, kind = linkshell.ENDGAME, role = roleOf(entry.charId) })
+    applyTo(best, entry.charId, now)
     return true
 end
 
-local function turnDown(shell, charId, reviewerId, why, now)
+local function turnDown(shell, charId, reviewerId, why, now, a)
     clearApplication(charId)
     linkshell._rejected[charId .. '_' .. shell.id] = now + EG_REJECT_SEC
     local name = linkshell.name(shell.id)
-    logFor(charId, 'rejected', string.format("%s's application to %s was turned down (%s)", nameOf(charId), name, why),
-        { linkshell = shell.id, name = name, kind = linkshell.ENDGAME, by = reviewerId, reason = why })
+    local data = { linkshell = shell.id, name = name, kind = linkshell.ENDGAME, by = reviewerId, reason = why }
+    if a then
+        appraisalData(data, a)
+    end
+    logFor(charId, 'rejected', string.format("%s's application to %s was turned down (%s)", nameOf(charId), name, why), data)
     -- Rejected for role saturation: encourage unassigned Lv 75s to level a needed
     -- healer / tank / support job so endgame shells can recruit them.
     if why and why:find('enough') and linkshell.endgameOf(charId) == 0 then
@@ -1970,6 +2230,21 @@ local function turnDown(shell, charId, reviewerId, why, now)
                 roleCache[charId] = nil
             end
         end
+    end
+end
+
+-- An accepted applicant joins (one courted away from another shell moves over).
+local function admit(shell, charId, courtedBy, now)
+    local name = linkshell.name(shell.id)
+    local from = reg.of.endgame[charId] and reg.shells[reg.of.endgame[charId]]
+    clearApplication(charId)
+    if from then
+        local fromName = linkshell.name(from.id)
+        linkshell.leave(charId, 'moved on to ' .. name, linkshell.ENDGAME)
+        linkshell.join(shell.id, charId, now, courtedBy, fromName, from.id)
+        linkshell.addRivalry(shell.id, from.id, linkshell.RIVAL_POACH)
+    else
+        linkshell.join(shell.id, charId, now)
     end
 end
 
@@ -1990,23 +2265,30 @@ local function egReview(shell, now)
         return a.at < b.at
     end)
 
+    -- (the sponsor deciding: applications wait for it, a day at most)
+    local manual = cfgOf(shell).apps == 1
+    local expire = manual and APP_MANUAL_EXPIRE_SEC or EG_APP_EXPIRE_SEC
     local reviewed = 0
     for _, app in ipairs(order) do
         local charId = app.charId
         local applicant = GetPlayerByID(charId)
-        if reg.of.endgame[charId] then
+        local courtedBy = GetServerVariable('WB_LSAPC_' .. charId)
+        if reg.of.endgame[charId] == shell.id or (reg.of.endgame[charId] and courtedBy == 0) then
             clearApplication(charId) -- (got in somewhere meanwhile)
-        elseif now - app.at >= EG_APP_EXPIRE_SEC or applicant == nil then
-            if now - app.at >= EG_APP_EXPIRE_SEC then
-                turnDown(shell, charId, 0, 'nobody got back to them', now)
-            end
+        elseif now - app.at >= expire then
+            turnDown(shell, charId, 0, manual and 'the sponsor never answered' or 'nobody got back to them', now)
+        elseif manual or applicant == nil then
+            -- (waiting: for the sponsor, or for the applicant to be about)
         elseif total > 0 and reviewed < EG_REVIEWS then
             reviewed = reviewed + 1
             local reviewer = pickWeighted(staff, total)
             local role     = roleOf(charId)
             local why      = nil
+            local a        = nil
             if memberCount(shell) >= EG_SIZE_CAP then
                 why = 'the linkshell is full'
+            elseif not wantsRole(shell, role) then
+                why = 'not a role the linkshell is after'
             elseif xi.worldbots.relations.mutual(reviewer.charId, charId) <= EG_DISTRUST then
                 why = nameOf(reviewer.charId) .. ' does not trust them'
             elseif worstInside(inside, charId) <= KICK_DISLIKE then
@@ -2016,17 +2298,28 @@ local function egReview(shell, now)
                 math.random() < 0.4
             then
                 why = 'they are never on when the linkshell raids'
-            elseif roleNeed(shell, role) <= 0 and talent(charId) < EG_STAR then
-                why = string.format('they have enough %s', role == 'damage' and 'damage dealers' or role == 'support' and 'support' or (role .. 's'))
+            else
+                a = linkshell.appraise(shell, charId, courtedBy)
+                storeAppraisal(charId, a)
+                if a.total < a.bar then
+                    -- (plenty of its role, and that's what tipped it: said so, so it
+                    -- may level one they need - turnDown)
+                    why = a.reason
+                    if a.need < 0 and a.total >= a.bar - EG_BAR_NEED then
+                        why = string.format('they have enough %s', role == 'damage' and 'damage dealers' or role == 'support' and 'support' or (role .. 's'))
+                    end
+                    why = string.format('%s - %d of %d', why, a.total, a.bar)
+                end
             end
 
             if why then
-                turnDown(shell, charId, reviewer.charId, why, now)
+                turnDown(shell, charId, reviewer.charId, why, now, a)
             else
                 local name = linkshell.name(shell.id)
-                logFor(reviewer.charId, 'accepted', string.format('%s accepted %s into %s %s', nameOf(reviewer.charId), nameOf(charId), K.endgame.label, name),
-                    { linkshell = shell.id, name = name, kind = linkshell.ENDGAME, accepted = charId, role = role })
-                linkshell.join(shell.id, charId, now)
+                logFor(reviewer.charId, 'accepted', string.format('%s accepted %s into %s %s (%d of %d)', nameOf(reviewer.charId), nameOf(charId),
+                    K.endgame.label, name, a.total, a.bar),
+                    appraisalData({ linkshell = shell.id, name = name, kind = linkshell.ENDGAME, accepted = charId, role = role }, a))
+                admit(shell, charId, courtedBy, now)
             end
         end
     end
@@ -2035,8 +2328,9 @@ end
 -- Officers and the leader invite an eligible bot the shell needs, or court a
 -- star (poaching it from a weaker endgame shell).
 local function egRecruit(shell, online, now)
-    if memberCount(shell) >= EG_SIZE_CAP then
-        return false
+    local cfg = cfgOf(shell)
+    if memberCount(shell) >= EG_SIZE_CAP or cfg.recruitOff or (cfg.apps == 1 and appCount(shell) >= APP_MANUAL_MAX) then
+        return false -- (its sponsor has recruiting off, or a full in-tray)
     end
 
     local staff, total, inside = staffOf(shell, 'competitive')
@@ -2054,7 +2348,7 @@ local function egRecruit(shell, online, now)
     local best, bestScore, bestFrom = nil, -math.huge, nil
     for _, other in ipairs(online) do
         local current = reg.of.endgame[other.charId]
-        if current ~= shell.id and eligible(other, now) then
+        if current ~= shell.id and eligible(other, now) and sameHours(other.charId, shell.id) and wantsRole(shell, roleOf(other.charId)) then
             local likes = xi.worldbots.relations.mutual(inviter.charId, other.charId)
             local gift  = talent(other.charId)
             local from  = current and reg.shells[current]
@@ -2079,16 +2373,29 @@ local function egRecruit(shell, online, now)
         return false
     end
 
+    -- Courted: it applies (nobody joins an endgame shell without) - one
+    -- application at a time. A star in another shell only if it's tempted
+    -- (as a poach: ambitious, not too loyal, or unhappy where it is).
+    for _, apps in pairs(linkshell._apps) do
+        if apps[best.charId] then
+            return false
+        end
+    end
     if bestFrom then
-        return poach(shell, inviter, best, bestFrom, now)
+        local average = standing(best.charId, bestFrom)
+        local loyal   = xi.worldbots.relations.trait(best.bot, 'loyal')
+        local yes     = POACH_ACCEPT * xi.worldbots.relations.trait(best.bot, 'competitive') * (1 - 0.7 * loyal) +
+            ((average or 0) < 0 and POACH_UNHAPPY or 0)
+        if math.random() >= yes then
+            return false
+        end
+        shell.poachedAt = now
+    elseif math.random() >= 0.4 + 0.6 * xi.worldbots.relations.trait(best.bot, 'competitive') then
+        return false -- (ambitious bots jump at it; the easygoing sometimes pass)
     end
 
-    -- Ambitious bots jump at it; the easygoing sometimes pass.
-    if math.random() >= 0.4 + 0.6 * xi.worldbots.relations.trait(best.bot, 'competitive') then
-        return false
-    end
-
-    return linkshell.join(shell.id, best.charId, now, inviter.charId)
+    applyTo(shell, best.charId, now, inviter.charId)
+    return true
 end
 
 -- The endgame half of a check: eligible bots found shells and apply; shells
@@ -2129,6 +2436,9 @@ function linkshell.manage(now)
     nextManageAt = now + MANAGE_SEC
     load()
     fadeRivalries(now)
+    for _, shell in pairs(reg.shells) do
+        refreshPlayer(shell) -- (player linkshells: their sponsors' settings)
+    end
 
     local online = onlineBots()
     -- A fair turn order: shuffled, so the same bots don't always act first.
@@ -2172,6 +2482,7 @@ function linkshell.manage(now)
                         egReview(shell, now)
                         egRecruit(shell, online, now)
                     end
+                    publishNeeds(shell)
                 else
                     recruit(shell, online, now)
                 end
@@ -2333,6 +2644,51 @@ function linkshell.playerRemove(id, charId)
         return false
     end
     linkshell.leave(charId, 'taken out by its sponsor', shell.kind)
+    return true
+end
+
+-- The sponsor makes a member an officer, or not (never the leader).
+function linkshell.playerOfficer(id, charId, on)
+    local shell = load().shells[id]
+    if shell == nil or GetServerVariable('WB_LS_' .. id .. '_PL') == 0 then
+        return false, 'not a player linkshell'
+    elseif not shell.members[charId] then
+        return false, 'not a member'
+    elseif charId == shell.leader then
+        return false, 'that is the leader'
+    elseif (shell.officers[charId] ~= nil) == on then
+        return true
+    end
+    setOfficer(shell, charId, on)
+    local name = linkshell.name(id)
+    logFor(charId, on and 'officer' or 'demoted', string.format(on and '%s was made an officer of %s %s' or '%s is no longer an officer of %s %s',
+        nameOf(charId), K[shell.kind].label, name), { linkshell = id, name = name, by_sponsor = true, kind = shell.kind })
+    return true
+end
+
+-- The sponsor takes or turns down an application to its endgame shell.
+function linkshell.playerDecide(id, charId, accept, now)
+    local shell = load().shells[id]
+    if shell == nil or GetServerVariable('WB_LS_' .. id .. '_PL') == 0 then
+        return false, 'not a player linkshell'
+    elseif not (linkshell._apps[id] and linkshell._apps[id][charId]) then
+        return false, 'no such application'
+    end
+    local courtedBy = GetServerVariable('WB_LSAPC_' .. charId)
+    if reg.of.endgame[charId] == id or (reg.of.endgame[charId] and courtedBy == 0) then
+        clearApplication(charId)
+        return false, 'they are in a linkshell now'
+    end
+    if not accept then
+        turnDown(shell, charId, 0, 'the sponsor said no', now)
+        return true
+    elseif memberCount(shell) >= EG_SIZE_CAP then
+        return false, 'the linkshell is full'
+    end
+    local name = linkshell.name(id)
+    logFor(shell.leader, 'accepted', string.format("%s was accepted into %s %s by its sponsor", nameOf(charId), K.endgame.label, name),
+        { linkshell = id, name = name, kind = linkshell.ENDGAME, accepted = charId, role = roleOf(charId), by_sponsor = true })
+    admit(shell, charId, courtedBy, now)
     return true
 end
 

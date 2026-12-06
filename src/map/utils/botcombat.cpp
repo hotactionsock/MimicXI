@@ -53,6 +53,7 @@
 #include "zone_entities.h"
 #include "ability.h"
 #include "items/item_weapon.h"
+#include "alliance.h"
 #include "party.h"
 #include "navmesh/navmesh.h"
 
@@ -922,6 +923,26 @@ auto AcceptBotRaise(uint32 charId) -> bool
     return true;
 }
 
+// A Ranger's or Corsair's bow, crossbow or gun, when it has ammo in: its
+// weapon skills are theirs to use beside the hand weapon's (nullptr otherwise).
+namespace
+{
+auto BotShootingWeapon(CCharEntity* PChar) -> CItemWeapon*
+{
+    const auto job = PChar->GetMJob();
+    if (job != xi::Job::RNG && job != xi::Job::COR)
+    {
+        return nullptr;
+    }
+    auto* PRanged = dynamic_cast<CItemWeapon*>(PChar->m_Weapons[SLOT_RANGED]);
+    if (PRanged == nullptr || PRanged->getSkillType() == xi::SkillType::Throwing || PChar->getEquip(SLOT_AMMO) == nullptr)
+    {
+        return nullptr;
+    }
+    return PRanged;
+}
+} // namespace
+
 auto UseBotWeaponSkill(uint32 charId, uint16 wsId) -> uint16
 {
     auto* PChar = liveBot(charId);
@@ -932,45 +953,51 @@ auto UseBotWeaponSkill(uint32 charId, uint16 wsId) -> uint16
 
     auto* PTarget    = PChar->GetBattleTarget();
     auto* PWeapon    = dynamic_cast<CItemWeapon*>(PChar->m_Weapons[SLOT_MAIN]);
+    auto* PRanged    = BotShootingWeapon(PChar);
     auto* controller = dynamic_cast<CWorldBotController*>(PChar->PAI->GetController());
 
-    // Rangers and Corsairs fight with their bow or gun: its weapon skills
-    // (Flaming Arrow, Hot Shot...), when it has ammo to fire.
-    if (const auto job = PChar->GetMJob(); job == xi::Job::RNG || job == xi::Job::COR)
+    // With none asked for: a Ranger fires its bow or gun's (Flaming Arrow,
+    // Hot Shot...), a Corsair with no sword in hand its gun's.
+    auto* PDefault = PWeapon;
+    if (PRanged != nullptr && (PChar->GetMJob() == xi::Job::RNG || PWeapon == nullptr))
     {
-        auto* PRanged = dynamic_cast<CItemWeapon*>(PChar->m_Weapons[SLOT_RANGED]);
-        if (PRanged != nullptr && PRanged->getSkillType() != xi::SkillType::Throwing && PChar->getEquip(SLOT_AMMO) != nullptr &&
-            (job == xi::Job::RNG || PWeapon == nullptr))
-        {
-            PWeapon = PRanged;
-        }
+        PDefault = PRanged;
     }
 
-    if (PTarget == nullptr || PWeapon == nullptr || controller == nullptr)
+    if (PTarget == nullptr || (PDefault == nullptr && PRanged == nullptr) || controller == nullptr)
     {
         return 0;
     }
 
-    // The requested weapon skill, or the strongest it knows for this weapon type.
+    // The requested weapon skill - its hand weapon's or (a shooter's) its bow
+    // or gun's, as worldbots_skillchain.lua scored them - or the strongest it
+    // knows for its default weapon type.
     CWeaponSkill* PBest = nullptr;
-    for (auto* PSkill : battleutils::GetWeaponSkills(static_cast<uint8>(PWeapon->getSkillType())))
+    for (auto* PFrom : { PWeapon, PRanged })
     {
-        if (PSkill == nullptr || !charutils::hasWeaponSkill(PChar, PSkill->getID()))
+        if (PFrom == nullptr || (wsId == 0 && PFrom != PDefault) || PBest != nullptr)
         {
             continue;
         }
-
-        if (wsId != 0)
+        for (auto* PSkill : battleutils::GetWeaponSkills(static_cast<uint8>(PFrom->getSkillType())))
         {
-            if (PSkill->getID() == wsId)
+            if (PSkill == nullptr || !charutils::hasWeaponSkill(PChar, PSkill->getID()))
+            {
+                continue;
+            }
+
+            if (wsId != 0)
+            {
+                if (PSkill->getID() == wsId)
+                {
+                    PBest = PSkill;
+                    break;
+                }
+            }
+            else if (PBest == nullptr || PSkill->getSkillLevel() > PBest->getSkillLevel())
             {
                 PBest = PSkill;
-                break;
             }
-        }
-        else if (PBest == nullptr || PSkill->getSkillLevel() > PBest->getSkillLevel())
-        {
-            PBest = PSkill;
         }
     }
 
@@ -1343,6 +1370,32 @@ auto CastBotSpell(uint32 charId, uint16 spellId, uint32 targetId) -> BotCastResu
             {
                 PTarget = PMember;
                 break;
+            }
+        }
+
+        // Another party of the alliance, when the spell reaches it (Cure,
+        // Cursna...: a healer in one party couldn't reach a tank in the other,
+        // Tinnin 2026-12-04).
+        if (PTarget == nullptr && (PSpell->getValidTarget() & TARGET_PLAYER_ALLIANCE) != 0 && PChar->PParty->m_PAlliance != nullptr)
+        {
+            for (auto* PParty : PChar->PParty->m_PAlliance->partyList)
+            {
+                if (PParty == nullptr || PParty == PChar->PParty)
+                {
+                    continue;
+                }
+                for (auto* PMember : PParty->members)
+                {
+                    if (PMember != nullptr && PMember->id == targetId)
+                    {
+                        PTarget = PMember;
+                        break;
+                    }
+                }
+                if (PTarget != nullptr)
+                {
+                    break;
+                }
             }
         }
 
@@ -1800,21 +1853,29 @@ auto GetBotWeaponSkills(uint32 charId) -> std::vector<BotWeaponSkill>
 {
     std::vector<BotWeaponSkill> result;
 
-    auto* PChar   = liveBot(charId);
-    auto* PWeapon = PChar ? dynamic_cast<CItemWeapon*>(PChar->m_Weapons[SLOT_MAIN]) : nullptr;
-    if (PWeapon == nullptr)
+    auto* PChar = liveBot(charId);
+    if (PChar == nullptr)
     {
         return result;
     }
 
-    for (auto* PSkill : battleutils::GetWeaponSkills(static_cast<uint8>(PWeapon->getSkillType())))
+    // Its hand weapon's, and a shooter's bow or gun's (with ammo in) - all
+    // scored alike by worldbots_skillchain.lua.
+    for (auto* PWeapon : { dynamic_cast<CItemWeapon*>(PChar->m_Weapons[SLOT_MAIN]), BotShootingWeapon(PChar) })
     {
-        if (PSkill != nullptr && charutils::hasWeaponSkill(PChar, PSkill->getID()))
+        if (PWeapon == nullptr)
         {
-            result.push_back({ PSkill->getID(),
-                               static_cast<uint16>(PSkill->getSkillLevel()),
-                               HumanName(PSkill->getName()),
-                               { PSkill->getPrimarySkillchain(), PSkill->getSecondarySkillchain(), PSkill->getTertiarySkillchain() } });
+            continue;
+        }
+        for (auto* PSkill : battleutils::GetWeaponSkills(static_cast<uint8>(PWeapon->getSkillType())))
+        {
+            if (PSkill != nullptr && charutils::hasWeaponSkill(PChar, PSkill->getID()))
+            {
+                result.push_back({ PSkill->getID(),
+                                   static_cast<uint16>(PSkill->getSkillLevel()),
+                                   HumanName(PSkill->getName()),
+                                   { PSkill->getPrimarySkillchain(), PSkill->getSecondarySkillchain(), PSkill->getTertiarySkillchain() } });
+            }
         }
     }
 

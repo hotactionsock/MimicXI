@@ -74,6 +74,11 @@
     "changes.html":         "world",
     "rules.html":           "world",
     "about.html":           "world",
+    "search.html":          "world",
+    "item.html":            "world",
+    "mob.html":             "world",
+    "zone.html":            "world",
+    "story.html":           "world",
   };
 
   const here = (location.pathname.split("/").pop() || "index.html").toLowerCase();
@@ -119,12 +124,15 @@
        ;
       return `<a href="${item.href}" class="subnav-link${active ? " is-active" : ""}">${item.label}</a>`;
     }).join("");
-    // Search: adventurers by name for now (bots.html?q=), until site-wide search lands.
-    const q = here === "bots.html" ? (new URLSearchParams(location.search).get("q") || "") : "";
+    // Search: the whole site - adventurers, items, monsters, missions... (search.py),
+    // results as you type, Enter for the full list (search.html).
+    const q = here === "search.html" ? (new URLSearchParams(location.search).get("q") || "") : "";
     return `<nav class="section-subnav" aria-label="Section navigation"><div class="section-subnav-inner">
       <span class="subnav-section">${SECTION_NAME[hereSection] || ""}</span>
-      <form class="subnav-search" action="bots.html" method="get" role="search">
-        <input type="search" name="q" value="${escapeHtml(q)}" placeholder="Find an adventurer..." aria-label="Find an adventurer by name">
+      <form class="subnav-search" action="search.html" method="get" role="search" autocomplete="off">
+        <input type="search" name="q" value="${escapeHtml(q)}" placeholder="Search adventurers, items, monsters, missions..." aria-label="Search the whole site" spellcheck="false" aria-autocomplete="list" aria-controls="gs-drop">
+        <kbd class="gs-key" aria-hidden="true">/</kbd>
+        <div class="gs-drop" id="gs-drop" role="listbox" hidden></div>
       </form>
       <div class="subnav-links">${links}</div>
     </div></nav>`;
@@ -405,7 +413,7 @@
   // ── The news ticker: only the exceptional (ticker.py - an HNM beaten, a
   // famous drop, a server first, a level 75), under the header on every page.
   const TICKER_NEW_SEC = 15 * 60;
-  const TICKER_ICON = { hnm: "&#9876;", drop: "&#10022;", first: "&#9733;", level: "&#9650;" };
+  const TICKER_ICON = { hnm: "&#9876;", znm: "&#9876;", znm: "&#9876;", drop: "&#10022;", first: "&#9733;", level: "&#9650;" };
   let tickerShown = "";
 
   function tickerAgo(ts, now) {
@@ -465,8 +473,85 @@
     setTimeout(() => box.dispatchEvent(new Event("input", { bubbles: true })), 0);
   }
 
+  // ── Site-wide search: a dropdown of the best of each kind as you type ──
+  const GS_ICON = {
+    adventurers: "&#9670;", linkshells: "&#9741;", items: "&#9635;", monsters: "&#9760;", zones: "&#9650;",
+    battlefields: "&#9876;", missions: "&#9733;", quests: "&#10070;", pages: "&#8594;",
+  };
+  function wireSearch() {
+    const form = document.querySelector(".subnav-search");
+    if (!form) return;
+    const box = form.querySelector("input");
+    const drop = form.querySelector(".gs-drop");
+    let timer = null, seq = 0, links = [], active = -1, lastQ = "";
+
+    const close = () => { drop.hidden = true; active = -1; form.classList.remove("is-open"); };
+    const paint = () => links.forEach((a, i) => a.classList.toggle("is-active", i === active));
+
+    function row(kind, r) {
+      const pic = kind === "items" ? `<img class="gs-ico" src="${escapeHtml(r.icon)}" alt="" loading="lazy">`
+        : kind === "adventurers" && r.race ? `<img class="gs-ico gs-face" src="/face-icon/${r.race}/${r.face}" alt="" loading="lazy">`
+        : `<span class="gs-ico gs-glyph" aria-hidden="true">${GS_ICON[kind] || "&#9670;"}</span>`;
+      const extra = kind === "adventurers" && r.online ? `<span class="gs-online" title="Online"></span>`
+        : (kind === "missions" || kind === "quests") && r.done ? `<span class="gs-tag">${r.done} done</span>`
+        : r.kind === "NM" || r.kind === "HNM" ? `<span class="gs-tag gs-tag--nm">${r.kind}</span>` : "";
+      return `<a class="gs-row" role="option" href="${escapeHtml(r.url)}">${pic}
+        <span class="gs-text"><span class="gs-name">${escapeHtml(r.name)}${extra}</span>
+        <span class="gs-sub">${escapeHtml(r.sub || "")}</span></span></a>`;
+    }
+
+    async function run(q) {
+      const mine = ++seq;
+      let d;
+      try {
+        const res = await fetch(`/api/search?q=${encodeURIComponent(q)}`);
+        d = await res.json();
+      } catch (e) { return; }
+      if (mine !== seq || box.value.trim() !== q) return;
+      const groups = d.groups || [];
+      const all = `<a class="gs-row gs-all" role="option" href="search.html?q=${encodeURIComponent(q)}">See all results for &ldquo;${escapeHtml(q)}&rdquo;<span aria-hidden="true">&rarr;</span></a>`;
+      drop.innerHTML = groups.length
+        ? groups.map(g => `<div class="gs-group"><div class="gs-head"><span>${escapeHtml(g.label)}</span>${g.total > g.results.length
+            ? `<a href="search.html?q=${encodeURIComponent(q)}&type=${g.kind}">${g.total} &rarr;</a>` : ""}</div>
+            ${g.results.map(r => row(g.kind, r)).join("")}</div>`).join("") + all
+        : `<div class="gs-empty">${d.ready === false ? "Still reading the game data - try again in a moment." : `Nothing found for &ldquo;${escapeHtml(q)}&rdquo;.`}</div>`;
+      links = [...drop.querySelectorAll("a.gs-row")];
+      active = -1;
+      drop.hidden = false;
+      form.classList.add("is-open");
+    }
+
+    box.addEventListener("input", () => {
+      const q = box.value.trim();
+      clearTimeout(timer);
+      if (q.length < 2) { close(); lastQ = ""; return; }
+      if (q === lastQ) return;
+      lastQ = q;
+      timer = setTimeout(() => run(q), 140);
+    });
+    box.addEventListener("focus", () => { if (box.value.trim().length >= 2 && drop.innerHTML) { drop.hidden = false; form.classList.add("is-open"); } });
+    box.addEventListener("keydown", e => {
+      if (e.key === "Escape") { close(); box.blur(); return; }
+      if (drop.hidden || !links.length) return;
+      if (e.key === "ArrowDown") { e.preventDefault(); active = (active + 1) % links.length; paint(); links[active].scrollIntoView({ block: "nearest" }); }
+      else if (e.key === "ArrowUp") { e.preventDefault(); active = active <= 0 ? links.length - 1 : active - 1; paint(); links[active].scrollIntoView({ block: "nearest" }); }
+      else if (e.key === "Enter" && active >= 0) { e.preventDefault(); location.href = links[active].href; }
+    });
+    document.addEventListener("click", e => { if (!form.contains(e.target)) close(); });
+    // "/" anywhere (not while typing) jumps to the search.
+    document.addEventListener("keydown", e => {
+      if (e.key !== "/" || e.ctrlKey || e.metaKey || e.altKey) return;
+      const t = e.target;
+      if (t && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName))) return;
+      e.preventDefault();
+      box.focus();
+      box.select();
+    });
+  }
+
   document.addEventListener("DOMContentLoaded", () => {
     renderHeader();
+    wireSearch();
     applyDirectoryQuery();
     renderFooter();
     fetchOnline();

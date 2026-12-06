@@ -135,7 +135,49 @@ function L.createNewbie()
     return 0
 end
 
+-- Kept online by its sponsor (WB_S_HOLD) but not here - a server restart, or
+-- a log-off before it was held: logged straight back in, population full or
+-- not, whatever break it was on. (Kalgrove, 2026-12-06: kept online in the
+-- middle of a 42-hour break, it was gone again at every restart - the engine
+-- leaves a sleeping bot out.) Read a few resting bots at a time.
+L.HELD_STEP_SEC  = 5
+L.HELD_PER_STEP  = 25
+L.HELD_CYCLE_SEC = 3 * 60
+function L.bringHeldBack(now)
+    if now < (L._heldAt or 0) or SpawnBotCharacter == nil or GetCharVar == nil then
+        return
+    end
+    L._heldAt = now + L.HELD_STEP_SEC
+
+    if L._heldList == nil then
+        L._heldList, L._heldNext = {}, now + L.HELD_CYCLE_SEC
+        for _, b in ipairs(GetBotList()) do
+            if b.active and not b.spawned then
+                table.insert(L._heldList, b.charId)
+            end
+        end
+    end
+
+    for _ = 1, L.HELD_PER_STEP do
+        local charId = table.remove(L._heldList)
+        if charId == nil then
+            L._heldList, L._heldAt = nil, math.max(L._heldAt, L._heldNext)
+            return
+        end
+        if GetPlayerByID(charId) == nil and GetCharVar(charId, 'WB_S_HOLD') > 0 and xi.worldbots.campaign.holdRoom(now) then
+            SetBotSleep(charId, 0)
+            local bot = SpawnBotCharacter(charId)
+            if bot then
+                xi.worldbots.campaign.forgetHoldCache()
+                xi.worldbots.log.event(bot, xi.worldbots.log.NOTABLE, 'lifecycle', 'logged_on', string.format('%s logged on', bot:getName()), { held = true })
+            end
+            return -- (one at a time)
+        end
+    end
+end
+
 function L.tick(now)
+    L.bringHeldBack(now)
     if now < (L._at or 0) then
         return
     end

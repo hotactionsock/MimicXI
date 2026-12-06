@@ -108,7 +108,13 @@ local function wsName(wsId)
 end
 
 function log.wsHit(bot, target, wsId, damage)
-    if not IsBotCharacter(bot:getID()) or damage <= bot:getCharVar('[WB]WsBest') then
+    if not IsBotCharacter(bot:getID()) then
+        return
+    end
+    if xi.worldbots.usage and xi.worldbots.usage.wsDamage then
+        xi.worldbots.usage.wsDamage(bot, wsId, damage)
+    end
+    if damage <= 0 or damage <= bot:getCharVar('[WB]WsBest') then
         return
     end
     bot:setCharVar('[WB]WsBest', damage)

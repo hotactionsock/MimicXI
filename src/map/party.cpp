@@ -112,7 +112,21 @@ void CParty::DisbandParty(bool playerInitiated)
 {
     if (m_PAlliance)
     {
-        m_PAlliance->removeParty(this);
+        auto* PAlliance = m_PAlliance;
+        PAlliance->removeParty(this);
+
+        // removeParty leaves the alliance's main party listed when it finds no
+        // other leader to hand the alliance to (it only messages a dissolve).
+        // This party is deleted below, so take it out now - a freed party left
+        // in partyList crashed ForAlliance (PostTick's HP updates).
+        if (m_PAlliance != nullptr)
+        {
+            if (PAlliance->getMainParty() == this)
+            {
+                PAlliance->setMainParty(nullptr);
+            }
+            PAlliance->delParty(this);
+        }
     }
 
     m_PSyncTarget = nullptr;

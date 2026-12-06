@@ -57,6 +57,68 @@
 
   <section class="fx-body fx-wide" id="spotlight">
     <div class="container">
+      <div class="home-tabs-bar" role="tablist" aria-label="Home sections">
+        <div class="home-tabs">
+          <button type="button" class="home-tab is-active" id="tab-btn-spotlight" role="tab" aria-selected="true" aria-controls="tab-panel-spotlight">Live spotlight</button>
+          <button type="button" class="home-tab" id="tab-btn-news" role="tab" aria-selected="false" aria-controls="tab-panel-news">Current news <span class="home-tab-count" id="news-tab-count" hidden>0</span></button>
+        </div>
+        <button type="button" class="home-news-teaser" id="home-news-teaser" hidden></button>
+      </div>
+
+      <div id="tab-panel-news" role="tabpanel" aria-labelledby="tab-btn-news" hidden>
+        <div class="news-toolbar">
+          <div class="news-filters" id="news-filters"></div>
+          <button type="button" class="btn btn-primary" id="news-new-btn" hidden>+ Post article</button>
+        </div>
+
+        <form class="news-editor" id="news-editor" hidden>
+          <h3 id="news-editor-heading">Post news article</h3>
+          <input type="hidden" id="news-edit-id" value="">
+          <div class="news-form-row">
+            <input type="text" class="news-input" id="news-title" maxlength="160" placeholder="Headline / article title" required>
+            <select class="news-select" id="news-tag-select" aria-label="Category tag">
+              <option value="News">News</option>
+              <option value="Patch Notes">Patch Notes</option>
+              <option value="Event">Event</option>
+              <option value="Maintenance">Maintenance</option>
+              <option value="Community">Community</option>
+              <option value="__custom__">Custom tag…</option>
+            </select>
+            <label class="news-pin-label"><input type="checkbox" id="news-pinned"> Pin to top</label>
+          </div>
+          <div id="news-custom-tag-wrap" style="margin-bottom:12px" hidden>
+            <input type="text" class="news-input" id="news-custom-tag" maxlength="32" placeholder="Custom category tag (e.g. Endgame, Economy)">
+          </div>
+          <div class="news-author-row">
+            <input type="text" class="news-input" id="news-author" maxlength="64" placeholder="Posted by (e.g. Slag, MimicXI Team)" required>
+            <select class="news-select" id="news-role-select" aria-label="Author role flag">
+              <option value="Admin">Admin</option>
+              <option value="GM">GM</option>
+              <option value="Staff">Staff</option>
+              <option value="Developer">Developer</option>
+              <option value="Community">Community</option>
+              <option value="">No flag</option>
+              <option value="__custom__">Custom flag…</option>
+            </select>
+            <input type="text" class="news-input" id="news-custom-role" maxlength="32" placeholder="Custom flag" hidden>
+          </div>
+          <div class="news-editor-bar">
+            <span class="news-hint">Formatting: <code>**bold**</code>, <code>*italic*</code>, <code>`code`</code>, <code>- bullet</code>, <code>[label](https://...)</code></span>
+            <button type="button" class="news-btn-sm" id="news-preview-toggle">Preview</button>
+          </div>
+          <textarea class="news-textarea" id="news-body" maxlength="12000" placeholder="Write your announcement, patch notes, or server news here..." required></textarea>
+          <div class="news-preview news-card-body" id="news-preview" hidden></div>
+          <div class="news-editor-actions">
+            <button type="submit" class="btn btn-primary" id="news-save-btn">Publish article</button>
+            <button type="button" class="btn btn-ghost" id="news-cancel-btn">Cancel</button>
+            <span class="news-status" id="news-status" role="alert"></span>
+          </div>
+        </form>
+
+        <div class="news-list" id="news-list" aria-live="polite"><div class="bots-loading">Loading server news...</div></div>
+      </div>
+
+      <div id="tab-panel-spotlight" role="tabpanel" aria-labelledby="tab-btn-spotlight">
       <div class="home-sec-head home-sp-head">
         <div><h2 class="section-label">Live spotlight</h2><span class="fx-faint">Follows the biggest fight, hunt or gathering right now</span></div>
       </div>
@@ -110,6 +172,7 @@
       <div class="home-block">
         <div class="home-sec-head"><h2 class="section-label">Recent boss kills &amp; raid recaps</h2><a href="battlefields.html">Battlefields &rarr;</a></div>
         <div id="home-kills" aria-live="polite"><div class="bots-loading">Loading recent raid kills...</div></div>
+      </div>
       </div>
 
     </div>
@@ -200,6 +263,362 @@
           if (h > 200) spFrame.style.height = Math.min(h, 1100) + "px";
         } catch (_) { /* not loaded yet */ }
       }, 1500);
+
+      // ── Home Tabs & GM-Editable Current News ──────────────────────────────
+      const tabBtnSpot = document.getElementById("tab-btn-spotlight");
+      const tabBtnNews = document.getElementById("tab-btn-news");
+      const panelSpot  = document.getElementById("tab-panel-spotlight");
+      const panelNews  = document.getElementById("tab-panel-news");
+      const tabCountEl = document.getElementById("news-tab-count");
+      const teaserBtn  = document.getElementById("home-news-teaser");
+
+      const filtersEl  = document.getElementById("news-filters");
+      const listEl     = document.getElementById("news-list");
+      const newBtn     = document.getElementById("news-new-btn");
+      const editorForm = document.getElementById("news-editor");
+      const editorHead = document.getElementById("news-editor-heading");
+      const editIdIn   = document.getElementById("news-edit-id");
+      const titleIn    = document.getElementById("news-title");
+      const tagSel     = document.getElementById("news-tag-select");
+      const customWrap = document.getElementById("news-custom-tag-wrap");
+      const customIn   = document.getElementById("news-custom-tag");
+      const authorIn   = document.getElementById("news-author");
+      const roleSel    = document.getElementById("news-role-select");
+      const customRole = document.getElementById("news-custom-role");
+      const pinnedIn   = document.getElementById("news-pinned");
+      const bodyIn     = document.getElementById("news-body");
+      const previewBtn = document.getElementById("news-preview-toggle");
+      const previewEl  = document.getElementById("news-preview");
+      const saveBtn    = document.getElementById("news-save-btn");
+      const cancelBtn  = document.getElementById("news-cancel-btn");
+      const statusEl   = document.getElementById("news-status");
+
+      const PRESET_TAGS  = new Set(["News", "Patch Notes", "Event", "Maintenance", "Community"]);
+      const PRESET_ROLES = new Set(["Admin", "GM", "Staff", "Developer", "Community", ""]);
+      let newsArticles    = [];
+      let newsCanEdit     = false;
+      let newsDefaultRole = "Admin";
+      let activeTag       = "All";
+      let previewMode     = false;
+
+      function switchHomeTab(which) {
+        const isNews = which === "news";
+        tabBtnSpot.classList.toggle("is-active", !isNews);
+        tabBtnNews.classList.toggle("is-active", isNews);
+        tabBtnSpot.setAttribute("aria-selected", String(!isNews));
+        tabBtnNews.setAttribute("aria-selected", String(isNews));
+        panelSpot.hidden = isNews;
+        panelNews.hidden = !isNews;
+        if (isNews && location.hash !== "#news") {
+          try { history.replaceState(null, "", "#news"); } catch (_) {}
+        } else if (!isNews && location.hash === "#news") {
+          try { history.replaceState(null, "", location.pathname + location.search); } catch (_) {}
+        }
+      }
+
+      tabBtnSpot.addEventListener("click", () => switchHomeTab("spotlight"));
+      tabBtnNews.addEventListener("click", () => switchHomeTab("news"));
+      teaserBtn.addEventListener("click", () => switchHomeTab("news"));
+      if (location.hash === "#news") switchHomeTab("news");
+      window.addEventListener("hashchange", () => {
+        if (location.hash === "#news") switchHomeTab("news");
+      });
+
+      function renderMarkdownLite(raw) {
+        const formatInline = (txt) => {
+          let s = B.esc(txt);
+          s = s.replace(/`([^`]+)`/g, "<code>$1</code>");
+          s = s.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
+          s = s.replace(/\*([^*]+)\*/g, "<em>$1</em>");
+          s = s.replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, '<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>');
+          return s;
+        };
+        const lines = String(raw || "").split("\n");
+        const out = [];
+        let para = [];
+        let list = [];
+        const flushPara = () => {
+          if (para.length) {
+            out.push("<p>" + para.map(formatInline).join("<br>") + "</p>");
+            para = [];
+          }
+        };
+        const flushList = () => {
+          if (list.length) {
+            out.push("<ul>" + list.map(item => "<li>" + formatInline(item) + "</li>").join("") + "</ul>");
+            list = [];
+          }
+        };
+        for (const line of lines) {
+          const trimmed = line.trim();
+          if (!trimmed) {
+            flushPara();
+            flushList();
+          } else if (/^[-*]\s+/.test(trimmed)) {
+            flushPara();
+            list.push(trimmed.replace(/^[-*]\s+/, ""));
+          } else {
+            flushList();
+            para.push(line);
+          }
+        }
+        flushPara();
+        flushList();
+        return out.join("") || "<p></p>";
+      }
+
+      function formatNewsDate(ts) {
+        if (!ts) return "";
+        const d = new Date(ts * 1000);
+        return d.toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric" }) +
+          " · " + d.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" });
+      }
+
+      function setRoleInputs(roleVal) {
+        const v = String(roleVal || "");
+        if (PRESET_ROLES.has(v)) {
+          roleSel.value = v;
+          customRole.hidden = true;
+          customRole.value = "";
+        } else {
+          roleSel.value = "__custom__";
+          customRole.hidden = false;
+          customRole.value = v;
+        }
+      }
+
+      function openEditor(article) {
+        statusEl.textContent = "";
+        previewMode = false;
+        bodyIn.hidden = false;
+        previewEl.hidden = true;
+        previewBtn.textContent = "Preview";
+        if (article) {
+          editorHead.textContent = "Edit article";
+          saveBtn.textContent = "Save changes";
+          editIdIn.value = String(article.id);
+          titleIn.value = article.title;
+          authorIn.value = article.author || "";
+          setRoleInputs(article.author_role || "");
+          bodyIn.value = article.body;
+          pinnedIn.checked = !!article.pinned;
+          if (PRESET_TAGS.has(article.tag)) {
+            tagSel.value = article.tag;
+            customWrap.hidden = true;
+            customIn.value = "";
+          } else {
+            tagSel.value = "__custom__";
+            customWrap.hidden = false;
+            customIn.value = article.tag;
+          }
+        } else {
+          editorHead.textContent = "Post news article";
+          saveBtn.textContent = "Publish article";
+          editIdIn.value = "";
+          titleIn.value = "";
+          let savedAuthor = "";
+          let savedRole = newsDefaultRole;
+          try {
+            savedAuthor = localStorage.getItem("mimic_news_author") || "";
+            const r = localStorage.getItem("mimic_news_role");
+            if (r !== null) savedRole = r;
+          } catch (_) {}
+          authorIn.value = savedAuthor;
+          setRoleInputs(savedRole);
+          bodyIn.value = "";
+          pinnedIn.checked = false;
+          tagSel.value = "News";
+          customWrap.hidden = true;
+          customIn.value = "";
+        }
+        editorForm.hidden = false;
+        titleIn.focus();
+      }
+
+      function closeEditor() {
+        editorForm.hidden = true;
+        statusEl.textContent = "";
+      }
+
+      tagSel.addEventListener("change", () => {
+        customWrap.hidden = tagSel.value !== "__custom__";
+        if (!customWrap.hidden) customIn.focus();
+      });
+
+      roleSel.addEventListener("change", () => {
+        customRole.hidden = roleSel.value !== "__custom__";
+        if (!customRole.hidden) customRole.focus();
+      });
+
+      previewBtn.addEventListener("click", () => {
+        previewMode = !previewMode;
+        if (previewMode) {
+          previewEl.innerHTML = renderMarkdownLite(bodyIn.value);
+          bodyIn.hidden = true;
+          previewEl.hidden = false;
+          previewBtn.textContent = "Write";
+        } else {
+          bodyIn.hidden = false;
+          previewEl.hidden = true;
+          previewBtn.textContent = "Preview";
+        }
+      });
+
+      newBtn.addEventListener("click", () => openEditor(null));
+      cancelBtn.addEventListener("click", closeEditor);
+
+      async function newsRequest(url, method, payload) {
+        const res = await fetch(url, {
+          method,
+          credentials: "same-origin",
+          headers: payload ? { "Content-Type": "application/json" } : {},
+          body: payload ? JSON.stringify(payload) : undefined,
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(data.error || ("Request failed (" + res.status + ")"));
+        return data;
+      }
+
+      editorForm.addEventListener("submit", async (e) => {
+        e.preventDefault();
+        statusEl.textContent = "";
+        const tag = tagSel.value === "__custom__" ? (customIn.value.trim() || "News") : tagSel.value;
+        const author = authorIn.value.trim() || "Staff";
+        const author_role = roleSel.value === "__custom__" ? customRole.value.trim() : roleSel.value;
+        try {
+          localStorage.setItem("mimic_news_author", author);
+          localStorage.setItem("mimic_news_role", author_role);
+        } catch (_) {}
+        const payload = {
+          title: titleIn.value.trim(),
+          tag,
+          author,
+          author_role,
+          body: bodyIn.value.trim(),
+          pinned: pinnedIn.checked,
+        };
+        const editId = editIdIn.value;
+        saveBtn.disabled = true;
+        try {
+          if (editId) {
+            await newsRequest("/api/news/" + encodeURIComponent(editId), "PUT", payload);
+          } else {
+            await newsRequest("/api/news", "POST", payload);
+          }
+          closeEditor();
+          await loadNews();
+        } catch (err) {
+          statusEl.textContent = err.message || "Failed to save article.";
+        } finally {
+          saveBtn.disabled = false;
+        }
+      });
+
+      function renderNews() {
+        newBtn.hidden = !newsCanEdit;
+        tabCountEl.textContent = String(newsArticles.length);
+        tabCountEl.hidden = newsArticles.length === 0;
+
+        if (newsArticles.length) {
+          const top = newsArticles[0];
+          teaserBtn.innerHTML = `<strong>${B.esc(top.tag)}</strong> ${B.esc(top.title)} <span style="opacity:.7">&rarr;</span>`;
+          teaserBtn.hidden = false;
+        } else {
+          teaserBtn.hidden = true;
+        }
+
+        const tags = ["All"];
+        for (const a of newsArticles) {
+          if (a.tag && !tags.includes(a.tag)) tags.push(a.tag);
+        }
+        if (!tags.includes(activeTag)) activeTag = "All";
+
+        filtersEl.innerHTML = tags.map(t =>
+          `<button type="button" class="news-filter${t === activeTag ? " is-active" : ""}" data-tag="${B.esc(t)}">${B.esc(t)}</button>`
+        ).join("");
+        filtersEl.querySelectorAll(".news-filter").forEach(btn => {
+          btn.addEventListener("click", () => {
+            activeTag = btn.getAttribute("data-tag") || "All";
+            renderNews();
+          });
+        });
+
+        const visible = activeTag === "All" ? newsArticles : newsArticles.filter(a => a.tag === activeTag);
+        if (!visible.length) {
+          listEl.innerHTML = `<div class="news-empty">${newsCanEdit ? 'No news articles yet. Click <strong>+ Post article</strong> above to publish your first announcement.' : 'No server news articles posted yet.'}</div>`;
+          return;
+        }
+
+        listEl.innerHTML = visible.map(a => {
+          const edited = a.updated_at && a.updated_at > a.created_at + 30;
+          const roleKey = String(a.author_role || "").toLowerCase().replace(/[^a-z0-9]/g, "");
+          const roleHtml = a.author_role
+            ? `<span class="news-role-flag${roleKey ? " is-" + roleKey : ""}">${B.esc(a.author_role)}</span>`
+            : "";
+          const staffControls = newsCanEdit ? `
+            <div class="news-card-staff">
+              <button type="button" class="news-btn-sm" data-act="pin" data-id="${a.id}">${a.pinned ? "Unpin" : "Pin"}</button>
+              <button type="button" class="news-btn-sm" data-act="edit" data-id="${a.id}">Edit</button>
+              <button type="button" class="news-btn-sm is-danger" data-act="delete" data-id="${a.id}">Delete</button>
+            </div>` : "";
+          return `
+            <article class="news-card${a.pinned ? " is-pinned" : ""}">
+              <div class="news-card-head">
+                <div>
+                  <div class="news-card-meta">
+                    ${a.pinned ? '<span class="news-badge is-pin">Pinned</span>' : ""}
+                    <span class="news-badge">${B.esc(a.tag)}</span>
+                  </div>
+                  <h3 class="news-card-title">${B.esc(a.title)}</h3>
+                  <div class="news-card-byline"><span>Posted by <strong>${B.esc(a.author || "Staff")}</strong></span>${roleHtml}<span>· ${B.esc(formatNewsDate(a.created_at))}${edited ? " (edited)" : ""}</span></div>
+                </div>
+                ${staffControls}
+              </div>
+              <div class="news-card-body">${renderMarkdownLite(a.body)}</div>
+            </article>`;
+        }).join("");
+
+        if (newsCanEdit) {
+          listEl.querySelectorAll("[data-act]").forEach(btn => {
+            btn.addEventListener("click", async () => {
+              const id = Number(btn.getAttribute("data-id"));
+              const act = btn.getAttribute("data-act");
+              const art = newsArticles.find(x => x.id === id);
+              if (!art) return;
+              if (act === "edit") {
+                openEditor(art);
+              } else if (act === "pin") {
+                try {
+                  await newsRequest("/api/news/" + id, "PUT", {
+                    title: art.title, tag: art.tag, author: art.author, author_role: art.author_role || "", body: art.body, pinned: !art.pinned,
+                  });
+                  await loadNews();
+                } catch (err) { alert(err.message); }
+              } else if (act === "delete") {
+                if (!confirm('Delete "' + art.title + '"?')) return;
+                try {
+                  await newsRequest("/api/news/" + id, "DELETE");
+                  await loadNews();
+                } catch (err) { alert(err.message); }
+              }
+            });
+          });
+        }
+      }
+
+      async function loadNews() {
+        try {
+          const data = await B.getJson("/api/news");
+          newsArticles    = data.articles || [];
+          newsCanEdit     = !!data.can_edit;
+          newsDefaultRole = data.default_role || "Admin";
+          renderNews();
+        } catch (_) {
+          listEl.innerHTML = `<div class="news-empty">Unable to load news right now.</div>`;
+        }
+      }
+
+      loadNews();
     })();
   </script>
 </body>

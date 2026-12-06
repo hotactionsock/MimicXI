@@ -110,14 +110,27 @@ local shopPrices = {}
 -- back from gear, the Auction House, crafting and orders meanwhile - saving
 -- for it, as a player does.
 local CORE_SCROLLS = {
-    'SCROLL_OF_CURE_III', 'SCROLL_OF_CURE_IV', 'SCROLL_OF_CURAGA', 'SCROLL_OF_CURAGA_II', 'SCROLL_OF_CURAGA_III',
-    'SCROLL_OF_HASTE', 'SCROLL_OF_RAISE', 'SCROLL_OF_RAISE_II', 'SCROLL_OF_RERAISE', 'SCROLL_OF_REGEN', 'SCROLL_OF_REGEN_II',
-    'SCROLL_OF_REFRESH', 'SCROLL_OF_ERASE', 'SCROLL_OF_ESUNA', 'SCROLL_OF_STONESKIN', 'SCROLL_OF_PHALANX',
-    'SCROLL_OF_PROTECTRA_III', 'SCROLL_OF_SHELLRA_III', 'SCROLL_OF_SNEAK', 'SCROLL_OF_INVISIBLE',
+    'SCROLL_OF_CURE', 'SCROLL_OF_CURE_II', 'SCROLL_OF_CURE_III', 'SCROLL_OF_CURE_IV',
+    'SCROLL_OF_CURAGA', 'SCROLL_OF_CURAGA_II', 'SCROLL_OF_CURAGA_III',
+    'SCROLL_OF_HASTE', 'SCROLL_OF_RAISE', 'SCROLL_OF_RAISE_II', 'SCROLL_OF_RERAISE',
+    'SCROLL_OF_REGEN', 'SCROLL_OF_REGEN_II', 'SCROLL_OF_REFRESH',
+    'SCROLL_OF_ERASE', 'SCROLL_OF_ESUNA', 'SCROLL_OF_PARALYNA', 'SCROLL_OF_SILENA',
+    'SCROLL_OF_CURSNA', 'SCROLL_OF_STONA', 'SCROLL_OF_POISONA', 'SCROLL_OF_BLINDNA', 'SCROLL_OF_VIRUNA',
+    'SCROLL_OF_STONESKIN', 'SCROLL_OF_BLINK', 'SCROLL_OF_PHALANX',
+    'SCROLL_OF_PROTECT', 'SCROLL_OF_PROTECT_II', 'SCROLL_OF_PROTECT_III', 'SCROLL_OF_PROTECT_IV',
+    'SCROLL_OF_SHELL', 'SCROLL_OF_SHELL_II', 'SCROLL_OF_SHELL_III', 'SCROLL_OF_SHELL_IV',
+    'SCROLL_OF_PROTECTRA', 'SCROLL_OF_PROTECTRA_II', 'SCROLL_OF_PROTECTRA_III',
+    'SCROLL_OF_SHELLRA', 'SCROLL_OF_SHELLRA_II', 'SCROLL_OF_SHELLRA_III',
+    'SCROLL_OF_SNEAK', 'SCROLL_OF_INVISIBLE', 'SCROLL_OF_DIA', 'SCROLL_OF_DIA_II',
+    'SCROLL_OF_SLOW', 'SCROLL_OF_PARALYZE', 'SCROLL_OF_DISPEL', 'SCROLL_OF_SLEEP', 'SCROLL_OF_SLEEP_II',
+    'SCROLL_OF_SLEEPGA', 'SCROLL_OF_STUN', 'SCROLL_OF_WARP', 'SCROLL_OF_ESCAPE',
+    'SCROLL_OF_UTSUSEMI_ICHI', 'SCROLL_OF_UTSUSEMI_NI',
 }
 local CORE_KEEP        = 100            -- gil it keeps even buying one
 local CORE_DEFAULT     = 25000          -- a core scroll nobody has priced yet
 local CORE_RECHECK_SEC = 10 * 60
+local PRIORITY_SLOTS   = 5              -- sponsor-pinned spells: WB_S_SPELL_1 .. WB_S_SPELL_5
+local SCROLL_FUTILE_EXPIRE = 3 * 3600   -- Lv 75 bots never level up; expire futile lockouts after 3h
 local coreIds = nil
 local function coreScrollIds()
     if coreIds == nil then
@@ -135,7 +148,40 @@ shop.coreScroll = function(itemId)
     return coreScrollIds()[itemId] == true
 end
 
--- What it's saving for: the cheapest core scroll it's missing (gil), or 0.
+-- Sponsor-pinned high-priority scroll item IDs (set from the Collections tab).
+function shop.priorityScrolls(bot)
+    local out = {}
+    if bot == nil then
+        return out
+    end
+    for i = 1, PRIORITY_SLOTS do
+        local iid = bot:getCharVar('WB_S_SPELL_' .. i)
+        if iid and iid > 0 then
+            out[iid] = i
+        end
+    end
+    return out
+end
+
+-- Auto-clear any sponsor-pinned scroll once the bot has learned it.
+function shop.clearLearnedPriorityScrolls(bot, charId)
+    if bot == nil or GetBotMissingScrolls == nil then
+        return
+    end
+    local missingSet = {}
+    for _, sc in ipairs(GetBotMissingScrolls(charId) or {}) do
+        missingSet[sc.itemId] = true
+    end
+    for i = 1, PRIORITY_SLOTS do
+        local varName = 'WB_S_SPELL_' .. i
+        local iid = bot:getCharVar(varName)
+        if iid and iid > 0 and not missingSet[iid] and not IsUsefulBotScroll(charId, iid) then
+            bot:setCharVar(varName, 0)
+        end
+    end
+end
+
+-- What it's saving for: the cheapest core or sponsor-pinned scroll it's missing (gil), or 0.
 local saving = {} -- charId -> { at, gil }
 function shop.coreSaving(bot)
     local charId = bot:getID()
@@ -144,9 +190,10 @@ function shop.coreSaving(bot)
     if c and now < c.at + CORE_RECHECK_SEC then
         return c.gil
     end
+    local prio = shop.priorityScrolls(bot)
     local gil = 0
     for _, sc in ipairs(GetBotMissingScrolls and GetBotMissingScrolls(charId) or {}) do
-        if coreScrollIds()[sc.itemId] then
+        if prio[sc.itemId] or coreScrollIds()[sc.itemId] then
             local price = shopPrices[sc.itemId] or CORE_DEFAULT
             gil = (gil == 0) and price or math.min(gil, price)
         end
@@ -338,14 +385,25 @@ end
 
 -- The town to buy its missing spells in, or nil: the most (and highest
 -- level) of them it can buy there, discounted for the trip.
+-- Sponsor-pinned priority scrolls override futileZones and get top weight;
+-- core utility/healing/buff spells get a boost so high-level casters catch up.
 function shop.scrollZone(bot, charId, state, missing)
     local index  = vendorIndex()
     local futile = futileZones(bot, state).zones
+    local prio   = shop.priorityScrolls(bot)
+    local core   = coreScrollIds()
     local value  = {}
+    local hasPrioZone = {}
     for _, scroll in ipairs(missing) do
+        local isPrio = prio[scroll.itemId] ~= nil
+        local isCore = core[scroll.itemId] == true
         for zoneId in pairs(index[scroll.itemId] or {}) do
-            if not futile[zoneId] then
-                value[zoneId] = (value[zoneId] or 0) + 1 + (scroll.level or 0) / 10
+            if isPrio or not futile[zoneId] then
+                local w = isPrio and 100 or (1 + (scroll.level or 0) / 10 + (isCore and 4 or 0))
+                value[zoneId] = (value[zoneId] or 0) + w
+                if isPrio then
+                    hasPrioZone[zoneId] = true
+                end
             end
         end
     end
@@ -361,8 +419,9 @@ function shop.scrollZone(bot, charId, state, missing)
             hops = route and route.hops
         end
 
-        if hops and hops <= maxHops then
-            local score = worth * SCROLL_HOP_DECAY ^ hops * (zoneId == home and SCROLL_HOME_BONUS or 1)
+        if hops and (hasPrioZone[zoneId] or hops <= maxHops) then
+            local decay = hasPrioZone[zoneId] and (0.9 ^ hops) or (SCROLL_HOP_DECAY ^ hops)
+            local score = worth * decay * (zoneId == home and SCROLL_HOME_BONUS or 1)
             if score > bestScore then
                 best, bestScore = zoneId, score
             end
@@ -393,7 +452,11 @@ local function recallScrollTrips(bot, state)
 
     local futileLevel = bot:getCharVar('[WB]ScrollFutileLv')
     if state.scrollTripFutile == nil and futileLevel > 0 then
-        state.scrollTripFutile = { level = futileLevel, missing = bot:getCharVar('[WB]ScrollFutileN') }
+        state.scrollTripFutile = {
+            level   = futileLevel,
+            missing = bot:getCharVar('[WB]ScrollFutileN'),
+            at      = bot:getCharVar('[WB]ScrollFutileAt'),
+        }
     end
 end
 
@@ -404,10 +467,6 @@ function shop.wantsScrollTrip(bot, charId, state, now)
 
     recallScrollTrips(bot, state)
 
-    if state.scrollTripLevel == bot:getMainLvl() and now < (state.lastScrollTripAt or 0) + SCROLL_TRIP_RETRY then
-        return nil
-    end
-
     local missingList = shop.missingScrolls(charId)
     local missing     = #missingList
     if missing == 0 then
@@ -415,21 +474,51 @@ function shop.wantsScrollTrip(bot, charId, state, now)
         return nil
     end
 
-    -- Its magic shop didn't have (or it couldn't afford) these last time - a
-    -- Ninja's ninjutsu, sold far from Bastok. Not again until it levels or
-    -- finds it's missing more.
+    -- Check if any sponsor-pinned priority scroll is still missing: if so,
+    -- bypass normal retry and futile lockouts so the bot chases it promptly.
+    local prio = shop.priorityScrolls(bot)
+    local hasPinned = false
+    for _, sc in ipairs(missingList) do
+        if prio[sc.itemId] then
+            hasPinned = true
+            break
+        end
+    end
+
+    if not hasPinned and state.scrollTripLevel == bot:getMainLvl() and now < (state.lastScrollTripAt or 0) + SCROLL_TRIP_RETRY then
+        return nil
+    end
+
+    -- Expire futile lockouts after SCROLL_FUTILE_EXPIRE (3h) so Lv 75 casters
+    -- (who never level up again) periodically catch up once they earn gil.
     local futile = state.scrollTripFutile
-    if futile and futile.level == bot:getMainLvl() and missing <= futile.missing then
+    if futile and (futile.at or 0) > 0 and now >= futile.at + SCROLL_FUTILE_EXPIRE then
+        state.scrollTripFutile = nil
+        state.scrollFutileZones = nil
+        bot:setCharVar('[WB]ScrollFutileLv', 0)
+        bot:setCharVar('[WB]ScrollFutileZLv', 0)
+        futile = nil
+    elseif futile and (futile.at or 0) == 0 and bot:getMainLvl() >= 75 then
+        -- Legacy Lv 75 bots locked before ScrollFutileAt existed: clear once.
+        state.scrollTripFutile = nil
+        state.scrollFutileZones = nil
+        bot:setCharVar('[WB]ScrollFutileLv', 0)
+        bot:setCharVar('[WB]ScrollFutileZLv', 0)
+        futile = nil
+    end
+
+    if not hasPinned and futile and futile.level == bot:getMainLvl() and missing <= futile.missing then
         return nil
     end
 
     -- Nowhere it can reach sells them (or every town that does let it down
-    -- at this level): not again until it levels or is missing more.
+    -- at this level): not again until it levels, 3h pass, or is missing more.
     local zoneId = shop.scrollZone(bot, charId, state, missingList)
     if zoneId == nil then
-        state.scrollTripFutile = { level = bot:getMainLvl(), missing = missing }
+        state.scrollTripFutile = { level = bot:getMainLvl(), missing = missing, at = now }
         bot:setCharVar('[WB]ScrollFutileLv', bot:getMainLvl())
         bot:setCharVar('[WB]ScrollFutileN', missing)
+        bot:setCharVar('[WB]ScrollFutileAt', now)
     end
 
     return zoneId
@@ -732,16 +821,23 @@ function shop.buyHere(bot, charId, state, now)
         end
     end
 
-    -- (core spells first, with all but CORE_KEEP of its gil)
+    -- (sponsor-pinned spells first, then core spells, with all but CORE_KEEP of its gil)
+    local prio = shop.priorityScrolls(bot)
+    local core = coreScrollIds()
     table.sort(ordered, function(a, b)
-        local ca, cb = coreScrollIds()[a.itemId] == true, coreScrollIds()[b.itemId] == true
+        local pa, pb = prio[a.itemId] ~= nil, prio[b.itemId] ~= nil
+        if pa ~= pb then
+            return pa
+        end
+        local ca, cb = core[a.itemId] == true, core[b.itemId] == true
         if ca ~= cb then
             return ca
         end
         return false
     end)
     for _, item in ipairs(ordered) do
-        local can = coreScrollIds()[item.itemId] and (bot:getGil() - CORE_KEEP) or budget(bot)
+        local important = prio[item.itemId] ~= nil or core[item.itemId] == true
+        local can = important and (bot:getGil() - CORE_KEEP) or budget(bot)
         if item.price <= can and IsUsefulBotScroll(charId, item.itemId) then
             if BuyBotShopItem(charId, item.index, 1) then
                 trip.bought = trip.bought + 1
@@ -830,6 +926,7 @@ function shop.finish(bot, charId, state, now)
 
     if trip and trip.bought > 0 then
         ManageBotInventory(charId) -- learn the scrolls
+        shop.clearLearnedPriorityScrolls(bot, charId)
         xi.worldbots.magic.refresh(bot, charId, state, now, true)
         xi.worldbots.gear.plan(bot, charId, state)
         xi.worldbots.gear.base(bot, charId, state)

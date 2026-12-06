@@ -188,6 +188,7 @@ local RAISE_CHECK_SEC            = 3      -- how often a bot that can Raise look
 local RAISE_ACCEPT_SEC           = 3      -- a beat before accepting a raise
 local RAISE_BOSS_CLEAR           = 20     -- in a boss fight: not while the boss is this close to the body...
 local RAISE_BOSS_WAIT_SEC        = 300    -- ...for up to this long
+local RAISING_SEC                = 20     -- getting up from a raise: not a fresh death meanwhile
 local ACTION_CHECK_SEC           = 1      -- in a fight, consider a weapon skill / job ability this often
 local ENGAGE_SETTLE_SEC          = 2      -- start-of-fight abilities wait this long after engaging
 
@@ -663,13 +664,17 @@ local function townHas(zoneId, need)
         return false
     end
 
-    return true -- 'any'
+    return true -- 'any' (or 'walk')
 end
 
 -- The nearest town with `need` ('shop', 'vendor', 'ah', 'mog' or 'any') from
--- zoneId, or 0. Its own nation's cities win a tie.
+-- zoneId, or 0. Its own nation's cities win a tie. 'walk': any town, nearest
+-- on foot - no warps counted (a linkshell's muster: they set out walking from
+-- it, and with warps every crystal town tied - PacificRim mustered in Bastok
+-- Mines for Nuhn in Arrapago Reef, 2026-12-05).
 local function nearestTown(bot, charId, zoneId, need)
-    local warp      = xi.worldbots.warp
+    local walkOnly  = need == 'walk'
+    local warp      = (not walkOnly) and xi.worldbots.warp or nil
     local canWarp   = warp and warp.hasPortal and warp.hasPortal(zoneId)
     -- A friendly outpost here: its nation's city is a teleport away.
     local homeTp    = warp and warp.homeTeleportZone and warp.homeTeleportZone(bot, zoneId)
@@ -719,6 +724,19 @@ local function nearestTown(bot, charId, zoneId, need)
 end
 
 xi.worldbots.nearestTown = nearestTown
+
+-- A town (one of the errand towns): no monsters - nothing to regroup against or
+-- sneak past. (Called from worldbots_party.lua holdForParty, worldbots_travel.lua
+-- and worldbots_combat before this existed - so it never held: Raubahn's
+-- alliance crept across Al Zahbi a few yalms at a time, 2026-12-05.)
+xi.worldbots.isTown = function(zoneId)
+    for _, z in ipairs(errandTowns()) do
+        if z == zoneId then
+            return true
+        end
+    end
+    return false
+end
 
 -- Weighted random spot index, avoiding `exclude` when there's a choice.
 local function pickSocialSpot(spots, exclude)
@@ -863,7 +881,7 @@ local function getState(charId, now)
     local state = states[charId]
 
     if state == nil then
-        state = { lastPositionSaveTime = now, anchor = GetBotAnchor(charId) }
+        state = { lastPositionSaveTime = now or GetSystemTime(), anchor = GetBotAnchor(charId) }
         states[charId] = state
     end
 
@@ -915,6 +933,7 @@ local function reportActivity(bot, charId, state, now, zoneId)
     -- awake (Viridescent walked into Carpenters' Landing on his way to King
     -- Arthro and froze there, the zone asleep "waiting for a slot").
     if
+        (state.goal and state.goal.urgent) or -- (a walk being tested: !worldbot walkto)
         (xi.worldbots.bcnm and xi.worldbots.bcnm.busy(charId)) or
         (xi.worldbots.endgame and xi.worldbots.endgame.eventOf and xi.worldbots.endgame.eventOf(charId) ~= nil)
     then
@@ -1752,11 +1771,62 @@ local function unstickInZone(bot, charId, state, now, kind)
     return true
 end
 
+-- Wedged on the way somewhere it has a navmesh route to: past the snag,
+-- onto the route a few corners on. A ledge or step the mesh joins up but the
+-- walker can't get over - Bhaflau Thickets' drop just inside the Al Zahbi
+-- gate (372, -12, -8) wedged Ayame, Jihl and Cindy, leading Elysium's Dea
+-- alliance, and the home warp scattered all 18 back to Bastok, 2026-12-05.
+-- At most HOP.MAX in HOP.WINDOW_SEC; past that the usual rescues. (A field,
+-- not locals: this file's main chunk is at Lua's 200-local limit.)
+xi.worldbots._hop = { ALONG_YALMS = 12, MAX = 8, WINDOW_SEC = 10 * 60 }
+xi.worldbots._hop.past = function(bot, charId, state, now, here, target)
+    local HOP = xi.worldbots._hop
+    if target == nil or GetBotNavRoute == nil then
+        return false
+    end
+    local h = state.hops
+    if h == nil or now > h.since + HOP.WINDOW_SEC then
+        h = { since = now, n = 0 }
+        state.hops = h
+    end
+    if h.n >= HOP.MAX then
+        return false
+    end
+    local r = GetBotNavRoute(bot:getZoneID(), here.x, here.y, here.z, target.x, target.y, target.z)
+    local route = r and r.route
+    if route == nil or #route < 2 then
+        return false
+    end
+    -- The first corner at least HOP.ALONG_YALMS along the route (else its end).
+    local along, prev, to = 0, here, nil
+    for _, c in ipairs(route) do
+        along = along + distance(prev, c)
+        prev  = c
+        if along >= HOP.ALONG_YALMS then
+            to = c
+            break
+        end
+    end
+    to = to or route[#route]
+    if distance(here, to) < 3 then
+        return false
+    end
+    h.n = h.n + 1
+    state.wedged = nil
+    clearMovement(state)
+    bot:setPos(to.x, to.y, to.z, bot:getRotPos())
+    diag(charId, 'wedged - hopped along its route to %s', fmtPos(to))
+    xi.worldbots.log.event(bot, xi.worldbots.log.DETAIL, 'travel', 'unstuck_hop',
+        string.format('%s got stuck on the way in %s and got past it', bot:getName(), GetBotZoneName(bot:getZoneID())),
+        { zone = GetBotZoneName(bot:getZoneID()), x = math.floor(here.x), y = math.floor(here.y), z = math.floor(here.z) })
+    return true
+end
+
 -- A walk of any kind stalled here. Stalling again and again in the same
 -- spot means the bot is wedged somewhere the navmesh can't lead it out of - a
 -- hollow it dropped into, scenery - and no new goal will help: warp home, as
 -- a stuck player would. True = warped (the entity is gone).
-local function wedgedCheck(charId, state, now, currentPos)
+local function wedgedCheck(charId, state, now, currentPos, target)
     local w = state.wedged
     if w == nil or now > w.since + WEDGED_WINDOW_SEC or distance(currentPos, w.pos) > WEDGED_YALMS then
         state.wedged = { pos = { x = currentPos.x, y = currentPos.y, z = currentPos.z }, since = now, stalls = 1 }
@@ -1772,6 +1842,9 @@ local function wedgedCheck(charId, state, now, currentPos)
     state.wedged = nil
     local home   = GetBotHomePoint(charId)
     local bot    = GetPlayerByID(charId)
+    if bot and xi.worldbots._hop.past(bot, charId, state, now, currentPos, target) then
+        return false -- (still here, walking on)
+    end
     if bot and unstickInZone(bot, charId, state, now, 'wedged') then
         return true
     end
@@ -1913,10 +1986,26 @@ local function travelStep(charId, state, now, currentPos, moving)
         result = 'stuck'
     end
 
+    -- Stalled on the way to a zone line the navmesh says it can reach: a
+    -- ledge or stair the walker can't take - over it at once, not after
+    -- three stalls (the first drops the goal: Hugo, bound for Whitegate,
+    -- stuck at Port Bastok's stair up to Alib-Mufalib at (-120, 4, -37) and
+    -- turned back to Bastok Markets - every bot did, 2026-12-05).
+    if result == 'stuck' then
+        local bot = GetPlayerByID(charId)
+        if bot and xi.worldbots._hop.past(bot, charId, state, now, currentPos, travel.target) then
+            -- (clearMovement dropped the travel: picked up again from here)
+            return false
+        end
+    end
+
     if result == 'stuck' then
         diag(charId, 'could not reach zone line %d - dropping goal', travel.lineId)
-        if wedgedCheck(charId, state, now, currentPos) then
+        if wedgedCheck(charId, state, now, currentPos, travel.target) then
             return true
+        end
+        if state.travel == nil then
+            return false -- (hopped past a snag: the walk starts over from there)
         end
 
         state.goal            = nil
@@ -1968,8 +2057,11 @@ local function relocateStep(bot, charId, state, now, currentPos, moving)
     end
     local result = walkStep(charId, state, walk, now, currentPos, moving, reach)
 
-    if result == 'stuck' and wedgedCheck(charId, state, now, currentPos) then
+    if result == 'stuck' and wedgedCheck(charId, state, now, currentPos, walk.target) then
         return true
+    end
+    if result == 'stuck' and state.walk == nil then
+        return -- (hopped past a snag: the walk starts over from there)
     end
 
     if result == 'arrived' or result == 'stuck' then
@@ -2806,6 +2898,15 @@ local function combatActions(bot, charId, state, now)
         return
     end
 
+    -- Its target in the air (melee can't land - worldbots_ranged.lua
+    -- airborne): fire whatever it has, then its spells below; no weapon
+    -- skills (they'd miss - the TP waits for it to land). A shooter's own
+    -- skills are ranged: it carries on as usual.
+    local grounded = xi.worldbots.ranged and xi.worldbots.ranged.airborne(foe) and not xi.worldbots.ranged.isShooter(bot)
+    if grounded and xi.worldbots.ranged.shoot(bot, charId, state, now) then
+        return
+    end
+
     -- A Dancer keeps TP for waltzes while someone's in trouble - until it has
     -- plenty (worldbots_dancer.lua holdsForWaltz).
     local saveForWaltz = xi.worldbots.dancer and xi.worldbots.dancer.holdsForWaltz and xi.worldbots.dancer.holdsForWaltz(bot, charId, now)
@@ -2820,7 +2921,7 @@ local function combatActions(bot, charId, state, now)
     end
 
     if
-        bot:getTP() >= 1000 and not saveForWaltz and not (hesitate and bot:getTP() < 2000) and
+        bot:getTP() >= 1000 and not saveForWaltz and not grounded and not (hesitate and bot:getTP() < 2000) and
         (xi.worldbots.strategy == nil or xi.worldbots.strategy.mayWeaponskill(bot, charId, now))
     then
         -- In a party: close an open skillchain, open one with a ready partner,
@@ -2893,6 +2994,13 @@ end
 -- Lie dead a while, then return to the home point. The goal survives the trip
 -- (see the zone-change handling in onZoneTick), so it walks back afterwards.
 local function deathStep(charId, state, now)
+    -- Raised and getting up (still flagged dead through the raise's few
+    -- seconds): not another death. (2026-12-04: every raise was followed by
+    -- a "died" the same second - 600 of 5101 deaths in a day - each one
+    -- counted against its memory, its party and its job trial.)
+    if now < (state.raisingUntil or 0) then
+        return
+    end
     if state.deadSince == nil then
         state.deadSince = now
         state.healing   = false
@@ -2941,6 +3049,7 @@ local function deathStep(charId, state, now)
             bossNear = math.sqrt(dx * dx + dz * dz) < RAISE_BOSS_CLEAR
         end
         if not bossNear and now >= state.raiseSeenAt + RAISE_ACCEPT_SEC and AcceptBotRaise(charId) then
+            state.raisingUntil = now + RAISING_SEC
             diag(charId, 'accepted a raise')
             state.deadSince, state.raiseSeenAt, state.raiserSeenAt, state.raiserCheckAt = nil, nil, nil, nil
             xi.worldbots.log.event(bot, xi.worldbots.log.NOTABLE, 'death', 'raised',
@@ -2971,7 +3080,9 @@ local function deathStep(charId, state, now)
     -- In a linkshell's boss fight: it lies there for a raise as long as it
     -- takes (up to DEATH_MAX_WAIT_SEC) - home-pointing out of an HNM is out
     -- of the fight for good (four testers were gone from Fafnir that way).
-    local inEvent     = xi.worldbots.endgame and xi.worldbots.endgame.eventOf and xi.worldbots.endgame.eventOf(charId) ~= nil
+    -- (Only where it's fought: four of Elysium's Byakko team lay dead by Mother
+    -- Globe in the Shrine, the event a zone away - 2026-12-06.)
+    local inEvent     = xi.worldbots.endgame and xi.worldbots.endgame.raiseLikely and xi.worldbots.endgame.raiseLikely(charId)
     if
         dead >= DEATH_MAX_WAIT_SEC or
         (not inEvent and alone >= DEATH_WAIT_SEC and (not partyRaiser or dead >= RAISE_WAIT_SEC))
@@ -4233,7 +4344,7 @@ xi.worldbots.onZoneTick = function(zone, bots)
             -- on a battlefield run: gathering, entering, fighting, the crate (worldbots_bcnm.lua)
         elseif not tester and xi.worldbots.craft and xi.worldbots.craft.step(bot, charId, state, now) then
             -- synthesising (worldbots_craft.lua)
-        elseif not tester and xi.worldbots.nm.opportunity(bot, charId, state, now, zoneId) then
+        elseif not tester and not (xi.worldbots.endgame and xi.worldbots.endgame.inDynamis and xi.worldbots.endgame.inDynamis(bot)) and xi.worldbots.nm.opportunity(bot, charId, state, now, zoneId) then
             -- an NM up nearby with a drop it doesn't have: going for it, then back to levelling (worldbots_nm.lua)
         elseif xi.worldbots.nm.campTargetUp(charId, state, zoneId) and xi.worldbots.nm.step(bot, charId, state, now, zoneId) then
             -- the NM it's camping is up: straight for it, wherever it is (worldbots_nm.lua)

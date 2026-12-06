@@ -95,6 +95,7 @@ local function usage(player)
     player:printToPlayer('!worldbot linkshell list - every bot linkshell, its leader and members')
     player:printToPlayer('!worldbot linkshell player <social|endgame> <accid> <leader> <other> <Name> - a player-founded linkshell (the website shop)')
     player:printToPlayer('!worldbot linkshell add|remove <lsId> <charid>, disband <lsId> - the members of a player linkshell (the website)')
+    player:printToPlayer('!worldbot linkshell officer <lsId> <charid> <0|1>, decide <lsId> <charid> <accept|reject> - a player linkshell sponsor calls')
     player:printToPlayer('!worldbot linkshell bank <id> - a linkshell bank: its gil and items')
     player:printToPlayer('!worldbot party form <leaderid> <id> [id...] - put bots in a party (first = leader)')
     player:printToPlayer('!worldbot party disband <charid> - break up that bot\'s party')
@@ -270,6 +271,7 @@ local function sponsorCommand(player, rest)
         if bot ~= nil then
             player:printToPlayer(string.format('%s is already online.', name))
         elseif SpawnBotCharacter(charId) ~= nil then
+            SetBotSleep(charId, 0) -- (its break is over: else a restart leaves it out)
             player:printToPlayer(string.format('%s is logging in.', name))
         else
             player:printToPlayer(string.format('%s could not log in - see the map server log.', name))
@@ -422,7 +424,11 @@ local function sponsorCommand(player, rest)
         end
 
         if bot == nil then
-            if on and SpawnBotCharacter(charId) ~= nil then
+            local spawned = on and SpawnBotCharacter(charId)
+            if spawned then
+                SetBotSleep(charId, 0)
+                spawned:setCharVar('WB_S_HOLD', GetSystemTime())
+                campaign.forgetHoldCache()
                 player:printToPlayer(string.format('%s is logging in and will be kept online.', name))
             else
                 needsOnline()
@@ -432,6 +438,9 @@ local function sponsorCommand(player, rest)
         end
 
         bot:setCharVar('WB_S_HOLD', on and GetSystemTime() or 0)
+        if on then
+            SetBotSleep(charId, 0)
+        end
         campaign.forgetHoldCache()
         player:printToPlayer(string.format('%s: keep online %s.', name, on and 'on' or 'off'))
     elseif action == 'hnmwish' then
@@ -1550,6 +1559,52 @@ commandObj.onTrigger = function(player, args)
         for _, v in ipairs(vendors) do
             player:printToPlayer(string.format('  (%.1f, %.1f, %.1f)', v.x, v.y, v.z))
         end
+    elseif sub == 'route' then
+        -- !worldbot route <fromzone> <tozone> [charid]: the travel planner's next
+        -- line and hop count between two zones; with a bot, its goal, travel, party
+        -- record and (as an event organiser) where its event's members are.
+        local a, b, c = (rest or ''):match('^(%d+)%s+(%d+)%s*(%d*)$')
+        if a == nil then
+            player:printToPlayer('!worldbot route <fromzone> <tozone> [charid]')
+            return
+        end
+        local r = GetBotRouteNextLine(tonumber(a), tonumber(b), tonumber(c))
+        player:printToPlayer(r and string.format('next line %s -> zone %s, %s hops', tostring(r.id), tostring(r.zoneId), tostring(r.hops)) or 'no route')
+        local id = tonumber(c)
+        local st = id and xi.worldbots.internal and xi.worldbots.internal.peekState and xi.worldbots.internal.peekState(id)
+        if st then
+            local g = st.goal
+            player:printToPlayer(string.format('goal=%s zone=%s travel=%s walk=%s inCombat=%s',
+                g and g.kind or 'nil', g and tostring(g.zoneId) or '-', st.travel and 'yes' or 'no', st.walk and 'yes' or 'no', tostring(st.inCombat)))
+            for _, part in ipairs({ 'travel', 'walk', 'goal' }) do
+                for k, v in pairs(st[part] or {}) do
+                    if type(v) ~= 'table' then
+                        player:printToPlayer(string.format('  %s.%s = %s', part, k, tostring(v)))
+                    end
+                end
+            end
+            local pb = GetPlayerByID(id)
+            local rec = pb and xi.worldbots.party and xi.worldbots.party.get and xi.worldbots.party.get(pb, id, GetSystemTime())
+            for k, v in pairs(rec or {}) do
+                if type(v) ~= 'table' then
+                    player:printToPlayer(string.format('  party.%s = %s', k, tostring(v)))
+                elseif k == 'excused' or k == 'members' then
+                    local ks = {}
+                    for kk, vv in pairs(v) do ks[#ks + 1] = tostring(kk) .. '=' .. tostring(type(vv) == 'table' and (vv.charId or '?') or vv) end
+                    player:printToPlayer(string.format('  party.%s = {%s}', k, table.concat(ks, ' ')))
+                end
+            end
+            for _, ev in pairs((xi.worldbots.endgame or {}).active or {}) do
+                if ev.organiser == id and pb then
+                    for mid in pairs(ev.members or {}) do
+                        local mb = GetPlayerByID(mid)
+                        player:printToPlayer(string.format('  ev member %d %s zone %s dist %s dead %s', mid, mb and mb:getName() or '?',
+                            mb and mb:getZoneID() or '-', mb and mb:getZoneID() == pb:getZoneID() and string.format('%.1f', pb:checkDistance(mb)) or '-',
+                            mb and tostring(mb:isDead()) or '-'))
+                    end
+                end
+            end
+        end
     elseif sub == 'lines' then
         local zoneId = zoneArg(player, rest)
         if zoneId == nil then
@@ -2194,6 +2249,24 @@ commandObj.onTrigger = function(player, args)
                 why = 'not a member'
             end
             player:printToPlayer(ok and string.format('player-ls: ok %s', lsId) or ('player-ls: error ' .. tostring(why)))
+        elseif action == 'officer' then
+            -- !worldbot linkshell officer <lsId> <charid> <0|1> (player_ls.py)
+            local lsId, charId, on = (args2 or ''):match('^(%d+)%s+(%d+)%s+([01])$')
+            if not lsId then
+                player:printToPlayer('player-ls: error usage: linkshell officer <lsId> <charid> <0|1>')
+                return
+            end
+            local ok, why = ls.playerOfficer(tonumber(lsId), tonumber(charId), on == '1')
+            player:printToPlayer(ok and string.format('player-ls: ok %s', lsId) or ('player-ls: error ' .. tostring(why)))
+        elseif action == 'decide' then
+            -- !worldbot linkshell decide <lsId> <charid> <accept|reject> (player_ls.py)
+            local lsId, charId, what = (args2 or ''):match('^(%d+)%s+(%d+)%s+(%a+)$')
+            if not lsId or (what ~= 'accept' and what ~= 'reject') then
+                player:printToPlayer('player-ls: error usage: linkshell decide <lsId> <charid> <accept|reject>')
+                return
+            end
+            local ok, why = ls.playerDecide(tonumber(lsId), tonumber(charId), what == 'accept', GetSystemTime())
+            player:printToPlayer(ok and string.format('player-ls: ok %s', lsId) or ('player-ls: error ' .. tostring(why)))
         elseif action == 'disband' then
             local lsId = tonumber((args2 or ''):match('^(%d+)$') or '')
             player:printToPlayer(lsId and ls.playerDisband(lsId) and string.format('player-ls: ok %d', lsId) or 'player-ls: error not a player linkshell')
@@ -2457,7 +2530,7 @@ commandObj.onTrigger = function(player, args)
                 local nav = GetBotNavRoute(zoneId, t.x, t.y, t.z, t.x, t.y, t.z)
                 player:printToPlayer(string.format('%s (lv%d-%d, con %d, up %s, respawn %ds): zone %d (%.0f,%.0f,%.0f) island %d - %s', def.name,
                     t.minLevel or 0, t.maxLevel or 0, t.con or -1, tostring(t.spawned), t.respawnSec or -1, zoneId, t.x, t.y, t.z,
-                    nav.fromIsland or 0, r == nil and 'NO WAY' or r.here and 'here' or string.format('via line %d -> %d, %d hops', r.id, r.zoneId, r.hops or 0)))
+                    nav.fromIsland or 0, r == nil and (xi.worldbots.endgame._Z.spotCutOff(bot:getID(), zoneId, t) and 'NO WAY, cut off: not called' or 'NO WAY') or r.here and 'here' or string.format('via line %d -> %d, %d hops', r.id, r.zoneId, r.hops or 0)))
             end
         end
     elseif sub == 'gather' then
@@ -2647,6 +2720,22 @@ commandObj.onTrigger = function(player, args)
                 table.insert(fx, tostring(e:getEffectType()))
             end
             player:printToPlayer('  effects: ' .. table.concat(fx, ' '))
+            player:printToPlayer(string.format('  job %d/%d lv %d, main hand %d, off hand %d, dual wield %s', bot:getMainJob(), bot:getSubJob(), bot:getMainLvl(),
+                bot:getEquipID(xi.slot.MAIN), bot:getEquipID(xi.slot.SUB), tostring(bot:hasTrait(xi.trait.DUAL_WIELD))))
+            -- (what its AI holds: the plain values, and each plan's)
+            local st, out = xi.worldbots.internal.getState and xi.worldbots.internal.getState(n[1]) or {}, {}
+            for k, v in pairs(st) do
+                if type(v) ~= 'table' and type(v) ~= 'function' then
+                    table.insert(out, k .. '=' .. tostring(v))
+                end
+            end
+            for _, k in ipairs({ 'goal', 'walk', 'travel', 'chat' }) do
+                for k2, v in pairs(type(st[k]) == 'table' and st[k] or {}) do
+                    table.insert(out, k .. '.' .. k2 .. '=' .. (type(v) == 'table' and '{..}' or tostring(v)))
+                end
+            end
+            table.sort(out)
+            player:printToPlayer(string.format('  now %d: %s', GetSystemTime(), table.concat(out, ' ')))
             return
         end
         if not bot or not n[5] then
@@ -2665,6 +2754,8 @@ commandObj.onTrigger = function(player, args)
         state.goal.untilTime = os.time() + 3600
         state.goal.reachSpot = { x = n[3], y = n[4], z = n[5] }
         state.goal.spot      = { x = n[3], y = n[4], z = n[5] }
+        state.goal.urgent    = true -- (its zone kept awake for the test)
+        SetBotActivity(n[1], 3, 0)
         player:printToPlayer(string.format('%s walking to (%.0f, %.0f, %.0f) in zone %d', bot:getName(), n[3], n[4], n[5], n[2]))
     elseif sub == 'levelzones' then
         -- !worldbot levelzones <level> <from zone> [party size] [hops]: where
@@ -2851,6 +2942,118 @@ commandObj.onTrigger = function(player, args)
                 player:printToPlayer(string.format('%s: code %s why %s | cands %s barred %s fit %s lowLv %s lowGear %s due %s',
                     def.key, tostring(f.code), tostring(f.why), tostring(c.cands), tostring(c.barred), tostring(c.fit),
                     tostring(c.lowLv), tostring(c.lowGear), tostring(f.due)))
+            end
+        end
+    elseif sub == 'endgame' and rest:match('^recamp%s+%d+') then
+        -- !worldbot endgame recamp <lsId>: a running NM event's leader back on
+        -- its camp (lost to a GM bring/goal - the team follows the camp, and
+        -- the event ends as "the camp is over" without it).
+        local lsId = tonumber(rest:match('^recamp%s+(%d+)'))
+        local eg   = xi.worldbots.endgame
+        local ev   = eg.active and eg.active[lsId]
+        local now  = GetSystemTime()
+        local lead = ev and ev.leaderId and GetPlayerByID(ev.leaderId)
+        local st   = lead and xi.worldbots.internal.getState(ev.leaderId, now)
+        if not (ev and ev.mobId and st) then
+            player:printToPlayer('No running NM event with a leader for linkshell ' .. tostring(lsId))
+            return
+        end
+        st.travel, st.walk, st.goal = nil, nil, nil
+        local ok, why = xi.worldbots.nm.campChosen(lead, ev.leaderId, st, now, ev.mobId, true, { endgame = true })
+        local plan = st.goal and st.goal.nm
+        if ok and ev.clearing and plan and plan.mobId == ev.mobId and plan.mode == 'pop' then
+            plan.mode = 'wait' -- (the pop comes after the clearing - Z.clearStep)
+        end
+        player:printToPlayer(string.format('%s: camp %s%s', lead:getName(), ok and 'set' or 'not set', why and (' (' .. tostring(why) .. ')') or ''))
+    elseif sub == 'thfwatch' then
+        -- !worldbot thfwatch <charid>: TEMP (2026-12-06, Anya at Iriz Ima) - one
+        -- line: where it stands against its target, TP, SA/TA, what moves it.
+        local b = GetPlayerByID(tonumber(rest) or 0)
+        local t = b and b:getTarget()
+        if b == nil or t == nil then
+            player:printToPlayer('no bot / no target')
+            return
+        end
+        local st = xi.worldbots.internal.peekState(b:getID()) or {}
+        local facing = utils.rotationToAngle(t:getRotPos())
+        local at = utils.getWorldAngle({ x = t:getXPos(), y = t:getYPos(), z = t:getZPos() }, { x = b:getXPos(), y = b:getYPos(), z = b:getZPos() })
+        local rel = math.floor(math.deg(((at - facing) + math.pi) % (2 * math.pi) - math.pi))
+        local tt = t:getTarget()
+        player:printToPlayer(string.format('%s pos (%.1f,%.1f) d%.1f rel%d behind %s eng %s TP %d SA %s TA %s | mob on %s | dodging %s stratMove %s saWait %s taWait %s anim %d',
+            b:getName(), b:getXPos(), b:getZPos(), b:checkDistance(t), rel, tostring(b:isBehind(t)), tostring(b:isEngaged()), b:getTP(),
+            tostring(b:hasStatusEffect(xi.effect.SNEAK_ATTACK)), tostring(b:hasStatusEffect(xi.effect.TRICK_ATTACK)),
+            tt and tt:getName() or '-', tostring(xi.worldbots.strategy and xi.worldbots.strategy.dodging and xi.worldbots.strategy.dodging[b:getID()]),
+            tostring(st.stratMoveAt), tostring(st.saWaitSince), tostring(st.taWaitSince), b:getAnimation()))
+    elseif sub == 'endgame' and rest:match('^ev%s+%d+') then
+        -- !worldbot endgame ev <lsId>: (read-only) the active event's fields,
+        -- one level into its tables - spot, muster, clearing, plan...
+        local lsId = tonumber(rest:match('^ev%s+(%d+)'))
+        local ev   = xi.worldbots.endgame.active[lsId]
+        if ev == nil then
+            player:printToPlayer('no active event')
+            return
+        end
+        local function xyz(p)
+            return type(p) == 'table' and string.format('(%.1f, %.1f, %.1f)', p.x or 0, p.y or 0, p.z or 0) or tostring(p)
+        end
+        player:printToPlayer('  spot ' .. xyz(ev.spot))
+        -- (clearing before a pop: what's still to kill around the ???, and
+        -- what the first fighter sees of each)
+        local Z = xi.worldbots.endgame._Z
+        if ev.clearing and Z and Z.clearTargets then
+            local by = ev.clearing.ids and ev.clearing.ids[1]
+            local who = {}
+            for _, id in ipairs(ev.clearing.ids or {}) do
+                local cb = GetPlayerByID(id)
+                table.insert(who, string.format('%d:%s:%s%s', id, cb and cb:getName() or '-', cb and tostring(cb:getMainJob()) or '-',
+                    cb and cb:isEngaged() and ':ENG' or ''))
+            end
+            player:printToPlayer('  clear ids ' .. table.concat(who, ' '))
+            for i, t in ipairs(Z.clearTargets(ev, by)) do
+                if i > 8 then
+                    break
+                end
+                local mob = GetMobByID(t.id)
+                local st  = by and GetBotMobStatus(by, t.id) or {}
+                player:printToPlayer(string.format('  clear %d %s d%.0f pos %s | for %s: found %s alive %s dist %s claimed %s ours %s',
+                    t.id, mob and mob:getName() or '?', t.d, mob and xyz({ x = mob:getXPos(), y = mob:getYPos(), z = mob:getZPos() }) or '-',
+                    tostring(by), tostring(st.found), tostring(st.alive), tostring(st.distance and math.floor(st.distance)),
+                    tostring(st.claimed), tostring(st.ours)))
+            end
+        end
+        local ids = {}
+        for id in pairs(ev.members or {}) do
+            table.insert(ids, id)
+        end
+        table.sort(ids)
+        for _, id in ipairs(ids) do
+            local st = id and xi.worldbots.internal.peekState(id)
+            local g  = st and st.goal
+            local b  = GetPlayerByID(id or 0)
+            player:printToPlayer(string.format('  %d %s z%s %s cmb %s: goal %s z%s settled %s reach %s spot %s nm.mode %s nm.spot %s', id, b and b:getName() or '-',
+                b and tostring(b:getZoneID()) or '-', b and xyz({ x = b:getXPos(), y = b:getYPos(), z = b:getZPos() }) or '-',
+                tostring(st and st.inCombat), g and g.kind or '-', g and tostring(g.zoneId) or '-', g and tostring(g.settled) or '-',
+                g and xyz(g.reachSpot) or '-', g and xyz(g.spot) or '-', g and g.nm and tostring(g.nm.mode) or '-', g and g.nm and xyz(g.nm.spot) or '-'))
+        end
+        local keys = {}
+        for k in pairs(ev) do
+            table.insert(keys, tostring(k))
+        end
+        table.sort(keys)
+        for _, k in ipairs(keys) do
+            local v = ev[k]
+            if type(v) == 'table' and k ~= 'members' and k ~= 'team' then
+                local parts = {}
+                for kk, vv in pairs(v) do
+                    if type(vv) ~= 'table' and #parts < 12 then
+                        table.insert(parts, tostring(kk) .. '=' .. tostring(vv))
+                    elseif #parts < 12 then
+                        table.insert(parts, tostring(kk) .. '={..}')
+                    end
+                end
+                player:printToPlayer(string.format('  %s = {%s}', k, table.concat(parts, ' ')))
+            elseif type(v) ~= 'table' and type(v) ~= 'function' then
+                player:printToPlayer(string.format('  %s = %s', k, tostring(v)))
             end
         end
     elseif sub == 'endgame' and rest:match('^reach%s+%d+') then

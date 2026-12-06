@@ -54,7 +54,16 @@ CRAFTS = {49: 'Woodworking', 50: 'Smithing', 51: 'Goldsmithing', 52: 'Clothcraft
           53: 'Leathercraft', 54: 'Bonecraft', 55: 'Alchemy', 56: 'Cooking'}
 
 # Must match worldbots_campaign.lua.
-KINDS = {1: 'level', 2: 'craft', 3: 'nm', 4: 'zone', 5: 'treasure', 6: 'farm', 7: 'story'}
+KINDS = {1: 'level', 2: 'craft', 3: 'nm', 4: 'zone', 5: 'treasure', 6: 'farm', 7: 'story',
+         8: 'merits', 9: 'gather', 10: 'fish', 11: 'gil'}
+# A gathering campaign's HELM type (WB_C_A = xi.helmType, 0 = any, digging too).
+HELM_TYPES = {0: 'any', 1: 'harvesting', 2: 'excavation', 3: 'logging', 4: 'mining'}
+HELM_IDS = {token: hid for hid, token in HELM_TYPES.items()}
+MAX_MERITS = 30
+MAX_GATHER = 99
+MAX_FISH = 99
+MIN_GIL, MAX_GIL = 1000, 10000000
+MERIT_LEVEL = 75
 # A story campaign's category (WB_C_A; worldbots_quests.lua quests.CATEGORIES):
 # token, what it's called, the nation rank it needs.
 STORY_CATS = {1: ('nation', 'nation missions', 1), 2: ('zilart', 'Rise of the Zilart missions', 6),
@@ -244,6 +253,12 @@ def _zone_names(cur):
 
 # ── Campaign as stored (char vars) -> for display ────────────────────────────
 
+def _main_level(cur, charid):
+    cur.execute('SELECT mlvl FROM char_stats WHERE charid = ?', (charid,))
+    row = cur.fetchone()
+    return int(row[0] or 0) if row else None
+
+
 def _nation_rank(cur, charid):
     cur.execute('SELECT c.nation, p.rank_sandoria, p.rank_bastok, p.rank_windurst FROM chars c '
                 'LEFT JOIN char_profile p ON p.charid = c.charid WHERE c.charid = ?', (charid,))
@@ -280,6 +295,15 @@ def describe_campaign(kind, a, b, zone_names=None, nm_name=None, item_name=None)
     if kind == 4:
         zone = (zone_names or {}).get(a) or 'zone %d' % a
         return 'Train in %s for %d hour%s' % (zone, b, '' if b == 1 else 's')
+    if kind == 8:
+        return 'Earn %d merit point%s' % (b, '' if b == 1 else 's')
+    if kind == 9:
+        how = HELM_TYPES.get(a, 'any')
+        return 'Gather %d item%s%s' % (b, '' if b == 1 else 's', '' if how == 'any' else ' by ' + how)
+    if kind == 10:
+        return 'Catch %d fish' % b
+    if kind == 11:
+        return 'Earn {:,} gil'.format(b)
     return ''
 
 
@@ -299,7 +323,7 @@ def _campaign(cur, charid):
         cur.execute('SELECT value FROM char_skills WHERE charid = ? AND skillid = ?', (charid, a))
         row = cur.fetchone()
         current = int((row[0] or 0) // 10) if row else 0
-    elif kind in (3, 5, 6, 7):
+    elif kind in (3, 5, 6, 7, 8, 9, 10, 11):
         current = prog
     else:
         current = prog // 3600
@@ -622,7 +646,9 @@ def api_sponsor_options():
             'bots':   bots,
             'stories': [{'id': token, 'name': name, 'rank': need} for _, (token, name, need) in sorted(STORY_CATS.items())],
             'limits': {'job_level': MAX_JOB_LEVEL, 'story': MAX_STORY, 'craft_level': CRAFT_MAX_LEVEL,
-                       'nm_count': MAX_NM_COUNT, 'zone_hours': MAX_ZONE_HOURS, 'caskets': MAX_CASKETS, 'cap_hours': CAP_ONLINE_SEC // 3600},
+                       'nm_count': MAX_NM_COUNT, 'zone_hours': MAX_ZONE_HOURS, 'caskets': MAX_CASKETS, 'cap_hours': CAP_ONLINE_SEC // 3600,
+                       'merits': MAX_MERITS, 'merit_level': MERIT_LEVEL, 'gather': MAX_GATHER, 'fish': MAX_FISH,
+                       'gil_min': MIN_GIL, 'gil_max': MAX_GIL},
         }
 
     return jsonify(_with_cursor(load))
@@ -851,6 +877,25 @@ def build_action(data, charid, online, zone_ids=None, find_nm=None, nm_item=None
             grade = GRADE_IDS[token]
             what = GRADES[grade][1] + ('' if count == 1 else 's')
             args, detail, a, b = 'campaign treasure %d %s' % (count, token), 'Open %d %s' % (count, what), grade, count
+        elif kind == 'merits':
+            count = _int(data.get('count'), 1, MAX_MERITS, 'The merit points')
+            level = _with_cursor(lambda cur: _main_level(cur, charid))
+            if level is not None and level < MERIT_LEVEL:
+                raise ActionError('Merit points need level %d (it is %d)' % (MERIT_LEVEL, level))
+            args, detail, a, b = 'campaign merits %d' % count, describe_campaign(8, 0, count), 0, count
+        elif kind == 'gather':
+            count = _int(data.get('count'), 1, MAX_GATHER, 'How many items')
+            token = str(data.get('helm') or 'any')
+            if token not in HELM_IDS:
+                raise ActionError('Pick how it gathers')
+            a = HELM_IDS[token]
+            args, detail, b = 'campaign gather %d %s' % (count, token), describe_campaign(9, a, count), count
+        elif kind == 'fish':
+            count = _int(data.get('count'), 1, MAX_FISH, 'How many fish')
+            args, detail, a, b = 'campaign fish %d' % count, describe_campaign(10, 0, count), 0, count
+        elif kind == 'gil':
+            amount = _int(data.get('amount'), MIN_GIL, MAX_GIL, 'The gil')
+            args, detail, a, b = 'campaign gil %d' % amount, describe_campaign(11, 0, amount), 0, amount
         elif kind == 'story':
             token = str(data.get('story') or '')
             if token not in STORY_CAT_IDS:

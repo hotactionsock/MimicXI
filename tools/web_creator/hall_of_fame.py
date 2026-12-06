@@ -53,6 +53,27 @@ HNMS = [('king_arthro', 'King Arthro'), ('charybdis', 'Charybdis'), ('simurgh', 
         ('byakko', 'Byakko'), ('genbu', 'Genbu'), ('seiryu', 'Seiryu'), ('suzaku', 'Suzaku'), ('kirin', 'Kirin')]
 HNM_KEYS = {k for k, _ in HNMS}
 
+# Lv 75 Relic shield, instrument, and weapons: (item_id, milestone_key, display_name).
+RELICS = [
+    (15070, 'aegis',         'Aegis (Shield)'),
+    (18342, 'gjallarhorn',   'Gjallarhorn'),
+    (18264, 'spharai',       'Spharai'),
+    (18270, 'mandau',        'Mandau'),
+    (18276, 'excalibur',     'Excalibur'),
+    (18282, 'ragnarok',      'Ragnarok'),
+    (18288, 'guttler',       'Guttler'),
+    (18294, 'bravura',       'Bravura'),
+    (18300, 'gungnir',       'Gungnir'),
+    (18306, 'apocalypse',    'Apocalypse'),
+    (18312, 'kikoku',        'Kikoku'),
+    (18318, 'amanomurakumo', 'Amanomurakumo'),
+    (18324, 'mjollnir',      'Mjollnir'),
+    (18330, 'claustrum',     'Claustrum'),
+    (18336, 'annihilator',   'Annihilator'),
+    (18348, 'yoichinoyumi',  'Yoichinoyumi'),
+]
+RELIC_BY_ITEM = {iid: (key, name) for iid, key, name in RELICS}
+
 # Shown in this order: (group key, group label, [(milestone key, label)]).
 GROUPS = [
     ('levels', 'Levels', [('level_{}'.format(l), 'First to level {}'.format(l)) for l in LEVELS] +
@@ -68,6 +89,8 @@ GROUPS = [
     # (linkshells, 2026-11-27: the place goes to the linkshell - the leader who
     # called it is the one recorded, the shell's name the detail)
     ('hnm', 'HNM first kills (linkshells)', [('hnm_{}'.format(k), 'First to take {}'.format(n)) for k, n in HNMS]),
+    ('relics', 'Relic weapons & shield', [('relic_any', 'First Relic completed')] +
+                                         [('relic_{}'.format(k), 'First {}'.format(n)) for _, k, n in RELICS]),
 ]
 
 _CREATE_TABLES = [
@@ -192,6 +215,16 @@ def _on_event(f, charid, ts, event, data):
                           (SEASON, milestone, shell[:64]))
             if f.cur.fetchone() is None:
                 f.take(milestone, charid, ts, shell)
+    elif event == 'ls_relic_complete' or (event == 'ls_relic_stage' and int(data.get('stage') or 0) == 5):
+        owner_id = int(data.get('charid') or charid)
+        item_id  = int(data.get('item') or 0)
+        shell    = f.shell_name(int(data.get('ls') or 0))
+        relic    = RELIC_BY_ITEM.get(item_id)
+        rname    = relic[1] if relic else 'Relic'
+        detail   = '{} ({})'.format(rname, shell) if shell else rname
+        f.take('relic_any', owner_id, ts, detail)
+        if relic:
+            f.take('relic_{}'.format(relic[0]), owner_id, ts, shell)
     elif event == 'casket':
         if int(data.get('chest') or 0) == GOLD_CHEST:
             n = f.bump(charid, 'gold_casket')
@@ -207,6 +240,7 @@ _TRACKS = {
     'caskets': {('item', 'casket')},
     'levels':  {('level', 'level_up')},  # its own track since level 10 was added (backfilled)
     'hnm':     {('endgame', 'ls_event_ended')},  # (2026-11-27, backfilled)
+    'relics':  {('endgame', 'ls_relic_complete'), ('endgame', 'ls_relic_stage')},
 }
 
 

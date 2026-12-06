@@ -280,27 +280,49 @@
     }
 
     // Queued campaigns and the wishlist (everyone sees them; its sponsor can
-    // take entries off).
+    // take entries off) - inside the campaign card.
     function listsHtml() {
       const canControl = data.mine || data.admin;
       const q = data.queue || [], w = data.wishlist || [];
       if (!q.length && !w.length) return "";
       const off = (act, attr) => canControl ? ` <button type="button" class="filter-chip" data-act="${act}" ${attr} title="Take it off">✕</button>` : "";
       return `
-        <div class="story-card campaign-lists">
+          <div class="campaign-lists">
           ${q.length ? `<p class="campaign-list-h">Up next <span class="console-meta">(${q.length} of 3 queued)</span></p>
             <ol class="campaign-list">${q.map(e => `<li>${B.esc(e.text)}${off("queue_remove", `data-n="${e.n}"`)}</li>`).join("")}</ol>` : ""}
           ${w.length ? `<p class="campaign-list-h">Wishlist <span class="console-meta">- hunted in turn when it has no campaign</span></p>
             <ol class="campaign-list">${w.map(e => `<li><strong>${B.esc(e.name)}</strong> <span class="console-meta">from ${B.esc(e.nm)}${e.zone ? ` (${B.esc(e.zone)})` : ""}</span>${off("wish_remove", `data-item="${e.item}"`)}</li>`).join("")}</ol>` : ""}
-        </div>`;
+          </div>`;
     }
+
+    // The campaign kinds, as cards to pick from (worldbots_campaign.lua; a
+    // farm is set from the wishlist).
+    const KIND_CARDS = [
+      { key: "level", icon: "⚔️", name: "Level a job", line: "EXP until a job reaches a level" },
+      { key: "merits", icon: "⭐", name: "Merit points", line: "Limit points at level 75" },
+      { key: "nm", icon: "🐉", name: "Hunt NMs", line: "Camp notorious monsters, or one NM's drop" },
+      { key: "treasure", icon: "🧰", name: "Treasure", line: "Open caskets where they drop" },
+      { key: "story", icon: "📜", name: "Story", line: "Missions or quests, one after another" },
+      { key: "craft", icon: "🔨", name: "Raise a craft", line: "Synthesis until a craft reaches a level" },
+      { key: "gather", icon: "⛏️", name: "Gather", line: "HELM trips - mining, logging and more" },
+      { key: "fish", icon: "🎣", name: "Fishing", line: "Fishing trips, catch after catch" },
+      { key: "gil", icon: "💰", name: "Earn gil", line: "Loot and materials, sold at the AH" },
+      { key: "zone", icon: "🗺️", name: "Train in a zone", line: "Stay and fight in one zone" },
+    ];
+    const KIND_ICON = Object.fromEntries(KIND_CARDS.map(k => [k.key, k.icon]));
+    KIND_ICON.farm = "🎯";
+    const UNITS = { zone: " hours", merits: " merit points", gather: " items", fish: " fish", treasure: " caskets", gil: " gil" };
+    const num = n => Number(n || 0).toLocaleString();
 
     function campaignHtml() {
       const c = data.campaign;
+      const canControl = data.mine || data.admin;
       const sponsorLine = data.sponsor
         ? `<p class="sponsor-by"><strong>Sponsored Character</strong>${data.mine ? " (yours)" : (data.sponsor.account ? ` · ${B.esc(data.sponsor.account)}` : "")}</p>` : "";
+      const lists = listsHtml();
       if (!c) {
-        return sponsorLine ? `<div class="story-card campaign-card">${sponsorLine}<p class="rel-empty">No campaign right now - it follows its own plans.</p></div>` : "";
+        return sponsorLine || lists ? `<div class="story-card campaign-card">${sponsorLine}
+          <p class="rel-empty">No campaign right now - it follows its own plans.</p>${lists}</div>` : "";
       }
 
       const pct = c.target ? Math.min(100, Math.round(c.current / c.target * 100)) : 0;
@@ -308,15 +330,89 @@
       return `
         <div class="story-card campaign-card">
           ${sponsorLine}
-          <p class="personality-label">${B.esc(c.text)}</p>
+          <div class="campaign-now">
+            <span class="campaign-icon" aria-hidden="true">${KIND_ICON[c.kind] || "🏁"}</span>
+            <p class="personality-label">${B.esc(c.text)}</p>
+            ${canControl ? `<button type="button" class="btn btn-ghost campaign-off" data-act="campaign_clear">Call off</button>` : ""}
+          </div>
           <div class="campaign-bar" title="${c.current} of ${c.target}"><span style="width:${pct}%"></span></div>
           <p class="campaign-facts">
-            <span>${c.current} of ${c.target}${c.kind === "zone" ? " hours" : ""}</span>
+            <span><strong>${num(c.current)}</strong> of ${num(c.target)}${UNITS[c.kind] || ""} (${pct}%)</span>
             <span>${hours(c.online_sec)}h of ${hours(c.cap_sec)}h online used${capPct >= 80 ? " - nearly out of time" : ""}</span>
             <span>${B.esc(SOURCE_LABELS[c.source] || "")}${c.started ? `, ${B.ago(c.started)}` : ""}</span>
           </p>
           ${nmTickerHtml(c)}
           ${treasureHtml(c)}
+          ${lists}
+        </div>`;
+    }
+
+    // Sponsor / admin: a new campaign - pick a kind (cards), then fill in
+    // its few fields; start it now or queue it.
+    let pickedKind = null;
+    function kindFieldsHtml(kind) {
+      const o = options || { jobs: [], crafts: [], zones: [], limits: {} };
+      const L = o.limits || {};
+      const jobs = o.jobs.map(j => [j, j]);
+      const n = (id, min, max, val) => `<input id="${id}" class="sponsor-num" type="number" min="${min}" max="${max}" value="${val}">`;
+      const hint = t => `<p class="console-meta sp-step-hint">${t}</p>`;
+      switch (kind) {
+        case "level": return `<div class="sponsor-row">${selectHtml("sp-level-job", jobs)} to level ${n("sp-level-to", 2, L.job_level || 75, 30)}</div>
+          ${hint("A job it hasn't got yet is unlocked first. Parties are fine - it levels with others as usual.")}`;
+        case "merits": return `<div class="sponsor-row">earn ${n("sp-merit-count", 1, L.merits || 30, 5)} merit points</div>
+          ${hint(`Needs level ${L.merit_level || 75}. It parties and fights at its level; every 10,000 limit points is a merit point (spent as it earns them).`)}`;
+        case "craft": return `<div class="sponsor-row">${selectHtml("sp-craft", o.crafts.map(c => [c.id, c.name]))} to ${n("sp-craft-to", 1, L.craft_level || 100, 10)}</div>
+          ${hint("It becomes its main craft. Sessions need gil for materials; it levels between them.")}`;
+        case "nm": return `<div class="sponsor-row">
+            ${nmPick
+              ? `get ${n("sp-nm-count", 1, L.nm_count || 20, 1)} ${B.esc(nmPick.itemName)} from ${nmLabel(nmPick.nm)} <button type="button" class="filter-chip" data-nm-clear="1" title="Any NMs instead">✕</button>`
+              : `<input id="sp-nm-search" class="console-input sp-nm-search" type="search" maxlength="40" placeholder="search an item an NM drops, e.g. bounding boots" aria-label="Search for an item an NM drops" spellcheck="false" autocomplete="off">
+                 <span class="console-meta">or beat</span> ${n("sp-nm-count", 1, L.nm_count || 20, 3)} <span class="console-meta">NMs (any)</span>`}
+            <span class="sp-nm-results">${nmPick ? "" : nmResultsHtml()}</span></div>
+          ${hint("Done alone - it leaves its party. Search an item to camp the NM that drops it until it has one.")}`;
+        case "treasure": return `<div class="sponsor-row">open ${n("sp-tr-count", 1, L.caskets || 30, 5)}
+            ${selectHtml("sp-tr-grade", [["any", "caskets (any)"], ["locked", "locked caskets (brown or Gold)"], ["gold", "Gold caskets"]])}</div>
+          ${hint("Grinds monsters at its level where caskets drop - limit points too at 75. A THF in the party finds far more Gold.")}`;
+        case "story": return `<div class="sponsor-row">complete ${n("sp-story-count", 1, L.story || 10, 3)}
+            ${selectHtml("sp-story", (o.stories || []).map(st => [st.id, st.rank > 1 ? `${st.name} (nation rank ${st.rank}+)` : st.name]))}</div>
+          ${hint("One after another, no breaks - levelling meanwhile when the next one needs more levels. Mission battlefields are fought with a party.")}`;
+        case "gather": return `<div class="sponsor-row">gather ${n("sp-gather-count", 1, L.gather || 99, 30)} items by
+            ${selectHtml("sp-gather-helm", [["any", "any means (HELM or digging)"], ["mining", "mining"], ["logging", "logging"], ["harvesting", "harvesting"], ["excavation", "excavation"]])}</div>
+          ${hint("Trip after trip to gathering points it can reach safely (level 15+); a full bag goes to the Auction House first.")}`;
+        case "fish": return `<div class="sponsor-row">catch ${n("sp-fish-count", 1, L.fish || 99, 20)} fish</div>
+          ${hint("Fishing trips one after another (level 10+). Its skill grows as it fishes.")}`;
+        case "gil": return `<div class="sponsor-row">earn ${n("sp-gil-amount", L.gil_min || 1000, L.gil_max || 10000000, 50000)} gil</div>
+          ${hint("Counts what comes in - loot and Auction House sales; spending doesn't set it back. It levels, with a gathering trip every 45 minutes or so.")}`;
+        case "zone": return `<div class="sponsor-row">${selectHtml("sp-zone", o.zones.map(z => [z.id, z.name]))} for ${n("sp-zone-hours", 1, L.zone_hours || 24, 3)} hours</div>
+          ${hint("Counts only the hours it spends there. Done alone.")}`;
+      }
+      return "";
+    }
+
+    function newCampaignHtml() {
+      const L = (options && options.limits) || {};
+      const k = KIND_CARDS.find(x => x.key === pickedKind);
+      return `
+        <div class="story-card sp-new">
+          <h3 class="story-label">New campaign <span class="console-meta">its big goal until done, or ${L.cap_hours || 48}h online</span></h3>
+          <div class="sp-kinds">${KIND_CARDS.map(x => `
+            <button type="button" class="sp-kind${x.key === pickedKind ? " is-on" : ""}" data-kind-pick="${x.key}" aria-pressed="${x.key === pickedKind}">
+              <span class="sp-kind-icon" aria-hidden="true">${x.icon}</span>
+              <span class="sp-kind-name">${B.esc(x.name)}</span>
+              <span class="sp-kind-line">${B.esc(x.line)}</span>
+            </button>`).join("")}
+          </div>
+          ${k ? `
+          <div class="sp-step">
+            <p class="sp-step-h">${k.icon} ${B.esc(k.name)}</p>
+            ${kindFieldsHtml(k.key)}
+            <div class="sponsor-row sp-step-actions">
+              <button type="button" class="btn btn-primary" data-act="campaign">${data.campaign ? "Start now" : "Start"}</button>
+              ${data.campaign ? `<button type="button" class="btn btn-ghost" data-act="queue" title="Start it when the current campaign ends (up to 3 queued)">Queue next</button>` : ""}
+              ${k.key === "nm" && nmPick ? `<button type="button" class="btn btn-ghost" data-act="wish" title="Hunt for it in turn whenever it has no campaign">Add to wishlist</button>` : ""}
+              <button type="button" class="btn btn-ghost" data-kind-pick="">Cancel</button>
+            </div>
+          </div>` : `<p class="console-meta">Pick one to set it up.</p>`}
         </div>`;
     }
 
@@ -338,8 +434,6 @@
       const atts = A.attachments.map(a => [a.id, `${a.name} (${a.elements.map((n, i) => n ? A.elements[i] + " " + n : "").filter(Boolean).join(", ")})`]);
       const chosenMan = (cur.maneuvers || []).map(n => A.maneuvers[n - 1]);
       return `
-          <details class="sponsor-group" data-group="automaton"${groupOpen("automaton")}>
-            <summary class="sponsor-h">Automaton <span class="console-meta">Puppetmaster: ${cur.role || cur.head || (cur.attachments || []).length ? "set by you" : "its own choice"} - it refits at Shamarhaan (Bastok Markets) when next free</span></summary>
             <div class="sponsor-row">
               <span class="sponsor-label">Body</span>
               ${selectHtml("sp-auto-role", roles, "role: its choice", cur.role)}
@@ -355,11 +449,10 @@
               ${Array.from({ length: 12 }, (_, i) => selectHtml(`sp-auto-att${i}`, atts, "-", (cur.attachments || [])[i])).join("")}
             </div>
             <p class="console-meta sp-auto-capacity" id="sp-auto-capacity"></p>
-            <div class="sponsor-row">
+            <div class="sponsor-row sp-ctl-actions">
               <button type="button" class="btn btn-primary" data-act="automaton">Set automaton</button>
             </div>
-            <p class="console-meta">No attachments chosen: it fits a kit for the role. Chosen ones are bought (if it can afford them) and fitted in order, as far as the head and frame's elemental capacity allows. Maneuvers: up to 3, kept up in that order.</p>
-          </details>`;
+            <p class="console-meta">No attachments chosen: it fits a kit for the role. Chosen ones are bought (if it can afford them) and fitted in order, as far as the head and frame's elemental capacity allows. Maneuvers: up to 3, kept up in that order.</p>`;
     }
 
     // What the chosen attachments cost against the head + frame's capacity.
@@ -379,14 +472,26 @@
         (left.some(n => n < 0) ? " - over: the last attachments won't all fit" : "");
     }
 
-    function controlsHtml() {
+    // Sponsor / admin: the bot's other controls - tiles in a few groups, each
+    // showing what's set now; one opens at a time, under its group.
+    const CTL_KEY = "mimic.sponsorCtl";
+    let openCtl = null;
+    try { openCtl = localStorage.getItem(CTL_KEY) || null; } catch (e) { /* not kept */ }
+
+    function controlSections() {
       const ctl = data.controls || {};
       const o = options || { jobs: [], crafts: [], zones: [], bots: [], limits: {} };
-      const L = o.limits || {};
       const jobs = o.jobs.map(j => [j, j]);
       const others = o.bots.filter(b => b.charid !== charid).map(b => [b.charid, b.name]);
+      const plural = (n, w) => `${n} ${w}${n === 1 ? "" : "s"}`;
+      const auto = ctl.automaton || {};
+      const hnm = Object.keys(ctl.hnmwish || {}).length;
+      const picked = gear ? Object.values(gear.sets || {}).reduce((n, sets) =>
+        n + Object.values(sets || {}).reduce((m, slots) => m + Object.values(slots || {}).filter(Boolean).length, 0), 0) : 0;
+      const tagged = t => gear ? gear.items.filter(it => it.tag === t).length : 0;
+      const hist = data.history || [];
 
-      const history = (data.history || []).map(h => `
+      const history = hist.map(h => `
             <li class="sponsor-history-item">
               <span class="console-status is-${B.esc(h.status)}">${B.esc(STATUS_LABELS[h.status] || h.status)}</span>
               <span class="sponsor-history-detail">${B.esc(h.detail)}</span>
@@ -394,36 +499,103 @@
               ${h.result ? `<pre class="sponsor-history-result">${B.esc(h.result)}</pre>` : ""}
             </li>`).join("");
 
-      return `
-        <div class="story-card sponsor-controls">
-          <h3 class="story-label">${data.mine ? "Your controls" : "Sponsor controls (admin)"}</h3>
-          ${message ? `<p class="sponsor-message">${B.esc(message)}</p>` : ""}
-
-          <details class="sponsor-group" data-group="campaign"${groupOpen("campaign")}>
-            <summary class="sponsor-h">Campaign <span class="console-meta">its big goal until done, or ${L.cap_hours || 48}h online</span></summary>
+      return [
+        { group: "Jobs", items: [
+          { key: "jobs", icon: "🎭", name: "Jobs", set: !!ctl.main,
+            status: ctl.main ? `${ctl.main}${ctl.sub ? "/" + ctl.sub : ""}` : "Its own choice",
+            about: "The main and support job it must play. A level campaign's job comes first.",
+            body: () => `
             <div class="sponsor-row">
-              ${selectHtml("sp-kind", [["level", "Level a job"], ["craft", "Raise a craft"], ["nm", "Hunt notorious monsters"], ["zone", "Train in a zone"], ["treasure", "Hunt for treasure"], ["story", "Work on its story"]])}
-              <span class="sp-fields" data-kind="level">${selectHtml("sp-level-job", jobs)} to level <input id="sp-level-to" class="sponsor-num" type="number" min="2" max="${L.job_level || 75}" value="30"></span>
-              <span class="sp-fields" data-kind="craft" hidden>${selectHtml("sp-craft", o.crafts.map(c => [c.id, c.name]))} to <input id="sp-craft-to" class="sponsor-num" type="number" min="1" max="${L.craft_level || 30}" value="10"></span>
-              <span class="sp-fields" data-kind="nm" hidden>
-                ${nmPick
-                  ? `get <input id="sp-nm-count" class="sponsor-num" type="number" min="1" max="${L.nm_count || 20}" value="1"> ${B.esc(nmPick.itemName)} from ${nmLabel(nmPick.nm)} <button type="button" class="filter-chip" data-nm-clear="1" title="Any NMs instead">✕</button>`
-                  : `get <input id="sp-nm-search" class="console-input sp-nm-search" type="search" maxlength="40" placeholder="search an item an NM drops, e.g. bounding boots" aria-label="Search for an item an NM drops" spellcheck="false" autocomplete="off">
-                     <span class="console-meta">- or beat</span> <input id="sp-nm-count" class="sponsor-num" type="number" min="1" max="${L.nm_count || 20}" value="3"> <span class="console-meta">NMs (any, best for gear)</span>`}
-                <span class="sp-nm-results">${nmPick ? "" : nmResultsHtml()}</span>
-              </span>
-              <span class="sp-fields" data-kind="zone" hidden>${selectHtml("sp-zone", o.zones.map(z => [z.id, z.name]))} for <input id="sp-zone-hours" class="sponsor-num" type="number" min="1" max="${L.zone_hours || 24}" value="3"> h</span>
-              <span class="sp-fields" data-kind="treasure" hidden>open <input id="sp-tr-count" class="sponsor-num" type="number" min="1" max="${L.caskets || 30}" value="5">
-                ${selectHtml("sp-tr-grade", [["any", "caskets (any)"], ["locked", "locked caskets (brown or Gold)"], ["gold", "Gold caskets"]])}
-                <span class="console-meta">grinding monsters at its level where caskets drop - limit points too at 75. A THF in the party finds far more Gold.</span></span>
-              <span class="sp-fields" data-kind="story" hidden>complete <input id="sp-story-count" class="sponsor-num" type="number" min="1" max="${L.story || 10}" value="3">
-                ${selectHtml("sp-story", (o.stories || []).map(st => [st.id, st.rank > 1 ? `${st.name} (nation rank ${st.rank}+)` : st.name]))}
-                <span class="console-meta">one after another, no breaks between them - levelling meanwhile when the next one needs more levels. Mission battlefields are fought with a party.</span></span>
-              <button type="button" class="btn btn-primary" data-act="campaign">${data.campaign ? "Start now" : "Start"}</button>
-              <button type="button" class="btn btn-ghost" data-act="queue" title="Start it when the current campaign ends (up to 3 queued)">Queue</button>
-              ${nmPick ? `<button type="button" class="btn btn-ghost" data-act="wish" title="Hunt for it in turn whenever it has no campaign">Add to wishlist</button>` : ""}
-              ${data.campaign ? `<button type="button" class="btn btn-ghost" data-act="campaign_clear">Call off</button>` : ""}
+              <span class="sponsor-label">Main / support</span>
+              ${selectHtml("sp-main", jobs, null, ctl.main)} / ${selectHtml("sp-sub", jobs, "best support job", ctl.sub)}
             </div>
+            <div class="sponsor-row sp-ctl-actions">
+              <button type="button" class="btn btn-primary" data-act="job">Set jobs</button>
+              ${ctl.main ? `<button type="button" class="btn btn-ghost" data-act="job_clear">Let it choose</button>` : ""}
+            </div>` },
+          { key: "career", icon: "🧭", name: "Career", set: !!ctl.career,
+            status: ctl.career ? `${ctl.career}${ctl.mains == null ? " + its choice" : ctl.mains.length ? " + " + ctl.mains.join(", ") : " only"}` : "Not chosen yet",
+            about: "The jobs it works towards for life. The career comes first; the other mains are levelled once it reaches 30, the furthest behind first. Subjobs are kept at half its main level, up to 37. An advanced job (PLD, DRK, BLU...) needs any job at 30 first.",
+            body: () => `
+            <div class="sponsor-row">
+              <span class="sponsor-label">Career</span>
+              ${selectHtml("sp-career", jobs, null, ctl.career)}
+            </div>
+            <div class="sponsor-row">
+              <span class="sponsor-label">Other mains</span>
+              ${[0, 1, 2, 3].map(i => selectHtml(`sp-main${i}`, i === 0 ? [["none", "no other mains"], ...jobs] : jobs, i === 0 ? "its choice" : "-",
+                ctl.mains == null ? null : (i === 0 && !ctl.mains.length ? "none" : ctl.mains[i]))).join("")}
+            </div>
+            <div class="sponsor-row">
+              <span class="sponsor-label">Subjobs to 37</span>
+              ${[0, 1, 2, 3, 4].map(i => selectHtml(`sp-sjob${i}`, jobs, "-", (ctl.subs || [])[i])).join("")}
+            </div>
+            <div class="sponsor-row sp-ctl-actions">
+              <button type="button" class="btn btn-primary" data-act="career">Set career</button>
+            </div>` },
+          o.automaton && ((gear && gear.jobs.some(j => j.job === "PUP")) || auto.role || auto.head || (auto.attachments || []).length) ? { key: "automaton", icon: "🤖", name: "Automaton", set: !!(auto.role || auto.head || (auto.attachments || []).length),
+            status: auto.role || auto.head || (auto.attachments || []).length
+              ? [auto.role, (auto.attachments || []).length ? plural(auto.attachments.length, "attachment") : null].filter(Boolean).join(" · ") || "Set by you"
+              : "Its own choice",
+            about: "Puppetmaster only. It refits at Shamarhaan (Bastok Markets) when next free.",
+            body: () => automatonHtml(auto, o.automaton) } : null,
+        ] },
+        { group: "Gear", items: [
+          { key: "gear-sets", icon: "🛡️", name: "Gear sets", set: picked > 0,
+            status: !gear ? "Loading..." : picked ? `${plural(picked, "slot")} picked` : "Its own choice",
+            about: "Pick what it wears per job and set. Empty slots are its own choice.",
+            body: () => gearSetsHtml() },
+          { key: "items", icon: "🎒", name: "Items", set: tagged("junk") + tagged("keep") > 0,
+            status: !gear ? "Loading..." : `${tagged("junk")} junk · ${tagged("keep")} kept`,
+            about: "Junk is sold (Auction House if it pays more); \"Do not remove\" is never sold or thrown away.",
+            body: () => `
+            <div class="sponsor-row">
+              <input id="gi-filter" class="console-input" type="search" maxlength="40" placeholder="filter items" aria-label="Filter items" spellcheck="false" autocomplete="off">
+            </div>
+            <div class="gear-items-box">${itemsHtml()}</div>` },
+          { key: "wishlist", icon: "✨", name: "Wishlist", set: (data.wishlist || []).length > 0,
+            status: `${(data.wishlist || []).length} of 5 wished for`,
+            about: "Gear it hunts for in turn when it has no campaign. An NM is camped for; an ordinary monster is farmed in its zone until it drops (once the bot is within a few levels of it).",
+            body: () => `
+            <div class="sponsor-row">
+              <input id="sp-wish-search" class="console-input sp-nm-search" type="search" maxlength="40" placeholder="search an item any monster drops, e.g. shikaree ring" aria-label="Search for an item to wishlist" spellcheck="false" autocomplete="off">
+            </div>
+            <div class="sp-wish-results">${wishResultsHtml()}</div>` },
+          bazaarData ? { key: "bazaar", icon: "🏷️", name: "Bazaar", set: bazaarData.requests.length > 0,
+            status: bazaarData.requests.length ? `${plural(bazaarData.requests.length, "request")} waiting` : "No requests",
+            about: `Ask it to buy augmented pieces from the <a href="bazaar.html">bazaar page</a> (up to 3 at a time). Pieces you mark Junk are listed there first.`,
+            body: () => bazaarHtml() } : null,
+        ] },
+        { group: "Daily life", items: [
+          { key: "online", icon: data.online ? "🟢" : "💤", name: "Online", set: !!ctl.hold,
+            status: `${data.online ? "Online" : "Resting"}${ctl.hold ? " · kept on" : ""}`,
+            about: "Bring it online or send it to rest. Kept online, its play session doesn't end (as long as few bots are held).",
+            body: () => `
+            <div class="sponsor-row sp-ctl-actions">
+              ${data.online
+                ? `<button type="button" class="btn btn-ghost" data-act="rest">Send to rest</button>`
+                : `<button type="button" class="btn btn-primary" data-act="online">Bring online</button>`}
+              <button type="button" class="btn btn-ghost" data-act="hold" data-on="${ctl.hold ? "0" : "1"}">${ctl.hold ? "Stop keeping online" : "Keep online"}</button>
+            </div>` },
+          { key: "party", icon: "👥", name: "Party", set: (ctl.bans || []).length > 0,
+            status: (ctl.bans || []).length ? `${plural(ctl.bans.length, "bot")} banned` : "Parties freely",
+            about: "Send it to party with another bot, or make sure it never does.",
+            body: () => `
+            <div class="sponsor-row">
+              ${selectHtml("sp-other", others, "Pick a bot...")}
+              <button type="button" class="btn btn-primary" data-act="partywith">Party with</button>
+              <button type="button" class="btn btn-ghost" data-act="ban">Never party with</button>
+            </div>
+            <div class="sponsor-row">
+              <button type="button" class="btn btn-ghost" data-act="leaveparty" title="Not during a fight; it won't look for another party for 30 minutes">Leave party</button>
+              <span class="console-meta">Not during a fight; it won't look for another for 30 minutes.</span>
+            </div>
+            ${(ctl.bans || []).length ? `<div class="sponsor-row"><span class="sponsor-label">Banned</span>${ctl.bans.map(b =>
+              `<span class="sp-chip">${B.esc(b.name)} <button type="button" class="filter-chip" data-act="unban" data-other="${b.charid}" title="Unban">✕</button></span>`).join("")}</div>` : ""}` },
+          { key: "endgame", icon: "🐲", name: "Endgame", set: !!ctl.noendgame || hnm > 0,
+            status: `${ctl.noendgame ? "Ignores" : "Answers"} LS calls${hnm ? ` · ${hnm} priority` : ""}`,
+            about: "Linkshell endgame events, and the HNM drops it wants most.",
+            body: () => `
             <div class="sponsor-row">
               <button type="button" class="btn btn-ghost" data-act="noendgame" data-on="${ctl.noendgame ? "0" : "1"}">${ctl.noendgame ? "Allow endgame recruitment" : "Ignore endgame recruitment"}</button>
               <span class="console-meta">${ctl.noendgame
@@ -431,97 +603,51 @@
                 : "Its linkshell's leader may call it away to endgame events (NMs, Dynamis) mid-campaign."}</span>
             </div>
             ${hnmDrops ? `<div class="sponsor-row">
+              <span class="sponsor-label">Priority item</span>
               ${selectHtml("sp-hnm", hnmDrops.flatMap(b => b.drops.map(d => [`${b.key}:${d.item_id}`, `${b.name}: ${d.name}`])))}
-              <button type="button" class="btn btn-ghost" data-act="hnmwish">Set as priority item</button>
-              <span class="console-meta">One item per boss: in its linkshell's loot council it comes first for it among those who've had the same number of HNM items (fair shares still come first).</span>
+              <button type="button" class="btn btn-ghost" data-act="hnmwish">Set</button>
             </div>
-            ${Object.keys(ctl.hnmwish || {}).length ? `<ul class="campaign-list">${Object.entries(ctl.hnmwish).map(([k, id]) => {
+            <p class="console-meta">One item per boss: in its linkshell's loot council it comes first for it among those who've had the same number of HNM items (fair shares still come first).</p>
+            ${hnm ? `<ul class="campaign-list">${Object.entries(ctl.hnmwish).map(([k, id]) => {
               const b = hnmDrops.find(x => x.key === k); const d = b && b.drops.find(x => x.item_id === id);
-              return `<li>${B.esc(b ? b.name : k)}: <strong>${B.esc(d ? d.name : String(id))}</strong> <button type="button" class="btn btn-ghost" data-act="hnmwish_clear" data-boss="${B.esc(k)}">Clear</button></li>`;
-            }).join("")}</ul>` : ""}` : ""}
-          </details>
+              return `<li>${B.esc(b ? b.name : k)}: <strong>${B.esc(d ? d.name : String(id))}</strong> <button type="button" class="filter-chip" data-act="hnmwish_clear" data-boss="${B.esc(k)}" title="Clear">✕</button></li>`;
+            }).join("")}</ul>` : ""}` : ""}` },
+          { key: "history", icon: "🕘", name: "History", set: false,
+            status: hist.length ? `Last: ${B.ago(hist[0].ts)}` : "Nothing yet",
+            about: "What you've asked it to do, and how it went.",
+            body: () => history ? `<ul class="sponsor-history">${history}</ul>` : `<p class="rel-empty">Nothing done yet.</p>` },
+        ] },
+      ].map(g => ({ group: g.group, items: g.items.filter(Boolean) }));
+    }
 
-          <details class="sponsor-group" data-group="wishlist"${groupOpen("wishlist")}>
-            <summary class="sponsor-h">Wishlist <span class="console-meta">${(data.wishlist || []).length} of 5 - gear it hunts for in turn when it has no campaign</span></summary>
-            <div class="sponsor-row">
-              <input id="sp-wish-search" class="console-input sp-nm-search" type="search" maxlength="40" placeholder="search an item any monster drops, e.g. shikaree ring" aria-label="Search for an item to wishlist" spellcheck="false" autocomplete="off">
-            </div>
-            <div class="sp-wish-results">${wishResultsHtml()}</div>
-            <p class="console-meta">Pick the monster to get it from. An NM is camped for; an ordinary monster is farmed in its zone until it drops (once the bot is within a few levels of it).</p>
-          </details>
-
-          <details class="sponsor-group" data-group="jobs"${groupOpen("jobs")}>
-            <summary class="sponsor-h">Jobs <span class="console-meta">${ctl.main ? `now told: ${B.esc(ctl.main)}${ctl.sub ? "/" + B.esc(ctl.sub) : ""}` : "its own choice"}</span></summary>
-            <div class="sponsor-row">
-              ${selectHtml("sp-main", jobs)} / ${selectHtml("sp-sub", jobs, "best support job")}
-              <button type="button" class="btn btn-primary" data-act="job">Set jobs</button>
-              ${ctl.main ? `<button type="button" class="btn btn-ghost" data-act="job_clear">Let it choose</button>` : ""}
-            </div>
-          </details>
-
-          <details class="sponsor-group" data-group="career"${groupOpen("career")}>
-            <summary class="sponsor-h">Career <span class="console-meta">${ctl.career
-              ? `now: ${B.esc(ctl.career)}${ctl.mains == null ? " + its choice" : ctl.mains.length ? ` + ${B.esc(ctl.mains.join(", "))}` : ", no other mains"}${(ctl.subs || []).length ? ` · subs ${B.esc(ctl.subs.join(", "))}` : ""}`
-              : "not chosen yet"} - the jobs it works towards for life</span></summary>
-            <div class="sponsor-row">
-              <span class="sponsor-label">Mains</span>
-              ${selectHtml("sp-career", jobs, null, ctl.career)}
-              ${[0, 1, 2, 3].map(i => selectHtml(`sp-main${i}`, i === 0 ? [["none", "no other mains"], ...jobs] : jobs, i === 0 ? "its choice" : "-",
-                ctl.mains == null ? null : (i === 0 && !ctl.mains.length ? "none" : ctl.mains[i]))).join("")}
-            </div>
-            <div class="sponsor-row">
-              <span class="sponsor-label">Subjobs to 37</span>
-              ${[0, 1, 2, 3, 4].map(i => selectHtml(`sp-sjob${i}`, jobs, "-", (ctl.subs || [])[i])).join("")}
-              <button type="button" class="btn btn-primary" data-act="career">Set career</button>
-            </div>
-            <p class="console-meta">The career comes first; the other mains are levelled once it reaches 30, the furthest behind first. Subjobs are kept at half its main level, up to 37. An advanced job (PLD, DRK, BLU...) needs any job at 30 first.</p>
-          </details>
-
-          ${automatonHtml(ctl.automaton || {}, o.automaton)}
-
-          ${bazaarHtml()}
-
-          <details class="sponsor-group" data-group="online"${groupOpen("online")}>
-            <summary class="sponsor-h">Online <span class="console-meta">${data.online ? "in the world" : "resting"}${ctl.hold ? " · kept online" : ""}</span></summary>
-            <div class="sponsor-row">
-              ${data.online
-                ? `<button type="button" class="btn btn-ghost" data-act="rest">Send to rest</button>`
-                : `<button type="button" class="btn btn-primary" data-act="online">Bring online</button>`}
-              <button type="button" class="btn btn-ghost" data-act="hold" data-on="${ctl.hold ? "0" : "1"}">${ctl.hold ? "Stop keeping online" : "Keep online"}</button>
-            </div>
-          </details>
-
-          <details class="sponsor-group" data-group="party"${groupOpen("party")}>
-            <summary class="sponsor-h">Party</summary>
-            <div class="sponsor-row">
-              ${selectHtml("sp-other", others, "Pick a bot…")}
-              <button type="button" class="btn btn-primary" data-act="partywith">Party with</button>
-              <button type="button" class="btn btn-ghost" data-act="ban">Never party with</button>
-            </div>
-            <div class="sponsor-row">
-              <button type="button" class="btn btn-ghost" data-act="leaveparty" title="Not during a fight; it won't look for another party for 30 minutes">Leave party</button>
-            </div>
-            ${(ctl.bans || []).length ? `<p class="console-meta sponsor-bans">Banned: ${ctl.bans.map(b =>
-              `${B.esc(b.name)} <button type="button" class="filter-chip" data-act="unban" data-other="${b.charid}">Unban</button>`).join(" ")}</p>` : ""}
-          </details>
-
-          <details class="sponsor-group" data-group="gear-sets"${groupOpen("gear-sets")}>
-            <summary class="sponsor-h">Gear sets <span class="console-meta">pick what it wears per job; empty slots are its own choice</span></summary>
-            ${gearSetsHtml()}
-          </details>
-
-          <details class="sponsor-group" data-group="items"${groupOpen("items")}>
-            <summary class="sponsor-h">Items <span class="console-meta">junk is sold (auction house if it pays more); "do not remove" is never sold or thrown away</span></summary>
-            <div class="sponsor-row">
-              <input id="gi-filter" class="console-input" type="search" maxlength="40" placeholder="filter items" aria-label="Filter items" spellcheck="false" autocomplete="off">
-            </div>
-            <div class="gear-items-box">${itemsHtml()}</div>
-          </details>
-
-          <details class="sponsor-group" data-group="history"${groupOpen("history")}>
-            <summary class="sponsor-h">History</summary>
-            ${history ? `<ul class="sponsor-history">${history}</ul>` : `<p class="rel-empty">Nothing done yet.</p>`}
-          </details>
+    function controlsHtml() {
+      const groups = controlSections();
+      const tile = t => `
+              <button type="button" class="sp-ctl${t.key === openCtl ? " is-on" : ""}${t.set ? " is-set" : ""}" data-ctl="${t.key}" aria-expanded="${t.key === openCtl}">
+                <span class="sp-ctl-icon" aria-hidden="true">${t.icon}</span>
+                <span class="sp-ctl-name">${B.esc(t.name)}</span>
+                <span class="sp-ctl-status">${B.esc(t.status)}</span>
+              </button>`;
+      return `
+        <div class="story-card sponsor-controls">
+          <h3 class="story-label">${data.mine ? "Bot controls" : "Bot controls (admin)"} <span class="console-meta">highlighted: set by you</span></h3>
+          ${groups.map(g => {
+            const open = g.items.find(t => t.key === openCtl);
+            return `
+          <div class="sp-ctl-group">
+            <p class="sp-ctl-group-h">${B.esc(g.group)}</p>
+            <div class="sp-ctls">${g.items.map(tile).join("")}</div>
+            ${open ? `
+            <div class="sp-ctl-panel" data-panel="${open.key}">
+              <div class="sp-ctl-panel-h">
+                <p class="sp-step-h">${open.icon} ${B.esc(open.name)}</p>
+                <button type="button" class="filter-chip" data-ctl="" title="Close">✕</button>
+              </div>
+              <p class="console-meta sp-ctl-about">${open.about}</p>
+              ${open.body()}
+            </div>` : ""}
+          </div>`;
+          }).join("")}
         </div>`;
     }
 
@@ -533,21 +659,16 @@
       el.querySelectorAll("select[id], input[id]").forEach(f => { kept[f.id] = f.value; });
       const focused = document.activeElement && el.contains(document.activeElement) ? document.activeElement.id : null;
 
-      const campaign = campaignHtml() + listsHtml();
-      const body = campaign + (canControl ? controlsHtml() : "");
-      el.innerHTML = body ? `<h2 class="section-label">Campaign</h2>${body}` : "";
+      const msg = canControl && message ? `<p class="sponsor-message">${B.esc(message)}</p>` : "";
+      const body = campaignHtml() + (canControl ? newCampaignHtml() + controlsHtml() : "");
+      el.innerHTML = body ? `<h2 class="section-label">Campaign</h2>${msg}${body}` : "";
 
       Object.entries(kept).forEach(([id, v]) => {
         const f = el.querySelector("#" + id);
         if (f && [...(f.options || [{ value: v }])].some(o => o.value === v)) f.value = v;
       });
-      if (el.querySelector("#sp-kind")) showKind(el.querySelector("#sp-kind").value);
       autoCapacity();
       if (focused && el.querySelector("#" + focused)) el.querySelector("#" + focused).focus();
-    }
-
-    function showKind(kind) {
-      el.querySelectorAll(".sp-fields").forEach(f => { f.hidden = f.dataset.kind !== kind; });
     }
 
     function value(id) {
@@ -570,14 +691,11 @@
       const listed = z.listed.map(l => `<li>${B.esc(l.name)} <span class="console-meta">${gil(l.price)}${l.junk ? " · your junk" : ""}</span></li>`).join("");
       const bought = z.bought.slice(0, 5).map(l => `<li>${B.esc(l.name)} <span class="console-meta">${gil(l.price)} · ${B.ago(l.closed_at)}</span></li>`).join("");
       return `
-          <details class="sponsor-group" data-group="bazaar"${groupOpen("bazaar")}>
-            <summary class="sponsor-h">Bazaar <span class="console-meta">${z.requests.length ? `${z.requests.length} request${z.requests.length === 1 ? "" : "s"} waiting` : "augmented gear"} - <a href="bazaar.html">browse</a></span></summary>
-            <p class="console-meta">Ask it to buy a piece from the <a href="bazaar.html">bazaar page</a> (up to 3 at a time). Augmented pieces you mark Junk are listed there first.</p>
-            ${reqs ? `<ul class="campaign-list">${reqs}</ul>` : `<p class="rel-empty">No requests.</p>`}
+            <p class="sponsor-label">Requests</p>
+            ${reqs ? `<ul class="campaign-list">${reqs}</ul>` : `<p class="rel-empty">No requests - <a href="bazaar.html">browse the bazaar</a>.</p>`}
             ${past ? `<ul class="campaign-list">${past}</ul>` : ""}
-            ${listed ? `<div class="sponsor-label">Up for sale</div><ul class="campaign-list">${listed}</ul>` : ""}
-            ${bought ? `<div class="sponsor-label">Bought lately</div><ul class="campaign-list">${bought}</ul>` : ""}
-          </details>`;
+            ${listed ? `<p class="sponsor-label">Up for sale</p><ul class="campaign-list">${listed}</ul>` : ""}
+            ${bought ? `<p class="sponsor-label">Bought lately</p><ul class="campaign-list">${bought}</ul>` : ""}`;
     }
 
     function payloadFor(button) {
@@ -587,7 +705,7 @@
       if (act === "queue_remove") return { action: act, n: button.dataset.n };
       if (act === "wish_remove") return { action: act, item: button.dataset.item };
       if (act === "campaign" || act === "queue") {
-        const kind = value("sp-kind");
+        const kind = pickedKind;
         if (kind === "level") return { action: act, kind, job: value("sp-level-job"), level: value("sp-level-to") };
 
         if (kind === "craft") return { action: act, kind, craft: value("sp-craft"), level: value("sp-craft-to") };
@@ -596,6 +714,10 @@
           : { action: act, kind, count: value("sp-nm-count"), nm: 0 };
         if (kind === "treasure") return { action: act, kind, count: value("sp-tr-count"), grade: value("sp-tr-grade") };
         if (kind === "story") return { action: act, kind, count: value("sp-story-count"), story: value("sp-story") };
+        if (kind === "merits") return { action: act, kind, count: value("sp-merit-count") };
+        if (kind === "gather") return { action: act, kind, count: value("sp-gather-count"), helm: value("sp-gather-helm") };
+        if (kind === "fish") return { action: act, kind, count: value("sp-fish-count") };
+        if (kind === "gil") return { action: act, kind, amount: value("sp-gil-amount") };
         return { action: act, kind, zone: value("sp-zone"), hours: value("sp-zone-hours") };
       }
       if (act === "job") return { action: act, main: value("sp-main"), sub: value("sp-sub") };
@@ -630,24 +752,10 @@
       message = r.ok
         ? (r.body.saved ? `${r.body.detail} - saved; it applies when ${data.online ? "the server picks it up" : "the bot logs in"}.` : `${r.body.detail} - sent to the server.`)
         : (r.body.error || `That didn't work (HTTP ${r.status}).`);
+      if (r.ok && (payload.action === "campaign" || payload.action === "queue")) { pickedKind = null; nmPick = null; }
       fastUntil = Date.now() + FAST_FOR_MS;
       await refresh();
     }
-
-    // Which control groups are open (Campaign by default), kept per viewer.
-    const GROUPS_KEY = "mimic.sponsorGroups";
-    let openGroups;
-    try { openGroups = new Set(JSON.parse(localStorage.getItem(GROUPS_KEY)) || ["campaign"]); }
-    catch (e) { openGroups = new Set(["campaign"]); }
-    function groupOpen(key) { return openGroups.has(key) ? " open" : ""; }
-
-    // toggle doesn't bubble: listen in the capture phase.
-    el.addEventListener("toggle", ev => {
-      const g = ev.target.dataset && ev.target.dataset.group;
-      if (!g) return;
-      if (ev.target.open) openGroups.add(g); else openGroups.delete(g);
-      try { localStorage.setItem(GROUPS_KEY, JSON.stringify([...openGroups])); } catch (e) { /* not kept */ }
-    }, true);
 
     // A refresh's redraw: skipped when nothing changed, and held back while a
     // drop-down or text box in the panel is in use - rebuilding the panel
@@ -693,7 +801,6 @@
     }
 
     el.addEventListener("change", ev => {
-      if (ev.target.id === "sp-kind") showKind(ev.target.value);
       if (/^sp-auto-/.test(ev.target.id)) autoCapacity();
       if (ev.target.id === "gs-job") { gearJob = ev.target.value; render(); }
       if (ev.target.id === "gs-set") { gearSet = ev.target.value; render(); }
@@ -733,6 +840,28 @@
       }, 250);
     });
     el.addEventListener("click", ev => {
+      const ctlTile = ev.target.closest("[data-ctl]");
+      if (ctlTile) {
+        const key = ctlTile.dataset.ctl;
+        openCtl = key && key !== openCtl ? key : null;
+        try { if (openCtl) localStorage.setItem(CTL_KEY, openCtl); else localStorage.removeItem(CTL_KEY); } catch (e) { /* not kept */ }
+        render();
+        const panel = openCtl && el.querySelector(".sp-ctl-panel");
+        if (panel) panel.scrollIntoView({ block: "nearest", behavior: "smooth" });
+        return;
+      }
+      const pick = ev.target.closest("[data-kind-pick]");
+      if (pick) {
+        pickedKind = pick.dataset.kindPick && pick.dataset.kindPick !== pickedKind ? pick.dataset.kindPick : null;
+        render();
+        const step = pickedKind && el.querySelector(".sp-step");
+        if (step) {
+          const first = step.querySelector("select, input");
+          if (first) first.focus({ preventScroll: true });
+          step.scrollIntoView({ block: "nearest", behavior: "smooth" });
+        }
+        return;
+      }
       const wishHit = ev.target.closest("[data-wish-mob]");
       if (wishHit) {
         wishResults = [];

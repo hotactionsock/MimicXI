@@ -135,7 +135,29 @@ auto CWorldBotController::Tick(const timer::time_point tick) -> Task<void>
             // Only guard against an impossible sheer vertical leap in a single tick.
             const float dy  = std::abs(POwner->loc.p.y - prevPos.y);
             const float dxz = distance(prevPos, POwner->loc.p, true);
-            if (dy > 3.5f && dy > dxz * 1.5f)
+            // A steep step the navmesh itself joins up - a ledge to drop off,
+            // a stair - is walked: both ends on the same navmesh island and the
+            // new spot on the mesh. Rejecting those stalled every bot at
+            // Bhaflau's gate (4.7 down over 1.8), Port Bastok's stair to
+            // Alib-Mufalib (4.9 up over 0.3) and the ledge before Wajaom's
+            // Hydra (4.8 down over 2.0) - 2026-12-05.
+            const auto meshJoined = [&]() -> bool
+            {
+                auto* zone = POwner->loc.zone;
+                auto* mesh = zone ? zone->navMesh() : nullptr;
+                if (mesh == nullptr || dy > 10.0f)
+                {
+                    return false;
+                }
+                const auto onMesh = mesh->findClosestValidPoint(POwner->loc.p);
+                if (!onMesh || distance(*onMesh, POwner->loc.p, true) > 1.0f || std::abs(onMesh->y - POwner->loc.p.y) > 1.5f)
+                {
+                    return false;
+                }
+                const uint32 from = mesh->islandOf(prevPos);
+                return from != 0 && from == mesh->islandOf(POwner->loc.p);
+            };
+            if (dy > 3.5f && dy > dxz * 1.5f && !meshJoined())
             {
                 POwner->loc.p = prevPos;
                 POwner->PAI->PathFind->Clear();

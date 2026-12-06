@@ -211,7 +211,10 @@ xi.homepoint.inZone = function(zoneId)
     local result = {}
     for index, data in pairs(homepointData) do
         local dest = data.dest
-        if dest[5] == zoneId then
+        -- (a placeholder at 0,0,0 - Al Zahbi #1, "doesn't currently exist" -
+        -- isn't a crystal: bots mustering for Wajaom ZNMs walked and warped to
+        -- it, stuck in a wall, warped home, and came back round, 2026-12-04)
+        if dest[5] == zoneId and not (dest[1] == 0 and dest[2] == 0 and dest[3] == 0) then
             table.insert(result, { index = index, x = dest[1], y = dest[2], z = dest[3] })
         end
     end

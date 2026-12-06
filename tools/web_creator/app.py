@@ -23,6 +23,7 @@ from linkshells import linkshells as linkshells_blueprint
 from loot_priority import loot_priority as loot_priority_blueprint
 from sponsor_gear import sponsor_gear as sponsor_gear_blueprint
 from hall_of_fame import hall as hall_of_fame_blueprint
+from news import news as news_blueprint
 from preseason import preseason as preseason_blueprint
 from chronicle import chronicle as chronicle_blueprint
 from camera import camera as camera_blueprint
@@ -41,6 +42,7 @@ from bags import bags as bags_blueprint
 from planner import planner as planner_blueprint
 from botstream import botstream as botstream_blueprint, start as start_botstream
 from xim_view import xim_view as xim_view_blueprint
+import search as search_module
 
 app = Flask(__name__)
 app.register_blueprint(bots_blueprint)  # /bots, /api/bots - world bots and their activity log
@@ -53,6 +55,7 @@ app.register_blueprint(loot_priority_blueprint)  # /api/loot - GM job order for 
 app.register_blueprint(sponsor_gear_blueprint)  # sponsors' item tags and gear sets (sponsor_gear.py)
 app.register_blueprint(preseason_blueprint)  # /api/bots/preseason - the bots kept for season 1 (preseason.py)
 app.register_blueprint(hall_of_fame_blueprint)  # /api/bots/hall-of-fame - the first bots to each milestone (hall_of_fame.py)
+app.register_blueprint(news_blueprint)  # /api/news - GM/Staff editable current news articles (news.py)
 app.register_blueprint(chronicle_blueprint)  # /api/chronicle - news feed, daily awards, hunt board (chronicle.py)
 app.register_blueprint(camera_blueprint)  # /api/spotlight/camera - the live camera's bot, its director and sponsors' picks (camera.py)
 app.register_blueprint(clips_blueprint)  # /api/clips, /clips/ - clips of the camera's big moments (clips.py)
@@ -71,6 +74,7 @@ app.register_blueprint(planner_blueprint)  # /api/bots/<id>/planner - best set p
 app.register_blueprint(botstream_blueprint)  # /api/bots/<id>/stream - a watched bot's live stream, for the 3D viewer (botstream.py)
 start_botstream()
 app.register_blueprint(xim_view_blueprint)  # /xim/ - the 3D live view for sponsors, game data encrypted (xim_view.py)
+app.register_blueprint(search_module.search)  # /api/search, /api/db/* - the site-wide search and its database pages (search.py)
 
 # Persist session secret key across restarts
 _SECRET_FILE = os.path.join(os.path.dirname(__file__), '.flask_secret')
@@ -1576,6 +1580,9 @@ def _sf_item_detail(item_id: int):
     }
 
 
+search_module.configure(_sf_item_detail, _load_sf_bulk)  # gear names for the site-wide search
+
+
 _QUOTED_STAT   = re.compile(r'"([A-Za-z][^"\n]*)"(?:[^+\-\d\n]*)([+\-])(\d+(?:\.\d+)?%?)')
 _INLINE_STAT   = re.compile(r'^([A-Za-z][A-Za-z .]*?)([+\-:])(\d+(?:\.\d+)?%?)$')
 _BARE_SIGN     = re.compile(r'^([+\-])(\d+(?:\.\d+)?%?)$')
@@ -2185,4 +2192,5 @@ if __name__ == '__main__':
     # The zone mobs.yaml loot tables (a few seconds to read): read them now, not on
     # the first visitor's linkshell Loot tab.
     threading.Thread(target=loot_priority.yaml_drops, daemon=True, name='yaml-drops').start()
+    search_module.warm()  # the site-wide search's index of the game data (search.py)
     app.run(debug=False, host='0.0.0.0', port=port)

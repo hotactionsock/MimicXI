@@ -165,6 +165,20 @@ local function readWsParams(name)
     return params
 end
 
+-- A weapon skill's params by its id (worldbots_gear.lua: the weapon skill set
+-- is built for the one the bot uses most).
+local wsKeyById = nil
+function skillchain.wsParamsById(wsId)
+    if wsKeyById == nil then
+        wsKeyById = {}
+        for key, id in pairs(xi.weaponskill or {}) do
+            wsKeyById[id] = key:lower()
+        end
+    end
+    local key = wsKeyById[wsId]
+    return key and readWsParams(key) or nil
+end
+
 -- Quest (WSNM) weapon skills: favoured when unlocked, especially multihit WSNMs.
 local WSNM_SKILLS =
 {
@@ -388,6 +402,10 @@ function skillchain.trickAttack(bot, charId, state, now)
     end
 
     local target = bot:getTarget()
+    -- (state.taLined: lining up behind the tank right now - the boss fight's
+    -- step-out-of-its-front rule lets it be: Trick Attack wins, it keeps the
+    -- tank's hate. worldbots_strategy.lua, 2026-12-06)
+    state.taLined = nil
     if target == nil or bot:getTP() < TA_LINEUP_TP or bot:getPartySize() < 2 then
         state.taWaitSince = nil
         return nil
@@ -396,6 +414,7 @@ function skillchain.trickAttack(bot, charId, state, now)
     local primed = bot:hasStatusEffect(xi.effect.TRICK_ATTACK)
     if primed then
         state.taWaitSince = nil
+        state.taLined = true -- (stays put for the weapon skill)
         return nil -- weapon skill now
     end
     if not trickAttackReady(charId) then
@@ -411,6 +430,7 @@ function skillchain.trickAttack(bot, charId, state, now)
     end
 
     SetBotTrickAttack(charId, ally:getID(), TA_WAIT_SEC)
+    state.taLined = true
     if bot:getTP() < 1000 then
         return nil
     end
@@ -435,10 +455,20 @@ end
 
 -- The weapon skill that does the most damage now: id, or nil (the engine's
 -- default) if none can be estimated.
+-- (A shooter standing off - out of reach of its hand weapon - only its bow
+-- or gun's: the list has both, GetBotWeaponSkills.)
+local MELEE_REACH_YALMS = 6
+
 function skillchain.strongest(bot, charId, now)
     local best, bestDamage = nil, 0
+    local target = bot:getTarget()
+    local far    = target ~= nil and bot:checkDistance(target) > MELEE_REACH_YALMS
     for _, ws in ipairs(weaponSkillsOf(charId, now)) do
         local ok, damage = pcall(skillchain.wsDamage, bot, ws)
+        local params = far and readWsParams(ws.name)
+        if far and not (params and params.ranged) then
+            ok = false
+        end
         if ok and damage and damage > bestDamage then
             best, bestDamage = ws.id, damage
         end

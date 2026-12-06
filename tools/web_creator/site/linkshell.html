@@ -40,6 +40,7 @@
   <script src="shell.js"></script>
   <script src="tweaks.js"></script>
   <script src="bots-common.js"></script>
+  <script src="clips.js"></script>
   <script>
     (function () {
       const B = window.MimicBots;
@@ -135,17 +136,46 @@
           </div>`;
       }
 
+      // HNM kills (the API's highlights): newest first, each with what fell
+      // and the camera's clip of it when one was caught.
+      function highlightsHtml(list) {
+        if (!list || !list.length) return "";
+        return `
+          <div class="lsx-highlights">
+            <h2 class="section-label">Highlights</h2>
+            <div class="clip-grid">${list.map((k, i) => {
+              const drops = (k.drops || []).slice(0, 3).map(d => `${esc(d.item)} <span class="lsx-faint">to</span> <a href="bot.html?id=${d.charid}">${esc(d.name)}</a>`).join("<br>");
+              const thumb = k.clip
+                ? `<span class="clip-thumb">${k.clip.thumb ? `<img src="${esc(k.clip.thumb)}" alt="" loading="lazy">` : ""}<span class="clip-play">&#9654;</span><span class="clip-len">${k.clip.seconds}s</span></span>`
+                : "";
+              return `
+                <div class="clip-card lsx-hl${k.clip ? "" : " is-noclip"}"${k.clip ? ` data-hl-clip="${i}" role="button" tabindex="0" title="Watch the kill"` : ""}>
+                  ${thumb}
+                  <span class="clip-meta"><span class="clip-kind">HNM kill &middot; ${B.ago(k.ts)}${k.members ? ` &middot; ${k.members} went` : ""}</span>
+                  <span class="clip-title">${esc(ls.name)} defeated ${esc(k.name)}</span>
+                  ${drops ? `<span class="lsx-hl-drops">${drops}</span>` : ""}</span>
+                </div>`;
+            }).join("")}</div>
+          </div>`;
+      }
+      top.addEventListener("click", e => {
+        const c = e.target.closest("[data-hl-clip]");
+        const k = c && (ls.highlights || [])[Number(c.dataset.hlClip)];
+        if (k && k.clip && window.MimicClips && window.MimicClips.play) window.MimicClips.play(k.clip);
+      });
+
       function renderTop() {
         const eg = ls.endgame;
         const stat = (num, label, note) => `<div class="lsx-stat"><div class="num">${num}</div><div class="label">${label}</div>${note ? `<div class="note">${note}</div>` : ""}</div>`;
         top.innerHTML = `
           <div class="lsx-stats">
             ${stat(ls.members, "Members", plural(ls.online, "online now", "online now"))}
-            ${eg ? stat(eg.hnm || 0, "HNM members", `${eg.ready || 0} ready for endgame (66+)`) : stat(ls.combined_level.toLocaleString(), "Combined level")}
+            ${eg ? stat(eg.hnm || 0, "Members at 75", `${eg.ready || 0} ready for endgame (66+)`) : stat(ls.combined_level.toLocaleString(), "Combined level")}
             ${eg ? stat(ls.combined_level.toLocaleString(), "Combined level") : stat(((ls.bank || {}).gil || 0).toLocaleString(), "Gil in the bank")}
             ${stat((ls.achievement_score || 0).toLocaleString(), "Achievement points", "its members' together")}
           </div>
-          ${nextRaidHtml(eg)}`;
+          ${nextRaidHtml(eg)}
+          ${highlightsHtml(ls.highlights)}`;
       }
 
       // ── Tabs ────────────────────────────────────────────────────
@@ -153,7 +183,8 @@
         const pros = (ls.prospects || {}).list || [];
         const tabs = [["roster", "Roster", ls.members]];
         if (ls.endgame) tabs.push(["events", "Events"], ["loot", "Loot"], ["progress", "Progress"]);
-        tabs.push(["bank", "Bank", ((ls.bank || {}).items || []).length], ["recruiting", "Recruiting", pros.length + (ls.applicants || []).length]);
+        tabs.push(["bank", "Bank", ((ls.bank || {}).items || []).length],
+          ls.endgame ? ["recruiting", "Applications", (ls.applicants || []).length] : ["recruiting", "Recruiting", pros.length]);
         return tabs;
       }
       function renderTabs() {
@@ -174,6 +205,12 @@
       });
       root.addEventListener("click", e => {
         if (e.target.closest("[data-all-bosses]")) { allBosses = !allBosses; renderPane(); }
+        const appRow = e.target.closest("[data-app]");
+        if (appRow && !e.target.closest("a")) {
+          const k = appRow.dataset.app;
+          if (openApps.has(k)) openApps.delete(k); else openApps.add(k);
+          renderPane();
+        }
       });
 
       // ── Roster ──────────────────────────────────────────────────
@@ -196,8 +233,7 @@
         const rank = m.leader ? `<span class="lsx-rank is-leader">Leader</span>`
           : m.officer ? `<span class="lsx-rank is-officer">Officer</span>`
           : m.recruit ? `<span class="lsx-rank" title="On probation: puts in to the bank, can't take out yet">Recruit</span>` : "";
-        const marks = (m.hnm ? `<span class="lsx-mark" title="Marked HNM by the leader: a main at 75 - endgame comes first">HNM</span>` : "")
-          + (m.called ? `<span class="lsx-mark is-called" title="Called to the linkshell's next event">CALLED</span>` : "");
+        const marks = (m.called ? `<span class="lsx-mark is-called" title="Called to the linkshell's next event">CALLED</span>` : "");
         const jobCell = endgameJobsCell(m);
         const events = m.events_attended || 0;
         return `
@@ -362,6 +398,38 @@
         }
         return `<span class="lsx-faint">No timer known</span>`;
       }
+      // ZNM chains (linkshells.py _znm_progress): each tier's kills and the
+      // seals its members hold (spent on the next tier's pop, as in retail);
+      // three tier 3 seals on one member open the tier 4, and the three tier 4
+      // seals are Pandemonium Warden's.
+      // Each seal in its own colour (lightened where the real one is too dark
+      // to read on the slate background).
+      const SEAL_COLOR = {
+        "Maroon": "#c8506a", "Apple Green": "#8fd14f", "Charcoal Grey": "#a0a6ad", "Deep Purple": "#9b6bd6",
+        "Chestnut": "#c47c4c", "Lilac": "#c8a2e8", "Cerise": "#e8508e", "Salmon": "#fa8f72",
+        "Purplish Grey": "#a898b8", "Gold": "#e6c14a", "Copper": "#d48a52", "Bright Blue": "#47a6ff",
+        "Pine Green": "#46a876", "Amber": "#ffb52e", "Fallow": "#cdab6c", "Taupe": "#ae9e90",
+        "Sienna": "#c96a3e", "Lavender": "#b9a7f0",
+      };
+      function znmHtml(z) {
+        const seal = s => `<span class="znm-seal${s.holders ? " is-held" : ""}" style="--seal:${SEAL_COLOR[s.name] || "#c9a6ff"}" title="${s.holders ? esc(s.name + " Seal - held by " + (s.who || []).join(", ") + (s.holders > (s.who || []).length ? " and more" : "")) : esc(s.name + " Seal - nobody holds one")}">${esc(s.name)} <b>${s.holders}</b></span>`;
+        const chains = (z.chains || []).map(ch => {
+          const tiers = ch.tiers.map(t => {
+            const kills = t.nms.reduce((n, x) => n + x.kills, 0);
+            const nmList = t.nms.map(x => `${esc(x.name)}${x.kills ? ` <b>x${x.kills}</b>` : ""}`).join(", ");
+            const held = t.seals.find(x => x.holders);
+            return `<span class="ls-eg-night znm-tier${kills ? " is-done" : ""}${held ? " has-seal" : ""}"${held ? ` style="--tier-seal:${SEAL_COLOR[held.name] || "#c9a6ff"}"` : ""} title="${nmList.replace(/<[^>]+>/g, "")}">
+                <strong>T${t.tier}</strong> <span class="console-meta">${kills ? `${kills} kill${kills === 1 ? "" : "s"}` : "not yet"}</span>
+                · ${t.seals.map(seal).join(" ")}${t.tier === 3 ? ` <span class="console-meta">· full sets <b>${ch.t4_sets}</b></span>` : ""}${t.tier === 4 ? ` <span class="console-meta">· for PW</span>` : ""}
+              </span>`;
+          }).join("");
+          return `<div class="ls-eg-row ls-eg-nights"><span class="ls-eg-label">${esc(ch.name)}</span>${tiers}</div>`;
+        }).join("");
+        // (Pandemonium Warden takes the three tier 4 seals - each chain's T4
+        // cell already shows its one, so no separate row repeating them)
+        return chains;
+      }
+
       function progressHtml() {
         const eg = ls.endgame || {};
         const bank = eg.bank || {};
@@ -369,8 +437,8 @@
         const rp = eg.relic_project;
         const cards = [];
         cards.push(`<div class="lsx-card"><h2 class="section-label">Roster strength</h2>
-          <div class="lsx-card-big">${eg.hnm || 0} <span class="lsx-faint">HNM</span> · ${eg.ready || 0} <span class="lsx-faint">ready</span></div>
-          <p>HNM members have a main at 75; ready means 66 or higher.</p></div>`);
+          <div class="lsx-card-big">${eg.hnm || 0} <span class="lsx-faint">at 75</span> · ${eg.ready || 0} <span class="lsx-faint">ready</span></div>
+          <p>Members with a main at 75; ready means 66 or higher.</p></div>`);
         cards.push(`<div class="lsx-card"><h2 class="section-label">Endgame bank</h2>
           <div class="lsx-card-big">${(bank.gil || 0).toLocaleString()} <span class="lsx-faint">gil</span></div>
           ${coins ? `<p>${coins.toLocaleString()} Dynamis currency</p>` : ""}</div>`);
@@ -389,6 +457,7 @@
           ${eg.raid_window ? `<p class="lsx-faint" style="margin-top:8px">Raid hours ${esc(eg.raid_window.start)}-${esc(eg.raid_window.end)} server time (UK)${eg.raid_window.offset ? ` - ${esc(eg.raid_window.local_start)}-${esc(eg.raid_window.local_end)} for its ${esc(eg.raid_window.region)} crowd` : ""}</p>` : ""}</div>`);
 
         const sky = eg.pop_vault ? `<h2 class="section-label">The Sky</h2><div class="lsx-card lsx-sky" style="margin-bottom:22px">${B.popVaultHtml(eg.pop_vault)}</div>` : "";
+        const znm = eg.znm ? `<h2 class="section-label">Zeni NMs - the road to Pandemonium Warden</h2><div class="lsx-card lsx-sky lsx-znm" style="margin-bottom:22px">${znmHtml(eg.znm)}</div>` : "";
         const nms = eg.nms || [];
         const ready = nms.filter(n => n.feasible).length;
         const nmRows = nms.map(n => `
@@ -401,6 +470,7 @@
         return `
           <div class="lsx-cards">${cards.join("")}</div>
           ${sky}
+          ${znm}
           ${nms.length ? table(`NMs, Dynamis and KSNMs<span class="faint">${ready} of ${nms.length} within reach</span>`,
             `<th>Target</th><th>Status</th><th class="hide-sm">Takes</th><th>Can it go?</th>`, nmRows) : ""}`;
       }
@@ -441,16 +511,110 @@
             <td>${where(p)}</td>
           </tr>`;
       }
+      // Endgame shells: nobody joins without applying. Each application is
+      // appraised (worldbots_linkshell.lua linkshell.appraise) and gets in if
+      // its total clears the shell's bar.
+      const PARTS = [["coverage", "Jobs at 75"], ["history", "HNM record"], ["power", "Gear"], ["personality", "Temperament"], ["gel", "Gel"]];
+      function appraisalHtml(sc) {
+        if (!sc) return `<span class="lsx-faint">Not appraised yet</span>`;
+        return `<div class="lsx-apr">${PARTS.map(([k, label]) => `
+          <span class="lsx-apr-part${sc[k] < 40 ? " is-low" : sc[k] >= 75 ? " is-high" : ""}" title="${label}: ${sc[k]} of 100">
+            <span class="lsx-apr-label">${label}</span><span class="lsx-apr-bar"><i style="width:${sc[k]}%"></i></span></span>`).join("")}</div>`;
+      }
+      function verdictHtml(sc, pending) {
+        if (!sc) return "";
+        const pass = sc.total >= sc.bar;
+        return `<span class="lsx-verdict${pass ? " is-pass" : " is-fail"}" title="Total ${sc.total}; the bar here is ${sc.bar}">
+          <strong>${sc.total}</strong><span class="lsx-faint"> / ${sc.bar}</span>${pending ? `<span class="lsx-verdict-note">${pass ? "likely in" : "below the bar"}</span>` : ""}</span>`;
+      }
+      // The application, opened: each part with what it was judged on.
+      const openApps = new Set();
+      const WEIGHTS = { coverage: 25, history: 15, power: 20, personality: 15, gel: 25 };
+      const ROLE_WORD = { damage: "damage dealers", tank: "tanks", healer: "healers", support: "support" };
+      function jobCell(a) {
+        const d = a.details || {};
+        // The job it applies to play (its endgame main for the role it fills);
+        // older decisions: its best job.
+        const best = a.applying_as || d.best;
+        if (best && (best.job !== a.main_abbr || best.level !== a.main_level)) {
+          return `${job(best.job, best.level)}${a.role ? ` <span class="lsx-faint">${esc(a.role)}</span>` : ""}`;
+        }
+        return job(a.main_abbr, a.main_level);
+      }
+      function appDetailHtml(a, decision) {
+        const sc = a.scores, d = a.details || {};
+        const t = d.traits || {};
+        const lines = {
+          coverage: d.jobs75 && d.jobs75.length
+            ? `${plural(d.jobs75.length, "job")} at 75: ${esc(d.jobs75.join(", "))}${d.jobs70 && d.jobs70.length ? ` · close: ${esc(d.jobs70.join(", "))}` : ""}`
+            : `No job at 75 yet${d.best ? ` - best ${esc(d.best.job)} ${d.best.level}` : ""} - not HNM ready`,
+          history: (d.wins || d.hnm_items || d.events)
+            ? [d.wins ? plural(d.wins, "HNM victory", "HNM victories") : null, d.hnm_items ? plural(d.hnm_items, "HNM item") + " won" : null,
+               d.events ? plural(d.events, "linkshell event") + " attended" : null].filter(Boolean).join(" · ")
+            : "No endgame record yet",
+          power: !sc ? "Its gear for its level, and its standing in the world" : sc.power >= 75 ? "Well geared for its level, and well known" : sc.power >= 45 ? "Decent gear - some catching up to do" : "Its gear is behind for its level",
+          personality: Object.keys(t).length
+            ? `Drive ${t.competitive ?? "?"} · loyalty ${t.loyal ?? "?"} · recklessness ${t.reckless ?? "?"} · greed ${t.greedy ?? "?"}${(t.greedy || 0) >= 60 ? " - expects a good share of the loot" : ""}`
+            : "Drive, loyalty, recklessness and how much loot it expects",
+          gel: !sc ? "How it gets on with the members - the leader and officers count most" : sc.gel >= 65 ? "Well liked - the leadership knows and likes it" : sc.gel >= 45 ? "Mostly strangers to the leadership" : "Friction with the leadership",
+        };
+        const bar = sc && sc.bar != null ? (sc.need === 1 ? `The bar was lowered: they're short of ${ROLE_WORD[a.role] || "that role"}.`
+          : sc.need === -1 ? `The bar was raised: they have plenty of ${ROLE_WORD[a.role] || "that role"}.` : "") : "";
+        return `
+          <div class="lsx-app-detail">
+            ${!sc ? `<p class="lsx-faint">Decided before scores were kept - here is how it stands now.</p>` : ""}
+            ${PARTS.map(([k, label]) => `
+            <div class="lsx-app-line${sc && sc[k] < 40 ? " is-low" : sc && sc[k] >= 75 ? " is-high" : ""}">
+              <span class="lsx-app-k">${label} <span class="lsx-faint">${WEIGHTS[k]}%</span></span>
+              ${sc ? `<span class="lsx-apr-bar"><i style="width:${sc[k]}%"></i></span><span class="lsx-app-n">${sc[k]}</span>` : `<span></span><span></span>`}
+              <span class="lsx-app-why">${lines[k]}</span>
+            </div>`).join("")}
+            ${sc ? `<p class="lsx-app-sum">Total <strong>${sc.total}</strong> against a bar of <strong>${sc.bar}</strong> -
+              ${decision ? (decision.accepted ? "accepted" : "turned down") : sc.total >= sc.bar ? "likely to get in" : "below the bar for now"}. ${bar}</p>` : ""}
+          </div>`;
+      }
+      function applicationsHtml() {
+        const apps = ls.applicants || [];
+        const dec = ls.decisions || [];
+        const appRows = apps.map(a => {
+          const key = `a${a.charid}`, open = openApps.has(key);
+          return `
+          <tr class="lsx-app-row${open ? " is-open" : ""}" data-app="${key}" title="Click to see the application">
+            <td><span class="lsx-member">${whoCell(a)}${a.courted_by ? `<span class="lsx-tags"><span class="lsx-rank" title="Asked to apply by ${esc(a.courted_by)}">Courted</span></span>` : ""}</span></td>
+            <td class="lsx-job">${jobCell(a)}</td>
+            <td>${appraisalHtml(a.scores)}</td>
+            <td>${verdictHtml(a.scores, true)}</td>
+            <td class="hide-sm"><span class="lsx-faint">applied ${timeAgo(a.applied)}${a.courted_by ? ` · courted by ${esc(a.courted_by)}` : ""}</span></td>
+          </tr>${open ? `<tr class="lsx-app-open"><td colspan="5">${appDetailHtml(a)}</td></tr>` : ""}`;
+        }).join("");
+        const decRows = dec.map(d => {
+          const key = `d${d.charid}_${d.ts}`, open = openApps.has(key);
+          return `
+          <tr class="lsx-app-row${open ? " is-open" : ""}" data-app="${key}" title="Click to see the application">
+            <td><a class="lsx-who" href="bot.html?id=${d.charid}"><span class="lsx-name">${esc(d.name)}</span></a></td>
+            <td class="lsx-job">${jobCell(d)}</td>
+            <td><span class="lsx-rank${d.accepted ? " is-leader" : ""}">${d.accepted ? "Accepted" : "Turned down"}</span>
+              ${!d.accepted && d.reason ? `<span class="lsx-faint lsx-reason">${esc(String(d.reason).replace(/ - \d+ of \d+$/, ""))}</span>` : ""}</td>
+            <td>${verdictHtml(d.scores, false)}</td>
+            <td class="hide-sm"><span class="lsx-faint">${d.by ? `by ${esc(d.by)} · ` : ""}${timeAgo(d.ts)}</span></td>
+          </tr>${open ? `<tr class="lsx-app-open"><td colspan="5">${appDetailHtml(d, d)}</td></tr>` : ""}`;
+        }).join("");
+        return `
+          <p class="lsx-intro">Nobody joins an endgame linkshell without applying. The leader or an officer reviews each application on five things -
+            <strong>jobs at 75</strong>, <strong>HNM record</strong>, <strong>gear</strong>, <strong>temperament</strong> and how it <strong>gels</strong> with them (the leadership counts most) -
+            and it gets in if the total clears the bar: higher for a stronger shell, raised for a role they have plenty of, lowered for one they're short of. Click any row to see the application.</p>
+          ${appRows ? table(`Applications<span class="faint">${apps.length} waiting</span>`, `<th>Adventurer</th><th>Job</th><th>Appraisal</th><th>Total / bar</th><th class="hide-sm">Applied</th>`, appRows, "lsx-apps")
+            : `<p class="lsx-empty">No applications waiting.</p>`}
+          ${decRows ? table(`Recent decisions<span class="faint">last ${DECISIONS_DAYS} days</span>`, `<th>Adventurer</th><th>Job</th><th>Decision</th><th>Total / bar</th><th class="hide-sm">When</th>`, decRows, "lsx-apps") : ""}`;
+      }
+      const DECISIONS_DAYS = 14;
+
       function recruitingHtml() {
+        if (ls.kind === "endgame") return applicationsHtml();
         const pros = ls.prospects || { list: [], full: false, cap: 0 };
         const list = pros.list || [];
-        const apps = (ls.applicants || []).map(a => `
-          <tr><td>${whoCell(a)}</td><td class="lsx-job">${job(a.main_abbr, a.main_level)}</td><td class="lsx-faint">applied ${timeAgo(a.applied)}</td><td>${where(a)}</td></tr>`).join("");
         return `
-          <p class="lsx-intro">${ls.kind === "endgame"
-            ? "Adventurers with a main job at 70+ and no endgame linkshell can apply; the leader and officers recruit the roles they're short of."
-            : "Bots outside any linkshell who meet the criteria - the leader or an officer likes them, or they have a close friend inside - and those getting close."}${pros.full ? ` The linkshell is full (${pros.cap}).` : ""}</p>
-          ${apps ? table(`Applicants<span class="faint">${ls.applicants.length}</span>`, `<th>Adventurer</th><th>Job</th><th>Applied</th><th>Where</th>`, apps) : ""}
+          <p class="lsx-intro">Bots outside any linkshell who meet the criteria - the leader or an officer likes them, or they have a close friend inside - and those getting close.${pros.full ? ` The linkshell is full (${pros.cap}).` : ""}</p>
           ${list.length ? table(`Could join<span class="faint">${list.filter(p => p.ready).length} ready · ${list.filter(p => !p.ready).length} close</span>`,
               `<th>Adventurer</th><th>Job</th><th class="hide-sm">Why</th><th>Where</th>`, list.map(p => prospectRow(p, pros.full)).join(""))
             : `<p class="lsx-empty">Nobody's close yet.</p>`}`;

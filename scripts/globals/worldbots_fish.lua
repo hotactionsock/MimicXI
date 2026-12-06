@@ -158,9 +158,16 @@ function fish.recordDemand(itemId, qty, priority)
     return true
 end
 
-function fish.consider(bot, charId, state, now, zoneId)
+-- opts.campaign: a fishing campaign's trip (worldbots_campaign.lua) - no
+-- cooldowns or chance roll.
+function fish.consider(bot, charId, state, now, zoneId, opts)
     ensureIndex()
-    if
+    opts = opts or {}
+    if opts.campaign then
+        if bot:getMainLvl() < FISH_MIN_LEVEL or bot:getPartySize() > 1 or bot:getFreeSlotsCount() < 4 then
+            return nil
+        end
+    elseif
         bot:getMainLvl() < FISH_MIN_LEVEL or
         bot:getPartySize() > 1 or
         bot:getFreeSlotsCount() < 4 or
@@ -172,6 +179,7 @@ function fish.consider(bot, charId, state, now, zoneId)
     then
         return nil
     end
+    if not opts.campaign then
     state.nextFishCheckAt = now + CHECK_COOLDOWN_SEC
 
     local isCook   = xi.worldbots.craft and xi.worldbots.craft.mainCraft and xi.worldbots.craft.mainCraft(bot) == 56
@@ -179,6 +187,7 @@ function fish.consider(bot, charId, state, now, zoneId)
     local chance   = isCook and 0.35 or (isCapped and 0.18 or 0.12)
     if math.random() > chance then
         return nil
+    end
     end
 
     local lvl = bot:getMainLvl()
@@ -310,6 +319,9 @@ function fish.step(bot, charId, state, now, zoneId)
         end
         if pick and pick.itemId and bot:addItem(pick.itemId) then
             f.got[pick.itemId] = (f.got[pick.itemId] or 0) + 1
+            if xi.worldbots.campaign and xi.worldbots.campaign.onFished then
+                xi.worldbots.campaign.onFished(bot)
+            end
             if sk < 100 and math.random() < 0.35 then
                 bot:setCharVar(FISH_SKILL_VAR, sk + 1)
             end

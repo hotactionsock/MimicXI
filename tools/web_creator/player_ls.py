@@ -20,6 +20,16 @@ second bot.
     POST /api/me/linkshells/<pid>/invite       { charid }: your bot goes in; a friend's is asked
     POST /api/me/linkshells/<pid>/remove       { charid }: founder - any but the leader; else your own bot
     POST /api/me/linkshells/<pid>/disband      founder only
+    POST /api/me/linkshells/<pid>/officer      { charid, on }: founder - makes a member an officer or not
+    POST /api/me/linkshells/<pid>/settings     { apps, recruit, roles, standards }: founder, endgame
+    POST /api/me/linkshells/<pid>/applications/<charid>/accept|reject   founder, endgame
+
+The founder runs the shell (asked for 2026-12-03): it picks the officers
+(nobody is promoted on their own), and for an endgame shell says who decides
+applications (the officers, the founder, or nobody - closed), whether the
+officers go out recruiting, which roles it's after and how high its bar is.
+The settings are one server variable the map server reads every check
+(WB_LS_<id>_CFG - worldbots_linkshell.lua).
     POST /api/me/ls-invites/<id>/accept|decline
     DELETE /api/me/ls-invites/<id>             cancel one you sent
 """
@@ -31,6 +41,7 @@ from flask import Blueprint, jsonify, request, session
 from db import get_connection
 import friends as F
 import linkshells as L
+import bots as bots_module
 import sponsors as sp
 import wallet as W
 
@@ -41,6 +52,32 @@ EG_LEVEL = 70            # worldbots_linkshell.lua EG_LEVEL
 NAME_RE = re.compile(r'^[A-Z][A-Za-z]{2,19}$')
 INVITE_TTL = 7 * 86400   # an unanswered invitation lapses
 COMMAND_STALE = 15 * 60  # a command the map server never ran: given up on
+
+# WB_LS_<id>_CFG = apps + 4*recruiting off + 8*roles + 128*standards (worldbots_linkshell.lua)
+APP_MODES = ('officers', 'me', 'closed')
+ROLE_BITS = {'tank': 1, 'healer': 2, 'support': 4, 'damage': 8}
+STANDARDS = ('normal', 'relaxed', 'strict')
+
+
+def _cfg_var(ls_id):
+    return 'WB_LS_%d_CFG' % ls_id
+
+
+def read_settings(cur, ls_id):
+    cur.execute('SELECT value FROM server_variables WHERE name = ?', (_cfg_var(ls_id),))
+    row = cur.fetchone()
+    v = int(row[0] or 0) if row else 0
+    roles = (v // 8) % 16
+    return {'apps': APP_MODES[min(v % 4, 2)], 'recruit': (v // 4) % 2 == 0,
+            'roles': [r for r, b in ROLE_BITS.items() if roles & b],
+            'standards': STANDARDS[min((v // 128) % 4, 2)]}
+
+
+def _write_settings(cur, ls_id, st):
+    v = APP_MODES.index(st['apps']) + (0 if st['recruit'] else 4) + \
+        8 * sum(ROLE_BITS[r] for r in st['roles']) + 128 * STANDARDS.index(st['standards'])
+    cur.execute('INSERT INTO server_variables (name, value) VALUES (?, ?) ON DUPLICATE KEY UPDATE value = VALUES(value)',
+                (_cfg_var(ls_id), v))
 
 _CREATE_TABLES = [
     'CREATE TABLE IF NOT EXISTS account_linkshells ('
@@ -328,6 +365,7 @@ def api_my_linkshells():
         rows = cur.fetchall()
         names = _names(cur, [r[4] for r in rows] + [r[5] for r in rows])
         mine = []
+        profiles = None
         for pid, ls_id, kind, name, leader, other, status, ts, error in rows:
             shell = reg.get(ls_id) if ls_id else None
             if status == 'active' and shell is None:
@@ -339,6 +377,12 @@ def api_my_linkshells():
                      'error': error, 'leader': names.get(leader), 'other': names.get(other)}
             if shell:
                 entry['members'] = _member_rows(cur, accid, shell, friends)
+                if kind == 'endgame':
+                    if profiles is None:
+                        profiles = {p['charid']: p for p in bots_module._bot_profiles(cur)}
+                    entry['settings'] = read_settings(cur, ls_id)
+                    entry['applications'] = L._applicants(cur, ls_id, profiles)
+                    entry['decisions'] = L._decisions(cur, ls_id, profiles)[:6]
             cur.execute("SELECT i.id, i.charid, c.charname, i.status FROM account_ls_invites i LEFT JOIN chars c ON c.charid = i.charid"
                         " WHERE i.pls_id = ? AND i.status IN ('pending', 'accepted')", (pid,))
             entry['invites'] = [{'id': i, 'charid': c, 'name': n, 'status': s} for i, c, n, s in cur.fetchall()]
@@ -465,6 +509,77 @@ def api_disband(pid):
         cur.execute("UPDATE account_linkshells SET status = 'gone' WHERE id = ?", (pid,))
         cur.execute("UPDATE account_ls_invites SET status = 'cancelled' WHERE pls_id = ? AND status = 'pending'", (pid,))
         return 200, {'ok': True, 'message': '%s is breaking up' % p['name']}
+
+    return _act(go)
+
+
+def _charid(data):
+    try:
+        return int(data.get('charid'))
+    except (TypeError, ValueError):
+        raise LsError('Pick a bot')
+
+
+@player_ls.route('/api/me/linkshells/<int:pid>/officer', methods=['POST'])
+def api_officer(pid):
+    def go(cur, accid, data):
+        p = _own_shell(cur, pid, accid)
+        charid, on = _charid(data), bool(data.get('on'))
+        if charid not in p['shell']['members']:
+            raise LsError("They're not in %s" % p['name'])
+        if charid == p['shell']['leader']:
+            raise LsError('That is the leader')
+        name = _names(cur, [charid]).get(charid, '?')
+        _command(cur, 'linkshell officer %d %d %d' % (p['ls_id'], charid, 1 if on else 0))
+        return 200, {'ok': True, 'message': ('%s is being made an officer' if on else '%s is stepping down as an officer') % name}
+
+    return _act(go)
+
+
+@player_ls.route('/api/me/linkshells/<int:pid>/settings', methods=['POST'])
+def api_settings(pid):
+    def go(cur, accid, data):
+        p = _own_shell(cur, pid, accid)
+        if p['kind'] != 'endgame':
+            raise LsError('Only endgame linkshells take applications')
+        st = read_settings(cur, p['ls_id'])
+        if 'apps' in data:
+            if data['apps'] not in APP_MODES:
+                raise LsError('Who decides: officers, me or closed')
+            st['apps'] = data['apps']
+        if 'recruit' in data:
+            st['recruit'] = bool(data['recruit'])
+        if 'roles' in data:
+            roles = data['roles'] if isinstance(data['roles'], list) else []
+            if any(r not in ROLE_BITS for r in roles):
+                raise LsError('Roles: tank, healer, support, damage')
+            st['roles'] = [r for r in ROLE_BITS if r in roles]
+        if 'standards' in data:
+            if data['standards'] not in STANDARDS:
+                raise LsError('Standards: normal, relaxed or strict')
+            st['standards'] = data['standards']
+        _write_settings(cur, p['ls_id'], st)
+        return 200, {'ok': True, 'settings': st, 'message': 'Saved'}
+
+    return _act(go)
+
+
+@player_ls.route('/api/me/linkshells/<int:pid>/applications/<int:charid>/<what>', methods=['POST'])
+def api_decide(pid, charid, what):
+    if what not in ('accept', 'reject'):
+        return jsonify(error='Not found'), 404
+
+    def go(cur, accid, data):
+        p = _own_shell(cur, pid, accid)
+        if p['kind'] != 'endgame':
+            raise LsError('Only endgame linkshells take applications')
+        cur.execute('SELECT value FROM server_variables WHERE name = ?', ('WB_LSAP_%d' % charid,))
+        row = cur.fetchone()
+        if not row or int(row[0] or 0) != p['ls_id']:
+            raise LsError('That application has been settled')
+        name = _names(cur, [charid]).get(charid, '?')
+        _command(cur, 'linkshell decide %d %d %s' % (p['ls_id'], charid, what))
+        return 200, {'ok': True, 'message': ('%s is joining %s' if what == 'accept' else 'Turned %s down') % ((name, p['name']) if what == 'accept' else (name,))}
 
     return _act(go)
 

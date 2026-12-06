@@ -98,6 +98,7 @@ local FAMILY_DEFS =
     paralyze  = { kind = 'enfeeble', effect = 'PARALYSIS', spells = { 'PARALYZE', 'PARALYZE_II' } },
     slow      = { kind = 'enfeeble', effect = 'SLOW',      spells = { 'SLOW', 'SLOW_II' } },
     poison    = { kind = 'enfeeble', effect = 'POISON',    spells = { 'POISON', 'POISON_II' } },
+    stun      = { kind = 'enfeeble', effect = 'STUN',      spells = { 'STUN' } }, -- (a boss's TP moves and spells - magic.tryStun)
 
     fire      = { kind = 'nuke', spells = { 'FIRE', 'FIRE_II', 'FIRE_III', 'FIRE_IV', 'FIRE_V', 'FIRE_VI' } },
     blizzard  = { kind = 'nuke', spells = { 'BLIZZARD', 'BLIZZARD_II', 'BLIZZARD_III', 'BLIZZARD_IV', 'BLIZZARD_V', 'BLIZZARD_VI' } },
@@ -511,7 +512,7 @@ local function fightState(m, target)
     return m.fight
 end
 
-local function tryEnfeebles(bot, charId, m, profile, target, now)
+local function tryEnfeebles(bot, charId, m, profile, target, now, only)
     if not profile or #profile.enfeebles == 0 then
         return false
     end
@@ -519,17 +520,26 @@ local function tryEnfeebles(bot, charId, m, profile, target, now)
     local fight = fightState(m, target)
     local all   = families()
 
+    -- (only: just these families - a party's healer on a boss, Slow and
+    -- Paralyze; its tries come back a minute after the last, so a long
+    -- fight keeps them up - Byakko went 17 minutes, two tries each)
+    fight.retryAt = fight.retryAt or {}
     for _, name in ipairs(profile.enfeebles) do
         local family = all[name]
         local tries  = fight.tries[name] or 0
+        if tries >= ENFEEBLE_MAX_TRIES and now >= (fight.retryAt[name] or math.huge) then
+            tries = 0
+        end
         if
             family and
+            (only == nil or only[name]) and
             tries < ENFEEBLE_MAX_TRIES and
             not target:hasStatusEffect(family.effect)
         then
             local id = bestOf(bot, m, family, now)
             if id and canSpend(bot, m, profile, id) and cast(bot, charId, m, id, now) then
                 fight.tries[name] = tries + 1
+                fight.retryAt[name] = now + 60
                 return true
             end
         end
@@ -705,10 +715,62 @@ end
 -- Entry points (called from xi.worldbots)
 -----------------------------------
 
--- In a fight, before anything else: an urgent cure or lost shadows.
+-- Stun (a Dark Knight's, a Black Mage's - 2026-12-06: Blacklisted's three
+-- Dark Knights never once stunned Byakko's Roar or Claw Cyclone): a boss
+-- readying a TP move (action 34) or casting (30) is stunned, by one of them
+-- at a time - the others wait out the claim.
+-- (On standby: with its TP up - a move coming - the next stunner, Stun off
+-- recast, holds its weapon skills and spells so it's free the moment the
+-- move starts: half of Byakko's stuns came as the move landed, a Dark
+-- Knight busy mid-skill when it began - 2026-12-06. One at a time.)
+magic._stunClaims = {}
+magic._stunHold   = {}
+function magic.tryStun(bot, charId, m, now)
+    local strat = xi.worldbots.strategy
+    local f     = strat and strat.fightOf and strat.fightOf(charId, now)
+    local mob   = f and f.mob
+    if mob == nil or mob:isDead() then
+        return false
+    end
+    local family = families().stun
+    if family == nil or not knowsAny(m, family) or bot:checkDistance(mob) > 20 then
+        return false
+    end
+    local mobId  = mob:getID()
+    local action = mob.getCurrentAction and mob:getCurrentAction() or 0
+    if (action ~= 34 and action ~= 30) or mob:hasStatusEffect(xi.effect.STUN) or now < (magic._stunClaims[mobId] or 0) then
+        local hold = magic._stunHold[mobId]
+        if hold and hold.id == charId and now >= hold.untilAt then
+            magic._stunHold[mobId], hold = nil, nil
+        end
+        if action ~= 34 and action ~= 30 and mob:getTP() >= 1000 and (hold == nil or hold.id == charId) then
+            local ready = false
+            for _, sp in ipairs(GetBotSpells(charId) or {}) do
+                if sp.id == xi.magic.spell.STUN then
+                    ready = sp.ready ~= false
+                end
+            end
+            if ready and bot:getMP() >= 25 then
+                magic._stunHold[mobId] = { id = charId, untilAt = (hold and hold.untilAt) or now + 8 }
+                return true -- (standing by: nothing else this check)
+            end
+        end
+        return false
+    end
+    local id = bestOf(bot, m, family, now)
+    if id and cast(bot, charId, m, id, now, mobId) then
+        magic._stunClaims[mobId] = now + 3
+        magic._stunHold[mobId] = nil
+        print(string.format('[boss] %s: %s Stuns it (%s)', mob:getName(), bot:getName(), action == 34 and 'TP move' or 'spell')) -- (temporary)
+        return true
+    end
+    return false
+end
+
+-- In a fight, before anything else: an urgent cure, lost shadows, or a stun.
 function magic.urgent(bot, charId, state, now)
     local m = magicState(state)
-    return tryCure(bot, charId, m, now, URGENT_CURE_HPP) or tryShadows(bot, charId, m, now)
+    return tryCure(bot, charId, m, now, URGENT_CURE_HPP) or tryShadows(bot, charId, m, now) or magic.tryStun(bot, charId, m, now)
 end
 
 -- Can the bot afford any of its offensive spells right now?
@@ -789,16 +851,29 @@ function magic.combat(bot, charId, state, now)
     end
     local boss = xi.worldbots.strategy and xi.worldbots.strategy.inFight and xi.worldbots.strategy.inFight(charId)
     local mayEnfeeble = not partyHealer or (bot:getMPP() >= HEALER_ENFEEBLE_MPP and not hurt and not boss)
+    -- (a boss: a Red Mage healing keeps Slow and Paralyze on it with MP to
+    -- spare - they save more cures than they cost; Byakko took four healers
+    -- dry with neither on it, 2026-12-06)
+    local only = nil
+    if partyHealer and boss and not hurt and bot:getMainJob() == xi.job.RDM and bot:getMPP() >= 50 then
+        mayEnfeeble, only = true, { slow = true, paralyze = true }
+    end
 
     if target and not target:isDead() then
-        if mayEnfeeble and tryEnfeebles(bot, charId, m, profile, target, now) then
+        if mayEnfeeble and tryEnfeebles(bot, charId, m, profile, target, now, only) then
             return true
         end
 
+        -- (In the air, out of melee's reach: a Dark Knight, or any job with
+        -- nukes from its subjob, nukes too - worldbots_ranged.lua airborne.)
+        local nukeProfile = profile
+        if (profile == nil or not profile.nuke) and xi.worldbots.ranged and xi.worldbots.ranged.airborne(target) then
+            nukeProfile = { nuke = true, enfeebles = {}, reserve = 0.15 }
+        end
         -- (A boss fight: only once the tank's hate has settled, MP to spare -
         -- worldbots_strategy.lua.)
         local strat = xi.worldbots.strategy
-        if not partyHealer and (strat == nil or strat.mayNuke(bot, charId, now)) and tryNuke(bot, charId, m, profile, target, now) then
+        if not partyHealer and (strat == nil or strat.mayNuke(bot, charId, now)) and tryNuke(bot, charId, m, nukeProfile, target, now) then
             if strat then
                 strat.noteNuke(charId, now)
             end
@@ -1141,6 +1216,11 @@ function magic.removeMember(bot, charId, state, now, member)
         then
             local family = families()[r[2]]
             local id     = family and bestOf(bot, m, family, now)
+            if r[1] == 'CURSE_I' and xi.worldbots.strategy and xi.worldbots.strategy.inFight(charId) then -- TEMP diagnostic
+                local sid = xi.magic.spell.CURSNA
+                print(string.format('[healdiag] %s cursna for %s: best=%s blocked=%s mp=%d dist=%.1f', bot:getName(), member:getName(), tostring(id),
+                    tostring(m.blocked[sid] and (m.blocked[sid] - now) or nil), bot:getMP(), bot:checkDistance(member)))
+            end
             if id and cast(bot, charId, m, id, now, member:getID()) then
                 if xi.worldbots.abilities and xi.worldbots.abilities.note then
                     xi.worldbots.abilities.note(bot, 'REMOVE_' .. r[2]:upper(), now)

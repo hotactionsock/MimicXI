@@ -1968,8 +1968,22 @@ local function memberStep(bot, charId, state, now, moving, record)
             end
             local zone   = bot:getZone()
             local target = { x = leader.x, y = leader.y, z = leader.z }
+            -- Not getting anywhere after the leader (a ledge the walker can't
+            -- get over - Elysium's Dea alliance piled up on Bhaflau Thickets'
+            -- drop inside the Al Zahbi gate while Vale waited past it,
+            -- 2026-12-05): hopped along the route, as a stuck walk is.
+            local here = { x = bot:getXPos(), y = bot:getYPos(), z = bot:getZPos() }
+            local fs   = state.followStall
+            if fs == nil or math.sqrt((here.x - fs.x) ^ 2 + (here.z - fs.z) ^ 2) > 3 then
+                state.followStall = { x = here.x, z = here.z, since = now }
+            elseif now - fs.since >= 20 and xi.worldbots._hop and xi.worldbots._hop.past(bot, charId, state, now, here, target) then
+                state.followStall = nil
+                return true
+            end
             local spot   = zone and zone:getRandomNavmeshPoint(target, FOLLOW_NEAR_YALMS / 2) or target
             WalkBotTo(charId, spot.x, spot.y, spot.z)
+        else
+            state.followStall = nil
         end
 
         return true
@@ -2090,6 +2104,15 @@ function party.holdForParty(bot, charId, state, now)
 
     state.gatherWalking, state.gatherHolding = nil, nil
 
+    -- In town: nothing to stay together against. (Seventeen of PacificRim's
+    -- alliance milling round Bastok Mines' crystal kept one or two just past
+    -- the regroup range - Treyy stopped every few seconds, 40 minutes, and
+    -- never reached the crystal to warp out, 2026-12-05.)
+    if xi.worldbots.isTown and xi.worldbots.isTown(bot:getZoneID()) then
+        record.regroupSince = nil
+        return false
+    end
+
     local ready, behind = together(bot, charId, REGROUP_YALMS, record)
 
     -- On its way back to the camp zone (after a death or getting stuck):
@@ -2102,6 +2125,13 @@ function party.holdForParty(bot, charId, state, now)
 
         local still = {}
         for _, id in ipairs(behind) do
+            -- (an alliance member from another party isn't in GetBotParty: its
+            -- zone from the entity - Doomseer, already in Arrapago Reef, held
+            -- PacificRim's whole alliance in Bastok Mines, 2026-12-05)
+            if zoneOf[id] == nil then
+                local mate = GetPlayerByID(id)
+                zoneOf[id] = mate and mate:getZoneID() or nil
+            end
             if zoneOf[id] ~= record.zoneId then
                 table.insert(still, id)
             end

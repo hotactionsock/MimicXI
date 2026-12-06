@@ -676,15 +676,34 @@ end
 
 quests.unlockGiver = function(e) return giverOf(e) end
 
--- The quest weapon skills it could learn now: 75, not known, its weapon
--- skill (as it fights, its job's) at the quest's level.
+-- Does it fight with this weapon type? What it has in hand, its job's own
+-- types (worldbots_gear.lua jobWeaponSkills), and a Ranger's bow or gun and
+-- a Corsair's gun. (Skill alone let Dragoons learn Retribution - a staff
+-- skill - and Paladins Ground Strike and Black Halo, never Savage Blade.)
+local function fightsWith(bot, skill)
+    if bot:getWeaponSkillType(xi.slot.MAIN) == skill then
+        return true
+    end
+    local G = xi.worldbots.gear
+    for _, s in ipairs(G and G.jobWeaponSkills and G.jobWeaponSkills(bot:getMainJob()) or {}) do
+        if s == skill then
+            return true
+        end
+    end
+    local job = bot:getMainJob()
+    return (job == xi.job.RNG and (skill == xi.skill.ARCHERY or skill == xi.skill.MARKSMANSHIP)) or
+        (job == xi.job.COR and skill == xi.skill.MARKSMANSHIP)
+end
+
+-- The quest weapon skills it could learn now: 75, not known, a weapon it
+-- fights with (fightsWith), its skill at the quest's level.
 function quests.wsReady(bot)
     local out = {}
     if bot:getMainLvl() < WS_LEVEL then
         return out
     end
     for _, e in ipairs(quests.catalogue().wsQuests or {}) do
-        if not bot:hasLearnedWeaponskill(e.teaches) and bot:getSkillLevel(e.skill) >= e.need then
+        if not bot:hasLearnedWeaponskill(e.teaches) and fightsWith(bot, e.skill) and bot:getSkillLevel(e.skill) >= e.need then
             table.insert(out, e)
         end
     end
@@ -1407,6 +1426,26 @@ function quests.startBattlefield(bot, charId, state, now, fixedIds)
             if GetPlayerByID(id) then
                 table.insert(ids, id)
                 seen[id] = true
+            end
+        end
+    end
+    -- (A wyrm that takes to the air - melee can't touch it there: someone
+    -- who deals damage from range comes first, a friend if one's at the same
+    -- point, else anyone. Savage's Ouryu, 2026-12-06.)
+    local R = xi.worldbots.ranged
+    if fixedIds == nil and R and R.fliesIn and R.fliesIn(entry.content) and not R.rangedDealer(bot) then
+        local pool = {}
+        for _, id in ipairs(GetBotFriendIds(charId, BF_FRIEND_AFFINITY * 10, 20) or {}) do
+            table.insert(pool, id)
+        end
+        for _, b in ipairs(GetBotList and GetBotList() or {}) do
+            if b.spawned then
+                table.insert(pool, b.charId)
+            end
+        end
+        for _, id in ipairs(pool) do
+            if #ids == 1 and R.rangedDealer(GetPlayerByID(id)) then
+                add(id)
             end
         end
     end

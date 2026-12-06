@@ -444,7 +444,8 @@
         }
         const members = (p.members || []).map(m => `<li><div><a href="bot.html?id=${m.charid}"><b>${esc(m.name)}</b></a> ${WHOSE[m.whose] || ""}
             <span class="fx-faint">${esc(m.rank)}</span></div>
-            ${m.rank !== "Leader" && (founder || m.whose === "mine") ? `<button type="button" class="btn btn-ghost mb-small" data-ls-remove="${p.id}" data-charid="${m.charid}">Take out</button>` : ""}</li>`).join("");
+            <span class="mb-ls-btns">${founder && m.rank !== "Leader" ? `<button type="button" class="btn btn-ghost mb-small" data-ls-officer="${p.id}" data-charid="${m.charid}" data-on="${m.rank === "Officer" ? 0 : 1}">${m.rank === "Officer" ? "Step down" : "Make officer"}</button>` : ""}
+            ${m.rank !== "Leader" && (founder || m.whose === "mine") ? `<button type="button" class="btn btn-ghost mb-small" data-ls-remove="${p.id}" data-charid="${m.charid}">Take out</button>` : ""}</span></li>`).join("");
         let extra = "";
         if (founder) {
           const inside = new Set((p.members || []).map(m => m.charid).concat((p.invites || []).map(i => i.charid)));
@@ -456,7 +457,48 @@
             ${opts ? `<form class="mb-ls-invite" data-ls-invite="${p.id}"><select name="charid" aria-label="A bot to bring in">${opts}</select>
               <button type="submit" class="btn btn-primary mb-small">Bring in</button></form>` : `<p class="fx-faint">All your bots and your friends' bots are in.</p>`}`;
         }
-        return `<div class="mb-ls-card">${head}<ul class="mb-ls-members">${members}</ul>${extra}</div>`;
+        const eg = founder && p.kind === "endgame" && p.settings;
+        return `<div class="mb-ls-card${eg ? " is-wide" : ""}">${head}${eg ? `<div class="mb-ls-cols"><div>` : ""}
+          <h4 class="mb-ls-sub">Members <span class="fx-faint">${(p.members || []).length}</span></h4>
+          <ul class="mb-ls-members">${members}</ul>${extra}${eg ? `</div><div>${recruitHtml(p)}</div></div>` : ""}</div>`;
+      }
+      // An endgame shell's recruitment, run by its founder: who decides, courting, roles, the bar - and the applications.
+      const ROLES = [["tank", "Tanks"], ["healer", "Healers"], ["support", "Support"], ["damage", "Damage"]];
+      function seg(p, key, options, value) {
+        return `<span class="mb-seg">${options.map(([v, label]) => `<button type="button" class="${String(value) === String(v) ? "is-on" : ""}"
+          data-ls-set="${p.id}" data-key="${key}" data-val="${v}">${label}</button>`).join("")}</span>`;
+      }
+      function recruitHtml(p) {
+        const st = p.settings, roles = new Set(st.roles);
+        const apps = (p.applications || []).map(a => {
+          const sc = a.scores, as = a.applying_as || (a.details && a.details.best);
+          const ok = sc && sc.total >= sc.bar;
+          return `<li><div><a href="bot.html?id=${a.charid}"><b>${esc(a.name)}</b></a>
+              <span class="fx-faint">${as ? `${esc(as.job)} ${as.level}` : ""}${a.courted_by ? ` - courted by ${esc(a.courted_by)}` : ""} - ${B.ago(a.applied)}</span>
+              ${sc ? `<div class="mb-ls-score ${ok ? "is-ok" : "is-low"}">${sc.total} of ${sc.bar}${ok ? "" : " - below the bar"}</div>` : ""}</div>
+            <span class="mb-ls-btns"><button type="button" class="btn btn-primary mb-small" data-ls-decide="accept" data-pid="${p.id}" data-charid="${a.charid}">Accept</button>
+            <button type="button" class="btn btn-ghost mb-small" data-ls-decide="reject" data-pid="${p.id}" data-charid="${a.charid}">Turn down</button></span></li>`;
+        }).join("");
+        const dec = (p.decisions || []).map(d => `<li class="fx-faint"><span><b>${esc(d.name)}</b> ${d.accepted ? "accepted" : "turned down"}${d.by ? ` by ${esc(d.by)}` : ""}
+            ${!d.accepted && d.reason ? ` - ${esc(String(d.reason).replace(/ - \d+ of \d+$/, ""))}` : ""}</span><span>${B.ago(d.ts)}</span></li>`).join("");
+        const who = { officers: "The leader and officers review applications on their own.", me: "Applications wait for you (up to a day) - nobody else decides.",
+                      closed: "No new applications. Ones already in are still reviewed." }[st.apps];
+        return `<h4 class="mb-ls-sub">Recruitment</h4>
+          <div class="mb-ls-ctl">
+            <label>Applications</label>${seg(p, "apps", [["officers", "Officers decide"], ["me", "I decide"], ["closed", "Closed"]], st.apps)}
+            <p class="fx-faint">${who}</p>
+            <label>Officers go out recruiting</label>${seg(p, "recruit", [[1, "Yes"], [0, "No"]], st.recruit ? 1 : 0)}
+            <label>Roles wanted</label><span class="mb-seg">${ROLES.map(([r, label]) => `<button type="button" class="${roles.has(r) ? "is-on" : ""}" data-ls-role="${p.id}" data-role="${r}">${label}</button>`).join("")}</span>
+            <p class="fx-faint">${roles.size ? "Only these roles apply or get courted." : "None picked: any role (the shell's needs still count)."}</p>
+            <label>Standards</label>${seg(p, "standards", [["relaxed", "Relaxed"], ["normal", "Normal"], ["strict", "Strict"]], st.standards)}
+          </div>
+          <h4 class="mb-ls-sub">Applications <span class="fx-faint">${(p.applications || []).length}</span>
+            <a class="mb-ls-more" href="linkshell.html?id=${p.ls_id}">full applications</a></h4>
+          ${apps ? `<ul class="mb-ls-members mb-ls-apps">${apps}</ul>` : `<p class="fx-faint">None waiting.</p>`}
+          ${dec ? `<h4 class="mb-ls-sub">Recent decisions</h4><ul class="mb-ls-members mb-ls-dec">${dec}</ul>` : ""}`;
+      }
+      function lsSettings(pid) {
+        return ((lsData && lsData.mine) || []).find(p => p.id === pid)?.settings;
       }
       async function loadLinkshells() {
         const r = await MimicAuth.api("/api/me/linkshells");
@@ -496,6 +538,32 @@
         else if (dis) { if (confirm("Break this linkshell up? Every bot leaves it and the Shards aren't refunded.")) await lsAct(`/api/me/linkshells/${dis.dataset.lsDisband}/disband`, "POST", {}); }
         else if (can) await lsAct(`/api/me/ls-invites/${can.dataset.lsCancel}`, "DELETE");
       });
+      document.addEventListener("click", async e => {
+        const off = e.target.closest("[data-ls-officer]"), set = e.target.closest("[data-ls-set]");
+        const role = e.target.closest("[data-ls-role]"), dec = e.target.closest("[data-ls-decide]");
+        if (off) await lsAct(`/api/me/linkshells/${off.dataset.lsOfficer}/officer`, "POST", { charid: Number(off.dataset.charid), on: off.dataset.on === "1" });
+        else if (set) {
+          const v = set.dataset.key === "recruit" ? set.dataset.val === "1" : set.dataset.val;
+          await lsSave(Number(set.dataset.lsSet), { [set.dataset.key]: v });
+        } else if (role) {
+          const st = lsSettings(Number(role.dataset.lsRole));
+          if (!st) return;
+          const roles = new Set(st.roles);
+          roles.has(role.dataset.role) ? roles.delete(role.dataset.role) : roles.add(role.dataset.role);
+          await lsSave(Number(role.dataset.lsRole), { roles: [...roles] });
+        } else if (dec) {
+          if (dec.dataset.lsDecide === "reject" && !confirm("Turn this application down?")) return;
+          await lsAct(`/api/me/linkshells/${dec.dataset.pid}/applications/${dec.dataset.charid}/${dec.dataset.lsDecide}`, "POST", {});
+        }
+      });
+      // Settings take effect at once (no world command): saved, redrawn, no toast spam.
+      async function lsSave(pid, body) {
+        const r = await MimicAuth.api(`/api/me/linkshells/${pid}/settings`, { method: "POST", body });
+        if (!r.ok) { B.toast(esc((r.data && r.data.error) || "Couldn't save that"), "is-error"); return; }
+        const p = lsData.mine.find(x => x.id === pid);
+        if (p) p.settings = r.data.settings;
+        document.getElementById("mb-ls-mine").innerHTML = lsData.mine.map(x => lsCard(x, true)).join("");
+      }
       document.addEventListener("submit", async e => {
         const f = e.target.closest("[data-ls-invite]");
         if (!f) return;

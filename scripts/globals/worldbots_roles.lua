@@ -832,6 +832,36 @@ local function healerAct(bot, charId, state, now, members, fighting)
             roles.cureClaims[urgent.entity:getID()] = { by = charId, untilAt = now + CURE_CLAIM_SEC }
             return true
         end
+        -- Cleansed before the next routine cure (2026-12-04, Tinnin): a tank
+        -- under Curse fights on half its HP (Nerve Gas - Testpldb kept it 43s
+        -- and died), a paralysed one can't hold hate; a healer under Plague
+        -- is drained dry. Ailments otherwise wait till nobody needs a cure.
+        for _, m in ipairs(members) do
+            local e = m.entity
+            local bad = (m.role == 'tank' and (e:hasStatusEffect(xi.effect.CURSE_I) or e:hasStatusEffect(xi.effect.DOOM) or
+                            e:hasStatusEffect(xi.effect.PETRIFICATION) or e:hasStatusEffect(xi.effect.PARALYSIS))) or
+                        (m.role == 'healer' and e:hasStatusEffect(xi.effect.PLAGUE))
+            if bad then
+                local okR = xi.worldbots.magic.removeMember(bot, charId, state, now, e)
+                print(string.format('[healdiag] %s cleanse %s -> %s', bot:getName(), e:getName(), tostring(okR))) -- TEMP
+                if okR then
+                    return true
+                end
+            end
+        end
+        -- (the other parties' tanks too - Paralyna reaches the alliance:
+        -- Roar left Stonefist and Caius paralysed half of Byakko, 2026-12-06)
+        for _, m in ipairs(allianceOthers(bot, charId)) do
+            local e = m.entity
+            if m.role == 'tank' and (e:hasStatusEffect(xi.effect.PARALYSIS) or e:hasStatusEffect(xi.effect.CURSE_I) or
+                e:hasStatusEffect(xi.effect.DOOM)) and xi.worldbots.magic.removeMember(bot, charId, state, now, e)
+            then
+                return true
+            end
+        end
+        if bot:hasStatusEffect(xi.effect.PLAGUE) and xi.worldbots.magic.removeMember(bot, charId, state, now, bot) then
+            return true
+        end
         -- A boss whose area damage comes on a clock (Meteor every 40s): the
         -- party topped up for the next one, and Shell kept on all of them.
         local soak = xi.worldbots.strategy.soakFight and xi.worldbots.strategy.soakFight(charId)
@@ -852,6 +882,20 @@ local function healerAct(bot, charId, state, now, members, fighting)
         if tank and xi.worldbots.magic.cureMember(bot, charId, state, now, tank.entity) then
             roles.cureClaims[tank.entity:getID()] = { by = charId, untilAt = now + CURE_CLAIM_SEC }
             return true
+        end
+        -- Protect and Shell on its tanks mid-fight, nobody in danger (only
+        -- between fights before: Flare and Stonefist tanked Byakko with
+        -- neither, 2026-12-06).
+        if neediest(members, EMERGENCY_HPP) == nil then
+            for _, m in ipairs(members) do
+                if m.role == 'tank' and not m.entity:isDead() then
+                    for _, name in ipairs({ 'protect', 'shell' }) do
+                        if xi.worldbots.magic.buffMember(bot, charId, state, now, m.entity, name) then
+                            return true
+                        end
+                    end
+                end
+            end
         end
         -- Another party's member about to die with nobody of its own on it.
         local others = {}
@@ -961,6 +1005,18 @@ local function healerAct(bot, charId, state, now, members, fighting)
         end
         if xi.worldbots.magic.buffMember(bot, charId, state, now, bot, 'refresh') then
             return true
+        end
+        -- (then its party's other healers - Refresh reaches the party only:
+        -- Brightbladee, Byakko's only White Mage, never had it, 2026-12-06)
+        if fighting and bot:getMPP() >= 40 then
+            for _, m in ipairs(members) do
+                local e = m.entity
+                if m.role == 'healer' and e:getID() ~= charId and not e:isDead() and e:getMaxMP() > 0 and e:getMPP() < 85 and
+                    xi.worldbots.magic.buffMember(bot, charId, state, now, e, 'refresh')
+                then
+                    return true
+                end
+            end
         end
         local mp = bot:getMaxMP() > 0 and bot:getMP() * 100 / bot:getMaxMP() or 100
         if not fighting and mp < RDM_CONVERT_IDLE_MPP and bot:getHPP() > 80 and not bot:isEngaged() and
@@ -1271,7 +1327,21 @@ function roles.act(bot, charId, state, now, fighting)
     if role == 'tank' then
         return fighting and tankAct(bot, charId, state, now, members)
     elseif role == 'healer' then
-        if healerAct(bot, charId, state, now, members, fighting) then
+        local acted = healerAct(bot, charId, state, now, members, fighting)
+        -- TEMP healer diagnostic (2026-12-04: why Testpld stayed cursed) - remove after.
+        if xi.worldbots.strategy and xi.worldbots.strategy.inFight(charId) and now >= (state.healDiagAt or 0) then
+            state.healDiagAt = now + 3
+            local names, cursed = {}, {}
+            for _, m in ipairs(members) do
+                table.insert(names, m.entity:getName() .. ':' .. m.role .. ':' .. tostring(m.hpp))
+                if m.entity:hasStatusEffect(xi.effect.CURSE_I) then
+                    table.insert(cursed, m.entity:getName())
+                end
+            end
+            print(string.format('[healdiag] %s acted=%s healing=%s casting=%s mp=%d members=[%s] cursed=[%s]', bot:getName(), tostring(acted),
+                tostring(bot:hasStatusEffect(xi.effect.HEALING)), tostring(IsBotCasting(charId)), bot:getMP(), table.concat(names, ' '), table.concat(cursed, ' ')))
+        end
+        if acted then
             return true
         end
 

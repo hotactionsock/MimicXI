@@ -373,6 +373,13 @@ function ah.wantsTrip(bot, charId, state, now)
         end
     end
 
+    -- ...or a shooter nearly out of ammo: bullets are sold by only two
+    -- vendors in the world, so a Corsair stocks up here (ah.buyAmmo).
+    local rng = xi.worldbots.ranged
+    if rng and state and rng.lowOnAmmo(bot, charId, state, now) then
+        return true
+    end
+
     return #GetBotAuctionListings(charId) > 0 or #GetBotAuctionCandidates(charId) > 0
 end
 
@@ -593,30 +600,55 @@ function ah.buyScrolls(bot, charId, state)
         return 0
     end
 
+    local prio = xi.worldbots.shop.priorityScrolls and xi.worldbots.shop.priorityScrolls(bot) or {}
+    local maxBudget = math.max(0, bot:getGil() - 100)
+    local scrolls = FindBotAuctionScrolls(charId, maxBudget) or {}
+    -- Sponsor-pinned priority scrolls first, then core spells, then everything else.
+    table.sort(scrolls, function(a, b)
+        local pa, pb = prio[a.itemId] ~= nil, prio[b.itemId] ~= nil
+        if pa ~= pb then
+            return pa
+        end
+        local ca = xi.worldbots.shop.coreScroll and xi.worldbots.shop.coreScroll(a.itemId) or false
+        local cb = xi.worldbots.shop.coreScroll and xi.worldbots.shop.coreScroll(b.itemId) or false
+        if ca ~= cb then
+            return ca
+        end
+        return false
+    end)
+
     local bought = 0
-    for _, s in ipairs(FindBotAuctionScrolls(charId, math.max(0, xi.worldbots.shop.budget(bot)))) do
-        local money = xi.worldbots.shop.budget(bot)
+    for _, s in ipairs(scrolls) do
+        local isPrio = prio[s.itemId] ~= nil
+        local isCore = xi.worldbots.shop.coreScroll and xi.worldbots.shop.coreScroll(s.itemId) or false
+        local money = (isPrio or isCore) and math.max(0, bot:getGil() - 100) or xi.worldbots.shop.budget(bot)
         if money <= 0 then
-            break
-        end
-
-        local shopPrice = xi.worldbots.shop.knownShopPrice(s.itemId)
-        local limit
-        if shopPrice then
-            limit = shopPrice
+            if not isPrio then
+                break
+            end
         else
-            local market = GetBotAuctionMarket(charId, s.itemId, false)
-            limit = math.floor(referencePrice(market, GetBotAuctionStartPrice(s.itemId), false) * BUY_OVER_REFERENCE)
-        end
+            local shopPrice = xi.worldbots.shop.knownShopPrice(s.itemId)
+            local limit
+            if shopPrice then
+                limit = isPrio and math.floor(shopPrice * 1.15) or shopPrice
+            else
+                local market = GetBotAuctionMarket(charId, s.itemId, false)
+                local mult = isPrio and 1.35 or BUY_OVER_REFERENCE
+                limit = math.floor(referencePrice(market, GetBotAuctionStartPrice(s.itemId), false) * mult)
+            end
 
-        limit = math.min(limit, money)
-        if s.price <= limit and IsUsefulBotScroll(charId, s.itemId) and BuyBotAuctionItem(charId, s.itemId, false, limit) > 0 then
-            bought = bought + 1
+            limit = math.min(limit, money)
+            if s.price <= limit and IsUsefulBotScroll(charId, s.itemId) and BuyBotAuctionItem(charId, s.itemId, false, limit) > 0 then
+                bought = bought + 1
+            end
         end
     end
 
     if bought > 0 then
         ManageBotInventory(charId) -- learn them
+        if xi.worldbots.shop.clearLearnedPriorityScrolls then
+            xi.worldbots.shop.clearLearnedPriorityScrolls(bot, charId)
+        end
         if state then
             xi.worldbots.magic.refresh(bot, charId, state, GetSystemTime(), true)
         end
@@ -730,6 +762,56 @@ function ah.buyRanged(bot, charId, state)
     return nil
 end
 
+-- A shooter (RNG, COR) running low on ammo: a stack of the best ammo that
+-- fits its bow, crossbow or gun (IsBotAmmoFor checks level, job and fit),
+-- best first. Plain-damage ammo only. Returns its name, or nil.
+local AMMO_BEST_FIRST =
+{
+    'STEEL_BULLET', 'KABURA_ARROW', 'CORSAIR_BULLET', 'DEMON_ARROW', 'DARKSTEEL_BOLT',
+    'IRON_BULLET', 'SILVER_BULLET', { 'PLATINUM_ARROW', 17334 }, { 'BODKIN_ARROW', 18178 }, 'MYTHRIL_BOLT',
+    { 'GOLD_ARROW', 17317 }, { 'PAKTONG_BULLET', 19228 }, 'SPARTAN_BULLET', 'HOLY_BOLT', 'HORN_ARROW',
+    'SILVER_ARROW', 'BULLET', 'IRON_ARROW', { 'TIN_BULLET', 19229 }, 'BONE_ARROW',
+    'BRONZE_BULLET', 'BRONZE_BOLT', 'CROSSBOW_BOLT', 'STONE_ARROW', 'WOODEN_ARROW',
+}
+local AMMO_TRIES = 4 -- kinds priced per visit
+-- (a { name, itemId } pair where xi.item has no name for it)
+
+function ah.buyAmmo(bot, charId, state)
+    local rng = xi.worldbots.ranged
+    if not enabled() or rng == nil or IsBotAmmoFor == nil or state == nil then
+        return nil
+    end
+
+    local now = GetSystemTime()
+    if not rng.lowOnAmmo(bot, charId, state, now) then
+        return nil
+    end
+
+    local money = xi.worldbots.shop.budget(bot)
+    local tried = 0
+    for _, entry in ipairs(AMMO_BEST_FIRST) do
+        if money <= 0 or tried >= AMMO_TRIES then
+            break
+        end
+
+        local name   = type(entry) == 'table' and entry[1] or entry
+        local itemId = type(entry) == 'table' and entry[2] or xi.item[entry]
+        if itemId and IsBotAmmoFor(charId, itemId) then
+            tried = tried + 1
+            local market    = GetBotAuctionMarket(charId, itemId, true)
+            local reference = referencePrice(market, GetBotAuctionStartPrice(itemId), true)
+            local limit     = math.min(money, reference > 0 and math.floor(reference * BUY_OVER_REFERENCE) or money)
+            if BuyBotAuctionItem(charId, itemId, true, limit) > 0 then
+                ManageBotInventory(charId)
+                rng.forget(state)
+                return (name:lower():gsub('_', ' ')) .. ' x99'
+            end
+        end
+    end
+
+    return nil
+end
+
 -- A Bard: the instrument it wants most for its songs that the AH may have
 -- (worldbots_songs.lua instrumentWishes). One per visit. Returns its name, or nil.
 local INSTRUMENT_TRIES = 4
@@ -831,6 +913,7 @@ end
 local function buy(bot, charId, state)
     ah.buyScrolls(bot, charId, state)
     local ranged     = ah.buyRanged(bot, charId, state)
+    local ammo       = ah.buyAmmo(bot, charId, state)
     local instrument = ah.buyInstrument(bot, charId, state)
     local cards      = ah.buyCards(bot, charId, state)
     local jugs       = ah.buyJugs(bot, charId, state)
@@ -839,7 +922,7 @@ local function buy(bot, charId, state)
     if xi.worldbots.orders then
         pcall(xi.worldbots.orders.visit, bot, charId, GetSystemTime())
     end
-    return name or ranged or instrument or cards or jugs
+    return name or ranged or ammo or instrument or cards or jugs
 end
 
 -- At the Auction Counter.

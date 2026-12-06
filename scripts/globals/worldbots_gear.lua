@@ -25,6 +25,9 @@ local gear = xi.worldbots.gear
 
 -- Stat weights by set. Names are xi.mod keys, resolved on first use. Negative
 -- weights are for mods where lower is better (damage taken: DMG, DMGPHYS...).
+-- Damage taken is in 1/100ths of a %, as HASTE_GEAR: -1% is -100. (Weighed per
+-- whole %, "Magic damage taken -1%" was worth 200 - more than a great sword:
+-- Vale tanked Byakko, a RUN, with an augmented Darksteel Axe +1.)
 -- HASTE_GEAR is stored in hundredths of a percent, hence its small weight.
 --
 -- Stats over raw DEF: a point of DEX (accuracy and critical hits) or STR is
@@ -54,14 +57,14 @@ local WEIGHTS =
                                                                      -- Triple+Quad Attack Battle Jupon lost to his AF's ACC+5)
         DUAL_WIELD = 1.65, -- (3/4 of melee's; only for a bot that dual wields - see buildSets)
         HASTE_GEAR = 0.015, DEF = 0.1, HP = 0.05, MP = 0.02,
-        REFRESH = 15, REGEN = 10, DMG = -3, DMGPHYS = -3, DMGMAGIC = -2,
+        REFRESH = 15, REGEN = 10, DMG = -0.03, DMGPHYS = -0.03, DMGMAGIC = -0.005,
     },
 
     -- Out of combat, casters: MP and casting stats, Refresh first.
     idleCaster =
     {
         MP = 0.3, INT = 1, MND = 1, VIT = 0.3, HP = 0.1, DEF = 0.1, CONSERVE_MP = 0.5, MPHEAL = 2,
-        REFRESH = 20, REGEN = 8, DMG = -3, DMGPHYS = -3, DMGMAGIC = -2,
+        REFRESH = 20, REGEN = 8, DMG = -0.03, DMGPHYS = -0.03, DMGMAGIC = -0.005,
         DUAL_WIELD = 0.45,
     },
 
@@ -71,14 +74,14 @@ local WEIGHTS =
     healerEngaged =
     {
         MND = 2, MP = 0.3, CURE_POTENCY = 4, HEALING = 1, CONSERVE_MP = 1, REFRESH = 20,
-        VIT = 0.5, INT = 0.3, HP = 0.15, DEF = 0.1, STR = 0.3, DEX = 0.3, ACC = 0.2, DMG = -3, DMGPHYS = -3,
+        VIT = 0.5, INT = 0.3, HP = 0.15, DEF = 0.1, STR = 0.3, DEX = 0.3, ACC = 0.2, DMG = -0.03, DMGPHYS = -0.03,
         DUAL_WIELD = 0.6, -- a caster with the trait swinging two clubs between casts
     },
 
     nukerEngaged =
     {
         INT = 2, MATT = 2, MACC = 1.5, ELEM = 1, MAGIC_DAMAGE = 1, MP = 0.3, CONSERVE_MP = 1,
-        REFRESH = 20, MND = 0.3, VIT = 0.3, HP = 0.15, DEF = 0.1, DMG = -3, DMGPHYS = -3,
+        REFRESH = 20, MND = 0.3, VIT = 0.3, HP = 0.15, DEF = 0.1, DMG = -0.03, DMGPHYS = -0.03,
         DUAL_WIELD = 0.6,
     },
 
@@ -114,7 +117,7 @@ local WEIGHTS =
     {
         dpsPerPercent = 0.8, hpAtHitCap = 0.4,
         VIT = 1, EVA = 1, AGI = 0.8, DEX = 0.8, STR = 0.3, ACC = 0.8, ATT = 0.25, ENMITY = 3, DEF = 0.4,
-        CRITHITRATE = 0.9, DOUBLE_ATTACK = 1.2, DMG = -4, DMGPHYS = -4, DMGMAGIC = -2, HASTE_GEAR = 0.02, SHIELDBLOCKRATE = 2,
+        CRITHITRATE = 0.9, DOUBLE_ATTACK = 1.2, DMG = -0.04, DMGPHYS = -0.04, DMGMAGIC = -0.005, HASTE_GEAR = 0.02, SHIELDBLOCKRATE = 2,
         DUAL_WIELD = 1.1, -- (a Ninja tanks with two weapons; a /NIN Paladin with an off-hand sword)
     },
 
@@ -310,7 +313,70 @@ local function generatedFor(job, level)
     return byBand[best or lowest]
 end
 
-local function buildSets(jobId, subJobId, dualWields, level)
+-- Its weapon skill set, tuned to the weapon skill it actually uses most
+-- ('[WB]WsMain' - worldbots_usage.lua; asked for 2026-12-03: "bots should be
+-- taking into account these numbers and the stats they need to stack"). From
+-- that weapon skill's own script (worldbots_skillchain.lua wsParams - the
+-- Adoulin values, as the server uses them):
+--   its stat modifiers, scaled so the biggest is worth WS_FOCUS_TOP (STR
+--   keeps some worth on any physical one - attack and fSTR; DEX or AGI some
+--   for accuracy),
+--   Weapon Skill Damage on the first hit by how much of the damage that hit
+--   carries (a high-fTP single hit: all of it),
+--   Critical Hit Rate and Critical Hit Damage for ones whose crits vary with TP,
+--   Accuracy for many-hit ones (every hit has to land),
+--   Magic Attack and Accuracy for magical ones.
+local WS_FOCUS_TOP = 2.5
+local WSC_KEYS = { str_wsc = 'STR', dex_wsc = 'DEX', vit_wsc = 'VIT', agi_wsc = 'AGI', int_wsc = 'INT', mnd_wsc = 'MND', chr_wsc = 'CHR' }
+
+local function wsFocus(merged, p)
+    local maxc = 0
+    for _, c in pairs(p.wsc or {}) do
+        maxc = math.max(maxc, c)
+    end
+    if maxc <= 0 then
+        return
+    end
+
+    for _, stat in pairs(WSC_KEYS) do
+        merged[stat] = nil
+    end
+    for key, c in pairs(p.wsc) do
+        if c > 0 and WSC_KEYS[key] then
+            merged[WSC_KEYS[key]] = WS_FOCUS_TOP * c / maxc
+        end
+    end
+
+    if p.magical then
+        merged.MATT = math.max(merged.MATT or 0, 1.5)
+        merged.MACC = math.max(merged.MACC or 0, 0.8)
+        return
+    end
+
+    merged.STR = math.max(merged.STR or 0, WS_FOCUS_TOP * 0.3)
+    if p.ranged then
+        merged.AGI = math.max(merged.AGI or 0, WS_FOCUS_TOP * 0.3)
+    else
+        merged.DEX = math.max(merged.DEX or 0, WS_FOCUS_TOP * 0.2)
+    end
+
+    local ftp   = (p.ftpMod and p.ftpMod[2]) or 1
+    local hits  = p.numHits or 1
+    local later = p.multiHitfTP and ftp or 1
+    local first = ftp / (ftp + later * (hits - 1))
+    if merged.ALL_WSDMG_ALL_HITS then
+        merged.ALL_WSDMG_FIRST_HIT = merged.ALL_WSDMG_ALL_HITS * first
+    end
+    if p.critVaries then
+        merged.CRITHITRATE       = math.max(merged.CRITHITRATE or 0, 2.0)
+        merged.CRIT_DMG_INCREASE = math.max(merged.CRIT_DMG_INCREASE or 0, 1.5)
+    end
+    if hits >= 3 then
+        merged[p.ranged and 'RACC' or 'ACC'] = math.max(merged[p.ranged and 'RACC' or 'ACC'] or 0, 1.0)
+    end
+end
+
+local function buildSets(jobId, subJobId, dualWields, level, wsParams)
     local job       = jobName(jobId)
     local generated = generatedFor(job, level)
     local archetype = ARCHETYPES[JOB_ARCHETYPE[job] or 'melee']
@@ -355,6 +421,10 @@ local function buildSets(jobId, subJobId, dualWields, level)
                     merged[k] = v
                 end
             end
+        end
+
+        if setName == 'ws' and wsParams then
+            wsFocus(merged, wsParams)
         end
 
         -- Dual Wield+ only does anything with two weapons: nothing without the trait.
@@ -435,6 +505,12 @@ local JOB_WEAPON_SKILLS =
 }
 
 -- What a player gets for the quest that unlocks the job.
+-- Its job's weapon types (weapon skill ids), for the quest weapon skills it
+-- goes after (worldbots_quests.lua wsReady).
+function gear.jobWeaponSkills(job)
+    return JOB_WEAPON_SKILLS[job] or {}
+end
+
 local UNLOCK_GIFTS =
 {
     [xi.job.SAM] = 'MUMEITO',          -- Forge Your Destiny
@@ -660,6 +736,16 @@ local function registerProtected()
         if xi.item[key] then
             table.insert(ids, xi.item[key])
         end
+    end
+
+    -- ZNM trophies (Rare/Ex, no use but Sanraku's seal): kept for the hand-in
+    -- (worldbots_endgame.lua znmHandIn, every 5 min) - Elysium's Vulpangue's
+    -- Wing was cleared out of Prompto's bags before it came round, 2026-12-04.
+    if xi.znm == nil or xi.znm.TROPHIES == nil then
+        pcall(require, 'scripts/globals/znm_data')
+    end
+    for trophyId in pairs(xi.znm and xi.znm.TROPHIES or {}) do
+        table.insert(ids, trophyId)
     end
 
     -- Promyvion ENM Vision & Image rewards (traded to Venessa in Ru'Lude Gardens).
@@ -1026,7 +1112,13 @@ function gear.plan(bot, charId, state)
     end
 
     local g                = gearState(state)
-    local sets, weaponSet  = buildSets(bot:getMainJob(), bot:getSubJob(), bot:hasTrait(xi.trait.DUAL_WIELD), bot:getMainLvl())
+    -- (its weapon skill set: for the weapon skill it uses most)
+    local wsMain   = bot:getCharVar('[WB]WsMain')
+    local wsParams = nil
+    if wsMain > 0 and xi.worldbots.skillchain and xi.worldbots.skillchain.wsParamsById then
+        wsParams = xi.worldbots.skillchain.wsParamsById(wsMain)
+    end
+    local sets, weaponSet  = buildSets(bot:getMainJob(), bot:getSubJob(), bot:hasTrait(xi.trait.DUAL_WIELD), bot:getMainLvl(), wsParams)
 
     PlanBotGear(charId, sets, weaponSet)
     g.planned = true
@@ -1095,6 +1187,51 @@ local function bestVendor(list, job, level, money)
     return best
 end
 
+-- The best bow, crossbow or gun it already owns and can use, in a bag it
+-- equips from (nil if none). The engine only puts one on with ammo that
+-- fits (botinventory.cpp bestRanged), so one bought without ammo sat in the
+-- bags while the bot - seeing nothing equipped - bought another, and
+-- another (a level 63 Ranger with 60 bows and no arrows, 2026-12-03).
+local EQUIP_BAGS = { 0, 8, 10, 11, 12, 13, 14, 15, 16 }
+
+local function bestOwnedRanged(bot)
+    local job, level = bot:getMainJob(), bot:getMainLvl()
+    local best = nil
+    for skill, list in pairs(xi.worldbots.rangedWeapons or {}) do
+        for _, e in ipairs(list) do
+            local itemId = xi.item[e.item]
+            if
+                itemId and e.level <= level and bit.band(e.jobs, jobBit(job)) ~= 0 and
+                (best == nil or e.level > best.level) and bot:hasItem(itemId)
+            then
+                for _, bag in ipairs(EQUIP_BAGS) do
+                    if bot:findItem(itemId, bag) then
+                        best = { itemId = itemId, level = e.level, bag = bag, skill = skill }
+                        break
+                    end
+                end
+            end
+        end
+    end
+    return best
+end
+gear.bestOwnedRanged = bestOwnedRanged
+
+-- A shooter with nothing in its ranged slot but a bow or gun in its bags:
+-- puts it on, so it knows what ammo to buy (worldbots_ranged.lua). True if it did.
+function gear.readyRanged(bot, charId)
+    local ranged = xi.worldbots.ranged
+    if ranged == nil or not ranged.isShooter(bot) or GetBotRanged == nil or GetBotRanged(charId).rangedId ~= 0 then
+        return false
+    end
+    local owned = bestOwnedRanged(bot)
+    if owned == nil then
+        return false
+    end
+    bot:equipItem(owned.itemId, owned.bag, xi.slot.RANGED)
+    return GetBotRanged(charId).rangedId ~= 0
+end
+
 function gear.needsRanged(bot, charId)
     local ranged = xi.worldbots.ranged
     if ranged == nil or not ranged.isShooter(bot) or GetBotRanged == nil or xi.worldbots.vendorRanged == nil then
@@ -1104,6 +1241,11 @@ function gear.needsRanged(bot, charId)
     local r    = GetBotRanged(charId)
     local best = bestVendor(xi.worldbots.vendorRanged, bot:getMainJob(), bot:getMainLvl(), spendable(bot))
     if r.rangedId == 0 then
+        -- (one in its bags, near enough as good: it needs ammo, not another)
+        local owned = bestOwnedRanged(bot)
+        if owned and (best == nil or best.level < owned.level + RANGED_UPGRADE_LEVELS) then
+            return false, best
+        end
         return true, best
     end
 

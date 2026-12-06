@@ -31,7 +31,12 @@
 -- Campaigns are set by a bot's sponsor from the website (or a GM), and later
 -- by public votes. Kept as char vars on the bot, so they survive restarts and
 -- the website can read them - and set them while the bot is resting:
---   WB_C_KIND   0 none, 1 level, 2 craft, 3 nm, 4 zone, 5 treasure, 6 farm
+--   WB_C_KIND   0 none, 1 level, 2 craft, 3 nm, 4 zone, 5 treasure, 6 farm,
+--               7 story, 8 merits, 9 gather, 10 fish, 11 gil
+--               (merits: B merit points from limit points, at 75; gather: B
+--               items by HELM, A = xi.helmType or 0 for any (digging too);
+--               fish: B fish caught; gil: B gil earned - only what comes in,
+--               WB_C_ITEM0 holds the gil it last saw, plus one)
 --   WB_C_A      job id / craft skill id / NM mob id (0 = any) / zone id / casket grade / mob id
 --   WB_C_B      target level / craft level / NM count / hours / caskets
 --   WB_C_START  Unix time it began
@@ -89,6 +94,34 @@ campaign.ZONE  = 4
 campaign.TREASURE = 5
 campaign.FARM     = 6
 campaign.STORY    = 7 -- (asked for 2026-11-26: the sponsor picks which story - nation / Zilart / CoP / ToAU / quests)
+campaign.MERITS   = 8 -- (asked for 2026-12-03 with GATHER, FISH and GIL)
+campaign.GATHER   = 9
+campaign.FISH     = 10
+campaign.GIL      = 11
+local MAX_MERITS  = 30
+local MAX_GATHER  = 99
+local MAX_FISH    = 99
+local MIN_GIL     = 1000
+local MAX_GIL     = 10000000
+local MERIT_LEVEL = 75
+local GIL_GATHER_EVERY_SEC = 45 * 60 -- a gil campaign gathers (to sell) this often, levelling between
+local HELM_TOKENS = { mining = 'MINING', logging = 'LOGGING', harvesting = 'HARVESTING', excavation = 'EXCAVATION' }
+local function helmTypeOf(token)
+    token = string.lower(tostring(token or 'any'))
+    if token == 'any' or token == '0' then
+        return 0
+    end
+    local key = HELM_TOKENS[token]
+    return key and xi.helmType and xi.helmType[key] or nil
+end
+local function helmText(helmType)
+    for token, key in pairs(HELM_TOKENS) do
+        if xi.helmType and xi.helmType[key] == helmType then
+            return token
+        end
+    end
+    return nil
+end
 local STORY_MAX   = 10
 local FARM_LEVEL_OVER = 3 -- a farm (or wish) waits until the monster is at most this far above it
 campaign.CASKET_ZONE_BIAS = 0.15 -- a treasure hunt rates zones without caskets this much as much
@@ -138,7 +171,7 @@ local SKY_PARTY_MAX   = 6
 local SKY_MIN_LEVEL   = 75
 local SKY_RECRUIT_SEC = 120
 
-local KIND_NAMES = { 'level', 'craft', 'nm', 'zone', 'treasure', 'farm', 'story' }
+local KIND_NAMES = { 'level', 'craft', 'nm', 'zone', 'treasure', 'farm', 'story', 'merits', 'gather', 'fish', 'gil' }
 
 local CRAFTS =
 {
@@ -204,7 +237,7 @@ end
 -- The bot's campaign, or nil.
 function campaign.get(bot)
     local kind = bot:getCharVar('WB_C_KIND')
-    if kind < 1 or kind > 7 then
+    if kind < 1 or kind > #KIND_NAMES then
         return nil
     end
 
@@ -247,6 +280,15 @@ function campaign.describe(c)
     elseif c.kind == campaign.STORY then
         local Q = xi.worldbots.quests
         return string.format('complete %d %s', c.b, Q and Q.CATEGORY_TEXT[c.a] or 'missions')
+    elseif c.kind == campaign.MERITS then
+        return string.format('earn %d merit point%s', c.b, c.b == 1 and '' or 's')
+    elseif c.kind == campaign.GATHER then
+        local what = helmText(c.a)
+        return string.format('gather %d item%s%s', c.b, c.b == 1 and '' or 's', what and (' by ' .. what) or '')
+    elseif c.kind == campaign.FISH then
+        return string.format('catch %d fish', c.b)
+    elseif c.kind == campaign.GIL then
+        return string.format('earn %d gil', c.b)
     elseif c.kind == campaign.FARM then
         local item = c.item > 0 and GetReadOnlyItem(c.item)
         local itemText = item and xi.worldbots.log.humanName(item:getName()) or 'an item'
@@ -268,7 +310,12 @@ function campaign.progress(bot, c)
         local s = skills[c.a - 48]
         local level = s and math.floor(s.level) or 0
         return level, c.b, level >= c.b
-    elseif c.kind == campaign.NM or c.kind == campaign.TREASURE or c.kind == campaign.FARM or c.kind == campaign.STORY then
+    elseif c.kind == campaign.MERITS then
+        local points = math.floor(bot:getCharVar('WB_C_LP') / 10000)
+        return points, c.b, points >= c.b
+    elseif c.kind == campaign.NM or c.kind == campaign.TREASURE or c.kind == campaign.FARM or c.kind == campaign.STORY or
+        c.kind == campaign.GATHER or c.kind == campaign.FISH or c.kind == campaign.GIL
+    then
         return c.prog, c.b, c.prog >= c.b
     else
         return math.floor(c.prog / 3600), c.b, c.prog >= c.b * 3600
@@ -400,9 +447,44 @@ function campaign.validate(bot, kindName, arg1, arg2, arg3)
             return nil, why
         end
         return campaign.STORY, cat, count
+    elseif kindName == 'merits' then
+        local count = tonumber(arg1)
+        count = count and math.floor(count)
+        if count == nil or count < 1 or count > MAX_MERITS then
+            return nil, string.format('the merit points must be 1..%d', MAX_MERITS)
+        end
+        if bot and bot:getMainLvl() < MERIT_LEVEL then
+            return nil, string.format('merit points need level %d (it is %d)', MERIT_LEVEL, bot:getMainLvl())
+        end
+        return campaign.MERITS, 0, count
+    elseif kindName == 'gather' then
+        local count = tonumber(arg1)
+        count = count and math.floor(count)
+        if count == nil or count < 1 or count > MAX_GATHER then
+            return nil, string.format('the item count must be 1..%d', MAX_GATHER)
+        end
+        local helmType = helmTypeOf(arg2)
+        if helmType == nil then
+            return nil, 'gather by any, mining, logging, harvesting or excavation'
+        end
+        return campaign.GATHER, helmType, count
+    elseif kindName == 'fish' then
+        local count = tonumber(arg1)
+        count = count and math.floor(count)
+        if count == nil or count < 1 or count > MAX_FISH then
+            return nil, string.format('the fish count must be 1..%d', MAX_FISH)
+        end
+        return campaign.FISH, 0, count
+    elseif kindName == 'gil' then
+        local amount = tonumber(arg1)
+        amount = amount and math.floor(amount)
+        if amount == nil or amount < MIN_GIL or amount > MAX_GIL then
+            return nil, string.format('the gil must be %d..%d', MIN_GIL, MAX_GIL)
+        end
+        return campaign.GIL, 0, amount
     end
 
-    return nil, 'campaigns are: level <job> <level>, craft <craft> <level>, nm <count> [mobid], zone <zoneid> <hours>, treasure <count> [any|locked|gold], farm <count> <mobid> <itemid>, story <nation|zilart|cop|toau|quests> <count>'
+    return nil, 'campaigns are: level <job> <level>, craft <craft> <level>, nm <count> [mobid], zone <zoneid> <hours>, treasure <count> [any|locked|gold], farm <count> <mobid> <itemid>, story <nation|zilart|cop|toau|quests> <count>, merits <count>, gather <count> [any|mining|logging|harvesting|excavation], fish <count>, gil <amount>'
 end
 
 -- Who to credit in the public log - a role, never an account name (the
@@ -430,6 +512,9 @@ function campaign.start(bot, kind, a, b, src, byName, item, fromQueue)
     if (kind == campaign.NM or kind == campaign.FARM) and item and item > 0 then
         bot:setCharVar('WB_C_ITEM', item)
         bot:setCharVar('WB_C_ITEM0', bot:getItemCount(item))
+    end
+    if kind == campaign.GIL then
+        bot:setCharVar('WB_C_ITEM0', bot:getGil() + 1) -- (only gil that comes in counts - campaign.tick)
     end
 
     local c = campaign.get(bot)
@@ -472,13 +557,13 @@ function campaign.finish(bot, outcome, byName, noAdvance)
     if outcome == 'done' then
         message = string.format('%s achieved their campaign: %s', bot:getName(), text)
         local lp, gold = bot:getCharVar('WB_C_LP'), bot:getCharVar('WB_C_GOLD')
-        if c.kind == campaign.TREASURE then
+        if c.kind == campaign.TREASURE or c.kind == campaign.MERITS then
             local extras = {}
             if gold > 0 and c.a ~= campaign.GRADE_GOLD then
                 table.insert(extras, string.format('%d Gold', gold))
             end
 
-            if lp > 0 then
+            if lp > 0 and c.kind == campaign.TREASURE then
                 table.insert(extras, string.format('%d limit points', lp))
             end
 
@@ -734,7 +819,8 @@ end
 -- drag it off to the leader's camp), crafting sessions only for a crafting one.
 function campaign.allowsParty(bot)
     local c = campaign.get(bot)
-    return c == nil or c.kind == campaign.LEVEL or c.kind == campaign.TREASURE or campaign.isSkyFarm(c)
+    return c == nil or c.kind == campaign.LEVEL or c.kind == campaign.TREASURE or c.kind == campaign.MERITS or
+        campaign.isSkyFarm(c)
 end
 
 -- A farm or hunt for one of the Sky's pop items (SKY_FARM_ITEMS)?
@@ -1087,6 +1173,30 @@ function campaign.tick(bot, charId, state, now)
         c.prog = bot:getCharVar('WB_C_PROG') -- caskets are counted as they're opened
     end
 
+    if c.kind == campaign.MERITS then
+        trackLimitPoints(bot, charId, state)
+        local points = math.floor(bot:getCharVar('WB_C_LP') / 10000)
+        if points ~= c.prog then
+            c.prog = points
+            bot:setCharVar('WB_C_PROG', points) -- (for the website)
+        end
+    end
+
+    if c.kind == campaign.GATHER or c.kind == campaign.FISH then
+        c.prog = bot:getCharVar('WB_C_PROG') -- counted as they come in (onGathered, onFished)
+    end
+
+    -- A gil campaign: whatever came in since the last look (spending isn't
+    -- a loss - it just moves on from there).
+    if c.kind == campaign.GIL then
+        local gil, last = bot:getGil(), bot:getCharVar('WB_C_ITEM0') - 1
+        if last >= 0 and gil > last then
+            c.prog = math.min(c.b, c.prog + (gil - last))
+            bot:setCharVar('WB_C_PROG', c.prog)
+        end
+        bot:setCharVar('WB_C_ITEM0', gil + 1)
+    end
+
     -- An item hunt: how many it has gained since it began (kept at its best,
     -- so selling one doesn't undo the progress).
     if (c.kind == campaign.NM or c.kind == campaign.FARM) and c.item > 0 then
@@ -1114,6 +1224,23 @@ function campaign.onStoryDone(bot, cat)
     local c = campaign.get(bot)
     local Q = xi.worldbots.quests
     if c and c.kind == campaign.STORY and Q and Q.CATEGORIES[c.a] == cat then
+        bot:setCharVar('WB_C_PROG', c.prog + 1)
+    end
+end
+
+-- An item gathered by HELM or digging (worldbots_gather.lua): one more for a
+-- gathering campaign of that type (or any).
+function campaign.onGathered(bot, mode, helmType)
+    local c = campaign.get(bot)
+    if c and c.kind == campaign.GATHER and (c.a == 0 or (mode == 'helm' and helmType == c.a)) then
+        bot:setCharVar('WB_C_PROG', c.prog + 1)
+    end
+end
+
+-- A fish caught (worldbots_fish.lua): one more for a fishing campaign.
+function campaign.onFished(bot)
+    local c = campaign.get(bot)
+    if c and c.kind == campaign.FISH then
         bot:setCharVar('WB_C_PROG', c.prog + 1)
     end
 end
@@ -1182,6 +1309,49 @@ end
 -----------------------------------
 -- Steering the AI
 -----------------------------------
+
+-- A gathering or fishing trip for a campaign (worldbots_gather.lua,
+-- worldbots_fish.lua consider in campaign mode). True if it set the goal.
+-- A full bag: off to the Auction House first (ah.wantsTrip, next pick).
+local function tripGoal(bot, charId, state, zoneId, now, which, helmType)
+    local api = xi.worldbots.internal
+    if bot:getPartySize() > 1 then
+        return false
+    end
+    if bot:getFreeSlotsCount() < 4 then
+        state.nextAHAt = 0
+        return false
+    end
+
+    if which == 'fish' then
+        local fish = xi.worldbots.fish
+        local f = fish and fish.consider and fish.consider(bot, charId, state, now, zoneId, { campaign = true })
+        if f == nil then
+            return false
+        end
+        api.setGoal(charId, state, f.kind, f.zoneId)
+        if state.goal then
+            state.goal.spot    = f.spot
+            state.goal.catches = f.catches
+        end
+        return true
+    end
+
+    local gather = xi.worldbots.gather
+    local g = gather and gather.consider and
+        gather.consider(bot, charId, state, now, zoneId, { campaign = true, helmType = helmType and helmType > 0 and helmType or nil })
+    if g == nil or g.kind ~= 'gather' then
+        return false
+    end
+    api.setGoal(charId, state, g.kind, g.zoneId)
+    if state.goal then
+        state.goal.mode     = g.mode
+        state.goal.helmType = g.helmType
+        state.goal.itemId   = g.itemId
+        state.goal.points   = g.points
+    end
+    return true
+end
 
 local function levelGoal(bot, charId, state, zoneId, levelZone)
     local api = xi.worldbots.internal
@@ -1261,8 +1431,25 @@ function campaign.pickGoal(bot, charId, state, zoneId)
         end
 
         return levelGoal(bot, charId, state, zoneId)
-    elseif c.kind == campaign.TREASURE then
-        -- Levelling (limit points at 75), in a casket zone (campaign.zoneFactor).
+    elseif c.kind == campaign.TREASURE or c.kind == campaign.MERITS then
+        -- Levelling (limit points at 75 - a treasure hunt in a casket zone,
+        -- campaign.zoneFactor).
+        return levelGoal(bot, charId, state, zoneId)
+    elseif c.kind == campaign.GATHER or c.kind == campaign.FISH then
+        -- Trip after trip; nowhere it can go yet (its level): EXP meanwhile.
+        if tripGoal(bot, charId, state, zoneId, now, c.kind == campaign.FISH and 'fish' or 'gather', c.a) then
+            return true
+        end
+        return levelGoal(bot, charId, state, zoneId)
+    elseif c.kind == campaign.GIL then
+        -- Levelling (loot to sell), with a gathering trip every so often -
+        -- materials sell well at the Auction House.
+        if now - (state.campaignGilTripAt or 0) >= GIL_GATHER_EVERY_SEC then
+            state.campaignGilTripAt = now
+            if tripGoal(bot, charId, state, zoneId, now, math.random() < 0.3 and 'fish' or 'gather', 0) then
+                return true
+            end
+        end
         return levelGoal(bot, charId, state, zoneId)
     elseif c.kind == campaign.STORY then
         -- Its next trip in that story, no waiting between them; none open
@@ -1381,7 +1568,7 @@ end
 
 -- Keep-online: the held bots allowed to stay, earliest held first, up to
 -- HOLD_SHARE of the online population target. Re-counted every minute.
-local holdCache = { at = 0, allowed = {} }
+local holdCache = { at = 0, allowed = {}, room = true }
 
 local function allowedHolds(now)
     if now - holdCache.at < HOLD_CHECK_SEC then
@@ -1414,7 +1601,7 @@ local function allowedHolds(now)
         allowed[held[i].charId] = true
     end
 
-    holdCache = { at = now, allowed = allowed }
+    holdCache = { at = now, allowed = allowed, room = #held < limit }
     return allowed
 end
 
@@ -1425,6 +1612,12 @@ function campaign.holdsOnline(bot, charId, now)
     end
 
     return allowedHolds(now)[charId] == true
+end
+
+-- Room for another held bot (worldbots_lifecycle.lua bringHeldBack)?
+function campaign.holdRoom(now)
+    allowedHolds(now)
+    return holdCache.room
 end
 
 function campaign.forgetHoldCache()

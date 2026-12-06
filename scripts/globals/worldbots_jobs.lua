@@ -199,7 +199,7 @@ local SUBJOB_META =
     DNC = { 'WAR', 'NIN', 'SAM' },
     SCH = { 'RDM', 'WHM', 'BLM' },
     GEO = { 'RDM', 'WHM', 'BLM' },
-    RUN = { 'WAR', 'NIN', 'SAM' },
+    RUN = { 'WAR', 'SAM' }, -- (a great sword: never a dual-wield sub)
 }
 
 local function jobId(name)
@@ -740,7 +740,7 @@ local ROLE_FILL_MAIN_LEVEL = 70 -- a role-fill job this far joins its mains (end
 
 local ROLE_FILL_POOL = {
     healer  = { 'WHM', 'RDM', 'SCH' },
-    tank    = { 'PLD', 'NIN', 'RUN' },
+    tank    = { 'PLD', 'NIN' }, -- (a RUN is only a back-up: worldbots_endgame.lua MAIN_TANKS)
     support = { 'BRD', 'COR', 'RDM' },
 }
 
@@ -1286,6 +1286,13 @@ function jobs.levelledSub(charId, main, need)
         return 0
     end
 
+    -- A Rune Fencer tanks /WAR (Provoke, Defender), never /NIN: shadows
+    -- don't last on a heavy hitter, and it swings two axes for them.
+    local isRun = main == xi.job.RUN
+    if isRun and need == 'shadows' then
+        need = 'provoke'
+    end
+
     if need then
         local s = jobs.subForNeed(charId, main, need)
         if s ~= 0 then
@@ -1307,7 +1314,8 @@ function jobs.levelledSub(charId, main, need)
 
     if bestLevel < minLevel then
         for id, lv in pairs(info.levels) do
-            if id ~= main and info.unlocked[id] and lv > bestLevel then
+            local dualWields = isRun and (SUB_BRINGS[jobName(id) or ''] or {}).dualwield
+            if id ~= main and info.unlocked[id] and lv > bestLevel and not dualWields then
                 best, bestLevel = id, lv
             end
         end

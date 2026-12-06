@@ -445,25 +445,128 @@ def _eg_prospects(cur, shell, shells, profiles):
     return {'list': out[:30], 'full': len(shell['members']) >= EG_SIZE, 'cap': EG_SIZE}
 
 
+APPRAISAL_PARTS = ('coverage', 'history', 'power', 'personality', 'gel')
+
+
+def _unpack_appraisal(packed_s, packed_g):
+    """WB_LSAPS_ = coverage + 101*history + 101^2*power + 101^3*personality,
+    WB_LSAPG_ = gel + 101*total + 101^2*bar (worldbots_linkshell.lua storeAppraisal)."""
+    if not packed_s and not packed_g:
+        return None
+    parts = []
+    for _ in range(4):
+        parts.append(packed_s % 101)
+        packed_s //= 101
+    gel, packed_g = packed_g % 101, packed_g // 101
+    total, bar = packed_g % 101, packed_g // 101
+    return dict(zip(APPRAISAL_PARTS, parts + [gel]), total=total, bar=bar)
+
+
 def _applicants(cur, ls_id, profiles):
-    """Bots that have applied to this (endgame) linkshell: WB_LSAP_<charid> = its id, WB_LSAPT_ = when."""
+    """Bots that have applied to this (endgame) linkshell: WB_LSAP_<charid> =
+    its id, WB_LSAPT_ = when, WB_LSAPC_ = who courted it, WB_LSAPS_/_G = its
+    appraisal (worldbots_linkshell.lua)."""
     cur.execute("SELECT name, value FROM server_variables WHERE name LIKE 'WB!_LSAP%' ESCAPE '!'")
-    shell_of, at = {}, {}
+    fields = {}
     for name, value in cur.fetchall():
-        tail = name.rsplit('_', 1)[-1]
-        if not tail.isdigit():
-            continue
-        if name.startswith('WB_LSAPT_'):
-            at[int(tail)] = value
-        else:
-            shell_of[int(tail)] = value
+        head, _, tail = name.rpartition('_')
+        if tail.isdigit() and head in ('WB_LSAP', 'WB_LSAPT', 'WB_LSAPC', 'WB_LSAPS', 'WB_LSAPG', 'WB_LSAPN', 'WB_LSAPJ'):
+            fields.setdefault(int(tail), {})[head] = value
     out = []
-    for c, sid in shell_of.items():
+    for c, f in fields.items():
         p = profiles.get(c)
-        if sid == ls_id and p:
+        if f.get('WB_LSAP') == ls_id and p:
+            courted = f.get('WB_LSAPC') or 0
             out.append({'charid': c, 'name': p['name'], 'main_abbr': p['main_abbr'], 'main_level': p['main_level'],
-                        'online': p['online'], 'applied': at.get(c, 0)})
+                        'race': p.get('race'), 'face': p.get('face'), 'online': p['online'], 'zone': p.get('zone'),
+                        'applied': f.get('WB_LSAPT', 0),
+                        'courted_by': profiles[courted]['name'] if courted in profiles else None,
+                        'scores': _unpack_appraisal(f.get('WB_LSAPS', 0), f.get('WB_LSAPG', 0))})
+            if out[-1]['scores'] and f.get('WB_LSAPN'):
+                out[-1]['scores']['need'] = f['WB_LSAPN'] - 2
+            out[-1]['applying_as'] = _applying_as(f.get('WB_LSAPJ', 0) % 32, f.get('WB_LSAPJ', 0) // 32)
     out.sort(key=lambda r: r['applied'])
+    details = _app_details(cur, [r['charid'] for r in out])
+    for r in out:
+        r['details'] = details.get(r['charid'])
+    return out
+
+
+def _applying_as(job_id, level):
+    """The job an application is to play (WB_LSAPJ_ / the log's s_job, s_jlv)."""
+    return {'job': _APP_JOBS[job_id - 1], 'level': level} if 0 < job_id <= len(_APP_JOBS) and level else None
+
+
+DECISIONS_SHOWN = 12
+DECISIONS_DAYS = 14
+_APP_JOBS = ['WAR', 'MNK', 'WHM', 'BLM', 'RDM', 'THF', 'PLD', 'DRK', 'BST', 'BRD', 'RNG', 'SAM', 'NIN', 'DRG',
+             'SMN', 'BLU', 'COR', 'PUP', 'DNC', 'SCH', 'GEO', 'RUN']
+
+
+def _app_details(cur, charids):
+    """What an application is judged on, as it stands now (for anyone to
+    read on the linkshell page): its jobs at 75 (and 70+), its best job, its
+    HNM record (victories WB_EGW_, HNM items [WB]HnmLoot, LS events
+    attended WB_LSA_) and its temperament (WB_P_*, 0..100)."""
+    ids = sorted({c for c in charids if c})
+    if not ids:
+        return {}
+    marks = ','.join('?' * len(ids))
+    out = {c: {'jobs75': [], 'jobs70': [], 'best': None, 'wins': 0, 'hnm_items': 0, 'events': 0, 'traits': {}} for c in ids}
+    cur.execute('SELECT charid, %s FROM char_jobs WHERE charid IN (%s)' % (', '.join(j.lower() for j in _APP_JOBS), marks), ids)
+    for row in cur.fetchall():
+        d = out[row[0]]
+        levels = list(zip(_APP_JOBS, (int(v or 0) for v in row[1:])))
+        d['jobs75'] = [j for j, lv in levels if lv >= 75]
+        d['jobs70'] = ['%s %d' % (j, lv) for j, lv in levels if 70 <= lv < 75]
+        best = max(levels, key=lambda x: x[1]) if levels else None
+        d['best'] = {'job': best[0], 'level': best[1]} if best and best[1] else None
+    names = ['WB_EGW_%d' % c for c in ids] + ['WB_LSA_%d' % c for c in ids]
+    cur.execute('SELECT name, value FROM server_variables WHERE name IN (%s)' % ','.join('?' * len(names)), names)
+    for name, value in cur.fetchall():
+        head, _, tail = name.rpartition('_')
+        out[int(tail)]['wins' if head == 'WB_EGW' else 'events'] = int(value or 0)
+    traits = {'WB_P_CMP': 'competitive', 'WB_P_LOY': 'loyal', 'WB_P_RCK': 'reckless', 'WB_P_GRD': 'greedy'}
+    cur.execute("SELECT charid, varname, value FROM char_vars WHERE charid IN (%s) AND varname IN ('[WB]HnmLoot', %s)"
+                % (marks, ','.join("'%s'" % t for t in traits)), ids)
+    for c, var, value in cur.fetchall():
+        if var == '[WB]HnmLoot':
+            out[c]['hnm_items'] = int(value or 0)
+        else:
+            out[c]['traits'][traits[var]] = int(value or 0)
+    return out
+
+
+def _decisions(cur, ls_id, profiles):
+    """Its recent decisions on applications (the linkshell log: 'accepted' by
+    the reviewer, 'rejected' on the applicant), newest first."""
+    # (FORCE INDEX: the linkshell rows by time - never a scan of the whole log)
+    cur.execute("SELECT l.ts, l.charid, l.event, l.data FROM world_bot_log l FORCE INDEX (category_ts) "
+                "WHERE l.category = 'linkshell' AND l.ts >= ? AND l.event IN ('accepted', 'rejected') "
+                "AND (l.data LIKE ? OR l.data LIKE ?) ORDER BY l.ts DESC LIMIT ?",
+                (int(time.time()) - DECISIONS_DAYS * 86400, '%%"linkshell":%d,%%' % ls_id, '%%"linkshell":%d}%%' % ls_id,
+                 DECISIONS_SHOWN))
+    out = []
+    for ts, charid, event, data in cur.fetchall():
+        try:
+            d = json.loads(data or '{}')
+        except ValueError:
+            d = {}
+        who = d.get('accepted') if event == 'accepted' else charid
+        by = charid if event == 'accepted' else d.get('by')
+        p = profiles.get(who)
+        if p is None:
+            continue
+        out.append({'ts': ts, 'accepted': event == 'accepted', 'charid': who, 'name': p['name'],
+                    'main_abbr': p['main_abbr'], 'main_level': p['main_level'],
+                    'by': 'its sponsor' if d.get('by_sponsor') else profiles[by]['name'] if by in profiles else None,
+                    'reason': d.get('reason'), 'role': d.get('role'),
+                    'applying_as': _applying_as(d.get('s_job') or 0, d.get('s_jlv') or 0),
+                    'scores': dict(zip(APPRAISAL_PARTS, (d.get(k) for k in ('s_cov', 's_his', 's_pow', 's_per', 's_gel'))),
+                                   total=d.get('s_total'), bar=d.get('s_bar'), need=d.get('s_need')) if 's_total' in d else None})
+    details = _app_details(cur, [r['charid'] for r in out])
+    for r in out:
+        r['details'] = details.get(r['charid'])
     return out
 
 
@@ -599,7 +702,32 @@ def _load_member_traits(cur, charids):
     return out
 
 
-def _shell_flair(shell, profiles, traits_map, raid_win=None):
+_NEED_ROLES = ('tank', 'healer', 'support', 'damage')
+_NEED_PITCH = {'tank': 'Tanks (PLD/NIN/RUN)', 'healer': 'Healers (WHM/SCH)', 'support': 'Support (RDM/BRD/COR/GEO)',
+               'damage': 'Damage dealers'}
+
+
+def _role_needs(cur, ids):
+    """{ls_id: {role: need}} - how short each endgame shell is of each role,
+    as the game reckons it (worldbots_linkshell.lua publishNeeds,
+    WB_LS_<id>_NEED: base 20, need + 10 per role). > 0 = wanted."""
+    ids = list(ids)
+    if not ids:
+        return {}
+    names = ['WB_LS_%d_NEED' % i for i in ids]
+    cur.execute('SELECT name, value FROM server_variables WHERE name IN (%s)' % ','.join('?' * len(names)), names)
+    out = {}
+    for name, packed in cur.fetchall():
+        ls_id = int(name.split('_')[2])
+        needs = {}
+        for role in _NEED_ROLES:
+            needs[role] = packed % 20 - 10
+            packed //= 20
+        out[ls_id] = needs
+    return out
+
+
+def _shell_flair(shell, profiles, traits_map, raid_win=None, needs=None):
     """Generate a personality-driven vibe badge, charter blurb, and recruitment pitch."""
     ls_id = shell['id']
     kind = shell['kind']
@@ -682,15 +810,21 @@ def _shell_flair(shell, profiles, traits_map, raid_win=None):
         else:
             vibe, charter, pers = eg_styles[ls_id % len(eg_styles)]
 
-        # Real roster gap callout
-        needs = []
-        if healers < max(2, len(m_profs) // 6):
-            needs.append('Mage Healers (WHM/RDM/SCH)')
-        if tanks < max(2, len(m_profs) // 7):
-            needs.append('Tanks (PLD/NIN)')
-        if support < max(2, len(m_profs) // 7):
-            needs.append('Support (BRD/COR)')
-        role_pitch = ', '.join(needs[:2]) if needs else 'geared Lv 75 mains'
+        # What it's short of, as the game reckons it when it reviews
+        # applications (its members' endgame mains against the role shares):
+        # the most-wanted roles first. None published yet: the old guess.
+        if needs:
+            wanted = sorted((r for r in _NEED_ROLES if needs.get(r, 0) > 0), key=lambda r: -needs[r])
+            role_pitch = ', '.join(_NEED_PITCH[r] for r in wanted[:2]) if wanted else 'only standout Lv 75s - every role is covered'
+        else:
+            guess = []
+            if healers < max(2, len(m_profs) // 6):
+                guess.append('Healers (WHM/SCH)')
+            if tanks < max(2, len(m_profs) // 7):
+                guess.append('Tanks (PLD/NIN/RUN)')
+            if support < max(2, len(m_profs) // 7):
+                guess.append('Support (RDM/BRD/COR/GEO)')
+            role_pitch = ', '.join(guess[:2]) if guess else 'geared Lv 75 mains'
         return {
             'vibe': vibe,
             'charter': charter,
@@ -788,8 +922,9 @@ def api_linkshells():
                         'seals_ready': pv.get('seals_ready', 0),
                         'kirin_ready': pv.get('kirin_ready', False),
                     }
+        role_needs = _role_needs(cur, [r['id'] for r in rows if r['kind'] == 'endgame'])
         for r in rows:
-            r['flair'] = _shell_flair(shells[r['id']], profiles, traits_map, r.get('raid_window'))
+            r['flair'] = _shell_flair(shells[r['id']], profiles, traits_map, r.get('raid_window'), role_needs.get(r['id']))
         rows.sort(key=lambda r: (r['kind'] != 'endgame', -r['achievement_score'], -r['members'], r['name']))
         return {'linkshells': rows}
 
@@ -831,12 +966,18 @@ def api_linkshell(ls_id):
         endgame_shell = shell['kind'] == 'endgame'
         out['endgame'] = _endgame(cur, ls_id, members, shells) if endgame_shell else None
         traits_map = _load_member_traits(cur, shell['members'].keys())
-        out['flair'] = _shell_flair(shell, profiles, traits_map, (out['endgame'] or {}).get('raid_window'))
+        out['flair'] = _shell_flair(shell, profiles, traits_map, (out['endgame'] or {}).get('raid_window'),
+                                    _role_needs(cur, [ls_id]).get(ls_id) if endgame_shell else None)
         out['member_list'] = members
         out['loot'] = loot_council(cur, {m['charid']: m for m in members}) if endgame_shell else None
-        out['prospects'] = _eg_prospects(cur, shell, shells, profiles) if endgame_shell else _prospects(cur, shell, shells, profiles)
+        out['prospects'] = None if endgame_shell else _prospects(cur, shell, shells, profiles)
         out['applicants'] = _applicants(cur, ls_id, profiles) if endgame_shell else []
+        out['decisions'] = _decisions(cur, ls_id, profiles) if endgame_shell else []
         out['bank'] = bank_of(cur, ls_id)
+        try:
+            out['highlights'] = _hnm_highlights(cur, ls_id, {m['charid']: m for m in members}) if endgame_shell else []
+        except Exception:
+            out['highlights'] = []
         out['rivals'] = [{'id': o, 'name': shells[o]['name'], 'color': linkshell_color(cur, o),
                           'value': r['value'], 'declared': r['declared']}
                          for r in rivalries(cur, shells) if ls_id in (r['a'], r['b'])
@@ -864,6 +1005,80 @@ def api_linkshell(ls_id):
 
 
 EVENTS_SHOWN = 30
+HIGHLIGHTS_SHOWN = 8
+
+
+def _hnm_highlights(cur, ls_id, members):
+    """Its HNM kills (an event of its that ended "took <an HNM on the
+    ticker's list>"), newest first: the boss, when, how many went, what the
+    council handed out (no crystals), and the camera's clip of it if one was
+    caught (clips.py). 2026-12-06: "can we also get hnm kill as highlights on
+    the LS page"."""
+    import ticker
+    hnm = ticker._settings().get('hnm') or set()
+    best = ticker._settings().get('items') or set()
+    cur.execute("SELECT l.ts, l.event, l.data FROM world_bot_log l FORCE INDEX (category_ts) "
+                "WHERE l.category = 'endgame' AND l.event IN ('ls_event_started', 'ls_event_ended') "
+                "AND l.data LIKE ? ORDER BY l.ts DESC, l.id DESC LIMIT 2000", ('%%"ls":%d%%' % ls_id,))
+    rows = []
+    for ts, event, data in cur.fetchall():
+        try:
+            d = json.loads(data)
+        except (TypeError, ValueError):
+            continue
+        if d.get('ls') == ls_id:
+            rows.append((ts, event, d))
+    rows.reverse()
+    starts, kills = {}, []
+    for ts, event, d in rows:
+        key = d.get('key') or '?'
+        if event == 'ls_event_started':
+            starts[key] = (ts, d.get('members'))
+            continue
+        began, went = starts.pop(key, (None, None))
+        outcome = d.get('outcome') or ''
+        if outcome.startswith('took ') and ticker._norm(outcome[5:]) in hnm:
+            kills.append({'name': outcome[5:], 'ts': ts, 'started': began, 'members': went, 'drops': [], 'clip': None})
+    kills = kills[-HIGHLIGHTS_SHOWN:][::-1]
+    ids = list(members.keys())
+    if not kills or not ids:
+        return kills
+    marks = ','.join('?' * len(ids))
+    oldest = min(k['started'] or k['ts'] - 3600 for k in kills)
+    cur.execute("SELECT l.ts, l.charid, l.data FROM world_bot_log l FORCE INDEX (category_ts) "
+                "WHERE l.category IN ('endgame', 'linkshell') AND l.event = 'ls_loot_awarded' "
+                "AND l.charid IN (%s) AND l.ts >= ? ORDER BY l.ts" % marks, ids + [oldest])
+    loot = []
+    for ts, cid, data in cur.fetchall():
+        try:
+            d = json.loads(data)
+        except (TypeError, ValueError):
+            d = {}
+        item = d.get('item') or ''
+        if item and 'Crystal' not in item and 'Cluster' not in item:
+            loot.append((ts, {'charid': cid, 'name': members.get(cid, {}).get('name', '?'), 'item': item, 'item_id': d.get('item_id')}))
+    clips = []
+    try:
+        cur.execute("SELECT id, charid, ts, title, file, thumb, seconds FROM world_bot_clips "
+                    "WHERE event = 'nm_defeated' AND charid IN (%s) AND ts >= ? ORDER BY ts" % marks, ids + [oldest])
+        clips = cur.fetchall()
+    except Exception:
+        clips = []  # (no table yet: the clipper hasn't run)
+    for k in kills:
+        lo, hi = (k['started'] or k['ts'] - 3600), k['ts'] + 120
+        # (the boss's own drops and the ticker's famous items first)
+        drops = [x for t, x in loot if lo <= t <= hi]
+        boss = ticker._norm(k['name']).split()[0]
+        drops.sort(key=lambda x: 0 if ticker._norm(x['item']) in best else
+                   3 if ticker._norm(x['item']).startswith('seal of') else
+                   1 if boss in ticker._norm(x['item']) else 2)
+        k['drops'] = drops[:6]
+        for cid_, cid, ts, title, file, thumb, seconds in clips:
+            if lo <= ts <= hi:
+                k['clip'] = {'charid': cid, 'name': members.get(cid, {}).get('name', '?'), 'title': title,
+                             'url': '/clips/' + file, 'thumb': ('/clips/' + thumb) if thumb else None, 'seconds': seconds}
+                break
+    return kills
 
 
 def _event_history(cur, ls_id, members):
@@ -1161,6 +1376,38 @@ ENDGAME_NMS = [
     ('Cerberus', 'Mount Zhayolm', None, 'Lv 75, gear 65+, alliance of 12-18'),
     ('Khimaira', 'Caedarva Mire', None, 'Lv 75, gear 65+, alliance of 12-18'),
     ('Hydra', 'Wajaom Woodlands', None, 'Lv 75, gear 65+, alliance of 12-18'),
+    # ZNM (worldbots_endgame.lua ZNM_LIST, in its order): Sanraku's pop free to
+    # a member with the seals; each drops a trophy that turns into its seal.
+    ('Vulpangue', 'Wajaom Woodlands', None, 'ZNM tier 1: Lv 75, gear 55+, 6-12'),
+    ('Chamrosh', 'Mamook', None, 'ZNM tier 1: Lv 75, gear 55+, 6-12'),
+    ('Cheese Hoarder Gigiroon', 'Alzadaal Undersea Ruins', None, 'ZNM tier 1: Lv 75, gear 55+, 6-12'),
+    ('Iriz Ima', 'Wajaom Woodlands', None, 'ZNM tier 2: Lv 75, gear 58+, 9-18, Maroon Seal'),
+    ('Lividroot Amooshah', 'Bhaflau Thickets', None, 'ZNM tier 2: Lv 75, gear 58+, 9-18, Maroon Seal'),
+    ('Iriri Samariri', 'Mamook', None, 'ZNM tier 2: Lv 75, gear 58+, 9-18, Maroon Seal'),
+    ('Armed Gears', 'Alzadaal Undersea Ruins', None, 'ZNM tier 3: Lv 75, gear 58+, 9-18, Apple Green Seal'),
+    ('Gotoh Zha the Redolent', 'Wajaom Woodlands', None, 'ZNM tier 3: Lv 75, gear 58+, 9-18, Apple Green Seal'),
+    ('Dea', 'Bhaflau Thickets', None, 'ZNM tier 3: Lv 75, gear 58+, 9-18, Apple Green Seal'),
+    ('Tinnin', 'Wajaom Woodlands', None, 'ZNM tier 4: Lv 75, gear 62+, an alliance of 12-18, Charcoal Grey Seal + Deep Purple Seal + Chestnut-colored Seal'),
+    ('Brass Borer', 'Mount Zhayolm', None, 'ZNM tier 1: Lv 75, gear 55+, 6-12'),
+    ('Claret', 'Mount Zhayolm', None, 'ZNM tier 1: Lv 75, gear 55+, 6-12'),
+    ('Ob', 'Alzadaal Undersea Ruins', None, 'ZNM tier 1: Lv 75, gear 55+, 6-12'),
+    ('Anantaboga', 'Mount Zhayolm', None, 'ZNM tier 2: Lv 75, gear 58+, 9-18, Cerise Seal'),
+    ('Reacton', 'Halvung', None, 'ZNM tier 2: Lv 75, gear 58+, 9-18, Cerise Seal'),
+    ('Dextrose', 'Halvung', None, 'ZNM tier 2: Lv 75, gear 58+, 9-18, Cerise Seal'),
+    ('Nosferatu', 'Aydeewa Subterrane', None, 'ZNM tier 3: Lv 75, gear 58+, 9-18, Salmon-colored Seal'),
+    ('Khromasoul Bhurborlor', 'Mount Zhayolm', None, 'ZNM tier 3: Lv 75, gear 58+, 9-18, Salmon-colored Seal'),
+    ('Achamoth', 'Halvung', None, 'ZNM tier 3: Lv 75, gear 58+, 9-18, Salmon-colored Seal'),
+    ('Sarameya', 'Mount Zhayolm', None, 'ZNM tier 4: Lv 75, gear 62+, an alliance of 12-18, Purplish Grey Seal + Gold-colored Seal + Copper-colored Seal'),
+    ('Velionis', 'Arrapago Reef', None, 'ZNM tier 1: Lv 75, gear 55+, 6-12'),
+    ("Lil' Apkallu", 'Arrapago Reef', None, 'ZNM tier 1: Lv 75, gear 55+, 6-12'),
+    ('Chigre', 'Aydeewa Subterrane', None, 'ZNM tier 1: Lv 75, gear 55+, 6-12'),
+    ('Wulgaru', 'Alzadaal Undersea Ruins', None, 'ZNM tier 2: Lv 75, gear 58+, 9-18, Pine Green Seal'),
+    ('Zareehkl the Jubilant', 'Arrapago Reef', None, 'ZNM tier 2: Lv 75, gear 58+, 9-18, Pine Green Seal'),
+    ('Verdelet', 'Caedarva Mire', None, 'ZNM tier 2: Lv 75, gear 58+, 9-18, Pine Green Seal'),
+    ('Mahjlaef the Paintorn', 'Caedarva Mire', None, 'ZNM tier 3: Lv 75, gear 58+, 9-18, Amber-colored Seal'),
+    ('Experimental Lamia', 'Caedarva Mire', None, 'ZNM tier 3: Lv 75, gear 58+, 9-18, Amber-colored Seal'),
+    ('Nuhn', 'Arrapago Reef', None, 'ZNM tier 3: Lv 75, gear 58+, 9-18, Amber-colored Seal'),
+    ('Tyger', 'Caedarva Mire', None, 'ZNM tier 4: Lv 75, gear 62+, an alliance of 12-18, Taupe-colored Seal + Fallow-colored Seal + Sienna-colored Seal'),
 ]
 NM_STATES = {1: 'up', 2: 'hq_up', 3: 'due', 4: 'pops_now', 5: 'unknown', 6: 'weather', 7: 'pop_items'}
 FEAS_PER_VAR = 7  # (worldbots_endgame.lua publishFeasibility: 4 bits a code, 7 to a variable - EGF, EGF2...)
@@ -1189,6 +1436,36 @@ ENDGAME_DROPS = {
     'steam_cleaner':    ('Steam Cleaner', ['Indra Katars']),
     'mother_globe':     ('Mother Globe', ['Shiranui']),
     'faust':            ('Faust', ['Tonbo-Giri']),
+    'znm_vulpangue': ('Vulpangue', ['Karura Hachigane', 'Sylphid Epee']),
+    'znm_chamrosh': ('Chamrosh', ['Eratos Cape', "Dragoon's Earring"]),
+    'znm_gigiroon': ('Cheese Hoarder Gigiroon', ['Armadillo Cuisses', 'Beast Slayer']),
+    'znm_iriz_ima': ('Iriz Ima', ['Ferrara', 'Avocat Pigaches']),
+    'znm_amooshah': ('Lividroot Amooshah', ['Nobushi Kyahan', 'Reikyo Hairpin']),
+    'znm_iriri_samariri': ('Iriri Samariri', ['Toad Mittens', 'Paddock Trousers']),
+    'znm_armed_gears': ('Armed Gears', ['Earth Grip', 'Thunder Grip']),
+    'znm_gotoh_zha': ('Gotoh Zha the Redolent', ['Water Grip', 'Light Grip']),
+    'znm_dea': ('Dea', ['Fire Grip', 'Dark Grip']),
+    'znm_tinnin': ('Tinnin', ['Hydra Fang', 'Hydra Scale']),
+    'znm_brass_borer': ('Brass Borer', ['Ritterhentzes', 'Lion Tamer']),
+    'znm_claret': ('Claret', ['Kerykeion', 'Almah Torque']),
+    'znm_ob': ('Ob', ['Guignol Earring', 'Steam Jacket']),
+    'znm_anantaboga': ('Anantaboga', ['Trilling Dagger', 'Hacchonenbutsu Dangozashi']),
+    'znm_reacton': ('Reacton', ['Magic Strap', 'Reacton Arm']),
+    'znm_dextrose': ('Dextrose', ['Achilles Spear', 'Ruby Seraweels']),
+    'znm_nosferatu': ('Nosferatu', ['Earth Grip', 'Wind Grip']),
+    'znm_bhurborlor': ('Khromasoul Bhurborlor', ['Ice Grip', 'Dark Grip']),
+    'znm_achamoth': ('Achamoth', ['Ice Grip', 'Thunder Grip']),
+    'znm_sarameya': ('Sarameya', ['Cerberus Claw', 'Cerberus Hide']),
+    'znm_velionis': ('Velionis', ['White Joker', "Corsair's Belt"]),
+    'znm_lil_apkallu': ("Lil' Apkallu", ['Numerist Pumps', 'Hakke Habaki']),
+    'znm_chigre': ('Chigre', ['Insect Ring', 'Blood Ring']),
+    'znm_wulgaru': ('Wulgaru', ['Riot Shield', 'Hissho Hachimaki']),
+    'znm_zareehkl': ('Zareehkl the Jubilant', ['Zareehkl Scythe', 'Zareehkl Jambiya']),
+    'znm_verdelet': ('Verdelet', ['Solitaire Cape', 'Muse Tariqah']),
+    'znm_mahjlaef': ('Mahjlaef the Paintorn', ['Fire Grip', 'Thunder Grip']),
+    'znm_experimental_lamia': ('Experimental Lamia', ['Water Grip', 'Earth Grip']),
+    'znm_nuhn': ('Nuhn', ['Light Grip', 'Wind Grip']),
+    'znm_tyger': ('Tyger', ['Khimaira Horn', 'Khimaira Mane']),
 }
 # The Sky's hierarchy (worldbots_endgame.lua endgame.NMS pops / gives): what
 # each God takes to pop, and where that comes from - the planner's route text.
@@ -1339,7 +1616,7 @@ def loot_council(cur, members):
 FEAS_WHY = {0: None, 1: 'already taken or done lately', 2: 'needs an alliance of 18', 3: 'levels too low',
             4: 'gear too weak', 5: 'not enough members or healing', 6: 'not up in time', 7: 'out of reach',
             8: 'not enough gil for the hourglass', 9: 'needs its pop items'}
-PLAN_NAMES = {0: "Leader's pick", 1: 'NM hunt', 2: 'HNM', 3: 'KSNM', 4: 'Dynamis', 5: 'Sky'}  # endgame.PLAN_NAMES
+PLAN_NAMES = {0: "Leader's pick", 1: 'NM hunt', 2: 'HNM', 3: 'KSNM', 4: 'Dynamis', 5: 'Sky', 6: 'ZNM'}  # endgame.PLAN_NAMES
 BANK_ACCOUNTS = (('gil', 'GIL'), ('bills', 'BILLS'), ('coins', 'COINS'), ('shells', 'SHELLS'))
 
 _sky_pop_item_ids = None
@@ -1421,6 +1698,100 @@ def _pop_vault(cur, ls_id, allies, members):
         tc, tf = count_and_farmer(tkey)
         triggers.append({'name': label, 'count': tc, 'farmer': tf})
     return {'gods': gods, 'triggers': triggers, 'seals_ready': seals_ready, 'kirin_ready': seals_ready == 4}
+
+
+# ZNMs (worldbots_endgame.lua ZNM_LIST / Z.GIVES): each chain's tiers - the
+# ZNMs, and the seal (key item) its trophy turns into at Sanraku. Three tier 3
+# seals open the tier 4; the three tier 4 seals are Pandemonium Warden's.
+ZNM_SEALS = {
+    'Maroon': 998, 'Apple Green': 999, 'Charcoal Grey': 1000, 'Deep Purple': 1001, 'Chestnut': 1002,
+    'Lilac': 1003, 'Cerise': 1004, 'Salmon': 1005, 'Purplish Grey': 1006, 'Gold': 1007,
+    'Copper': 1008, 'Bright Blue': 1009, 'Pine Green': 1010, 'Amber': 1011, 'Fallow': 1012,
+    'Taupe': 1013, 'Sienna': 1014, 'Lavender': 1015,
+}
+ZNM_CHAINS = [
+    ('Tinnin', [
+        (1, [('Vulpangue', 'Maroon'), ('Chamrosh', 'Maroon'), ('Cheese Hoarder Gigiroon', 'Maroon')]),
+        (2, [('Iriz Ima', 'Apple Green'), ('Lividroot Amooshah', 'Apple Green'), ('Iriri Samariri', 'Apple Green')]),
+        (3, [('Armed Gears', 'Charcoal Grey'), ('Gotoh Zha the Redolent', 'Deep Purple'), ('Dea', 'Chestnut')]),
+        (4, [('Tinnin', 'Lilac')]),
+    ]),
+    ('Sarameya', [
+        (1, [('Brass Borer', 'Cerise'), ('Claret', 'Cerise'), ('Ob', 'Cerise')]),
+        (2, [('Anantaboga', 'Salmon'), ('Reacton', 'Salmon'), ('Dextrose', 'Salmon')]),
+        (3, [('Nosferatu', 'Purplish Grey'), ('Khromasoul Bhurborlor', 'Gold'), ('Achamoth', 'Copper')]),
+        (4, [('Sarameya', 'Bright Blue')]),
+    ]),
+    ('Tyger', [
+        (1, [('Velionis', 'Pine Green'), ("Lil' Apkallu", 'Pine Green'), ('Chigre', 'Pine Green')]),
+        (2, [('Wulgaru', 'Amber'), ('Zareehkl the Jubilant', 'Amber'), ('Verdelet', 'Amber')]),
+        (3, [('Mahjlaef the Paintorn', 'Fallow'), ('Experimental Lamia', 'Taupe'), ('Nuhn', 'Sienna')]),
+        (4, [('Tyger', 'Lavender')]),
+    ]),
+]
+
+
+def _key_items_held(blob, ids):
+    """Which of these key item ids a chars.keyitems blob holds (8 tables of a
+    512-bit owned list then a 512-bit seen list - mmo.h keyitems_table_t)."""
+    blob = bytes(blob or b'')
+    out = set()
+    for k in ids:
+        table, idx = divmod(k, 512)
+        off = table * 128 + idx // 8
+        if off < len(blob) and (blob[off] >> (idx % 8)) & 1:
+            out.add(k)
+    return out
+
+
+def _znm_progress(cur, ls_id, members):
+    """Seals held by the members, chain by chain, and the linkshell's ZNM kills -
+    how close it is to Pandemonium Warden (whose pop takes the three tier 4 seals)."""
+    ids = [m['charid'] for m in members]
+    held = {}
+    if ids:
+        cur.execute('SELECT charid, keyitems FROM chars WHERE charid IN (%s)' % ','.join('?' * len(ids)), tuple(ids))
+        for cid, blob in cur.fetchall():
+            held[cid] = _key_items_held(blob, ZNM_SEALS.values())
+    names = {m['charid']: m['name'] for m in members}
+
+    def holders(seal):
+        return sorted(names.get(c, '?') for c, ks in held.items() if ZNM_SEALS[seal] in ks)
+
+    kills = {}
+    cur.execute('SELECT name FROM linkshells WHERE linkshellid = ?', (ls_id,))
+    row = cur.fetchone()
+    if row:
+        prefix = "%s's " % row[0]
+        cur.execute("SELECT message FROM world_bot_log FORCE INDEX(category_ts) WHERE category = 'endgame'"
+                    " AND event = 'ls_event_ended' AND message LIKE ?", (prefix + '% ended: took %',))
+        for (message,) in cur.fetchall():
+            nm = (message or '').split(' ended: took ', 1)[-1].strip()
+            kills[nm.lower()] = kills.get(nm.lower(), 0) + 1
+
+    chains, tops = [], []
+    for chain, tiers in ZNM_CHAINS:
+        out_tiers = []
+        for tier, nms in tiers:
+            seals = []
+            for _, seal in nms:
+                if seal not in [x['name'] for x in seals]:
+                    h = holders(seal)
+                    seals.append({'name': seal, 'holders': len(h), 'who': h[:6]})
+            out_tiers.append({'tier': tier,
+                              'nms': [{'name': n, 'kills': kills.get(n.lower(), 0)} for n, _ in nms],
+                              'seals': seals})
+        # (one member with all three tier 3 seals can call the tier 4 out)
+        t3 = [ZNM_SEALS[s] for _, s in tiers[2][1]]
+        sets = sum(1 for ks in held.values() if all(k in ks for k in t3))
+        top = tiers[3][1][0][1]
+        tops.append(top)
+        chains.append({'name': chain, 'tiers': out_tiers, 't4_sets': sets})
+    pw_ids = [ZNM_SEALS[t] for t in tops]
+    pw_sets = sum(1 for ks in held.values() if all(k in ks for k in pw_ids))
+    pw = {'seals': [{'name': t, 'holders': len(holders(t))} for t in tops],
+          'sets': pw_sets, 'have': sum(1 for t in tops if holders(t)), 'open': False}
+    return {'chains': chains, 'pw': pw}
 
 
 def _load_live_event(ls_id):
@@ -1624,6 +1995,7 @@ def _endgame(cur, ls_id, members, shells):
         'relic_project': relic_project,
         'event': event,
         'pop_vault': _pop_vault(cur, ls_id, allies, members),
+        'znm': _znm_progress(cur, ls_id, members),
         'nights': nights,
         'raid_window': window,
         'nms': nms,

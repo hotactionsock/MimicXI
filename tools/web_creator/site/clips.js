@@ -67,5 +67,5 @@
     el.querySelectorAll("[data-clip]").forEach(b => b.addEventListener("click", () => play(clips[Number(b.dataset.clip)])));
   }
 
-  window.MimicClips = { mount };
+  window.MimicClips = { mount, play };
 })();

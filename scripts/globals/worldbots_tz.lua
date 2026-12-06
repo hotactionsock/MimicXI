@@ -61,10 +61,11 @@ end
 -----------------------------------
 -- Balanced round-the-clock raid spheres with deliberate overlap between
 -- shells in each sphere (so HNM claim rivalries stay lively) while keeping
--- endgame activity running throughout the entire 24-hour day.
+-- endgame activity running throughout the entire 24-hour day (including the
+-- 04:30-09:30 UTC/UK early-morning window via Pacific/Oceania spheres).
 -- (Previously computed from member plurality, which collapsed every shell
 -- into EU because EU is 40% of all bots.)
-local LS_SPHERES = { 0, -5, 9, 1, -8, 11, 3, -6 }
+local LS_SPHERES = { 0, -5, 9, 1, -8, -11, 3, -10 }
 
 function tz.ofLinkshell(lsId)
     if lsId == nil or lsId <= 0 then

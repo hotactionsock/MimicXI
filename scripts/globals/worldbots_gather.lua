@@ -243,7 +243,7 @@ local function digRankOf(bot)
     return math.min(8, math.floor(sk / 100))
 end
 
-local function bestSourceForItem(bot, charId, zoneId, itemId)
+local function bestSourceForItem(bot, charId, zoneId, itemId, helmType)
     local srcs = itemSources[itemId]
     if not srcs then
         return nil
@@ -256,7 +256,8 @@ local function bestSourceForItem(bot, charId, zoneId, itemId)
         local safeLvl = ZONE_SAFE_LVL[s.zoneId] or 99
         local okMode  = (s.mode == 'helm') or (s.mode == 'dig' and hasLic and digRank >= (s.minRank or 0))
         local okGate  = not (xi.worldbots.quests and not xi.worldbots.quests.mayEnter(bot, s.zoneId))
-        if okMode and okGate and lvl >= safeLvl then
+        local okType  = helmType == nil or (s.mode == 'helm' and s.helmType == helmType)
+        if okMode and okGate and okType and lvl >= safeLvl then
             local routeOk = (s.zoneId == zoneId) or (GetBotRouteNextLine and GetBotRouteNextLine(zoneId, s.zoneId, charId) ~= nil)
             if routeOk then
                 local sc = s.weight + (s.zoneId == zoneId and 400 or 0) + (s.mode == 'dig' and 80 or 0)
@@ -271,9 +272,17 @@ end
 
 -- Decide whether a free solo bot wants to go on a HELM / Chocobo Digging trip
 -- (or head to Upper Jeuno to earn its Chocobo License first).
-function gather.consider(bot, charId, state, now, zoneId)
+-- opts.campaign: a gathering campaign's trip (worldbots_campaign.lua) - no
+-- cooldowns, no chance roll, no licence errand; opts.helmType keeps it to
+-- one HELM type (mining, logging...).
+function gather.consider(bot, charId, state, now, zoneId, opts)
     ensureTables()
-    if
+    opts = opts or {}
+    if opts.campaign then
+        if bot:getMainLvl() < GATHER_MIN_LEVEL or bot:getPartySize() > 1 or bot:getFreeSlotsCount() < 4 then
+            return nil
+        end
+    elseif
         bot:getMainLvl() < GATHER_MIN_LEVEL or
         bot:getPartySize() > 1 or
         bot:getFreeSlotsCount() < 4 or
@@ -285,6 +294,8 @@ function gather.consider(bot, charId, state, now, zoneId)
     then
         return nil
     end
+    local helmType = opts.helmType
+    if not opts.campaign then
     state.nextGatherCheckAt = now + CHECK_COOLDOWN_SEC
 
     -- Unlock Chocobo License on Upper Jeuno visits automatically.
@@ -304,6 +315,7 @@ function gather.consider(bot, charId, state, now, zoneId)
     if math.random() > chance then
         return nil
     end
+    end
 
     -- 1. First pick from live crafter demand (expired entries pruned).
     local candidates = {}
@@ -311,7 +323,7 @@ function gather.consider(bot, charId, state, now, zoneId)
         if now >= d.at + DEMAND_TTL_SEC then
             demand[itemId] = nil
         else
-            local src = bestSourceForItem(bot, charId, zoneId, itemId)
+            local src = bestSourceForItem(bot, charId, zoneId, itemId, helmType)
             if src then
                 table.insert(candidates, { itemId = itemId, src = src, score = d.priority * 10 + math.random(1, 8) })
             end
@@ -325,9 +337,9 @@ function gather.consider(bot, charId, state, now, zoneId)
         for itemId in pairs(stapleIds) do
             table.insert(pool, itemId)
         end
-        for _ = 1, math.min(8, #pool) do
+        for _ = 1, math.min(opts.campaign and #pool or 8, #pool) do
             local itemId = pool[math.random(1, #pool)]
-            local src = bestSourceForItem(bot, charId, zoneId, itemId)
+            local src = bestSourceForItem(bot, charId, zoneId, itemId, helmType)
             if src then
                 table.insert(candidates, { itemId = itemId, src = src, score = 5 + math.random(1, 10) })
             end
@@ -490,6 +502,9 @@ function gather.step(bot, charId, state, now, zoneId)
             local itemId = rollWeighted(zdata.drops, 1, 2)
             if itemId and bot:addItem(itemId) then
                 g.got[itemId] = (g.got[itemId] or 0) + 1
+                if xi.worldbots.campaign and xi.worldbots.campaign.onGathered then
+                    xi.worldbots.campaign.onGathered(bot, g.mode, g.helmType)
+                end
             end
         end
     else
@@ -516,6 +531,9 @@ function gather.step(bot, charId, state, now, zoneId)
             local itemId = rollWeighted(eligible, 2, 1)
             if itemId and bot:addItem(itemId) then
                 g.got[itemId] = (g.got[itemId] or 0) + 1
+                if xi.worldbots.campaign and xi.worldbots.campaign.onGathered then
+                    xi.worldbots.campaign.onGathered(bot, g.mode, g.helmType)
+                end
                 local sk = bot:getCharVar(DIG_SKILL_VAR) or 0
                 if sk < 850 and math.random() < 0.45 then
                     bot:setCharVar(DIG_SKILL_VAR, sk + 2)

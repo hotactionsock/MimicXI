@@ -76,6 +76,8 @@ local PLAYER_GRACE_MIN   = 8       -- with a player near, wait this many seconds
 local PLAYER_GRACE_MAX   = 15      -- ...up to this, before going for a fresh pop
 local ENGAGE_RANGE       = 25      -- engage from here (the engine allows < 30); further = walk in first
 local PH_SEARCH_YALMS    = 200
+local CHASE_WALK_YALMS   = 60      -- an NM that's up further than this: walked to as a camp, not chased
+local CAMP_DRIFT_YALMS   = 40      -- a waiting camp further than this from its spot walks back to it
 local PARTNER_YALMS      = 300     -- a campaign goes after its NM's partners this far off (same zone)
 local MAX_CAMPERS        = 3       -- bots (or parties - their leader) camping one NM on their own initiative
 
@@ -1054,6 +1056,19 @@ function nm.step(bot, charId, state, now, zoneId)
             end
         end
 
+        -- Up, but a long way off (it popped across the zone, or the walk to
+        -- the camp settled short): walked to like a camp - the walk that gets
+        -- past ledges and stalls - not a WalkBotTo at it every tick, which
+        -- never got going: TheArchons' Hydra alliance stood 750 yalms from
+        -- it in Wajaom for two hours, Hydra up and unclaimed (2026-12-05).
+        if status.distance > CHASE_WALK_YALMS and not bot:isEngaged() then
+            plan.spot     = { x = status.x, y = status.y, z = status.z }
+            goal.settled  = false
+            goal.reachSpot = plan.spot
+            state.walk    = nil
+            return false
+        end
+
         plan.engaged = true
         attack(bot, charId, status, plan.mobId)
         return true
@@ -1119,6 +1134,19 @@ function nm.step(bot, charId, state, now, zoneId)
         end
 
         return true
+    end
+
+    -- Waiting for it, but settled somewhere else: a walk to the camp that
+    -- ended short (stopped to regroup the alliance on the way) counts as
+    -- arriving - Jihl, leading Elysium's Iriz Ima alliance, "settled" 380
+    -- yalms from its ??? and the whole alliance waited there. Off again.
+    if plan.mode == 'wait' and plan.spot then
+        local dx, dz = plan.spot.x - bot:getXPos(), plan.spot.z - bot:getZPos()
+        if math.sqrt(dx * dx + dz * dz) > CAMP_DRIFT_YALMS and not bot:isEngaged() then
+            goal.settled = false
+            state.walk   = nil
+            return false
+        end
     end
 
     return false -- waiting: let it loiter / rest / fight back as usual

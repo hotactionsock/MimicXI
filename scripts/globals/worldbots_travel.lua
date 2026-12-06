@@ -151,14 +151,12 @@ function travel.proactiveStealth(bot, charId, state, now)
             StopBot(charId)
             return true
         end
-        if needInvisible and applyCover(bot, charId, state, now, 'invisible', INVISIBLE_ITEMS) then
-            StopBot(charId)
-            return true
-        end
     end
 
-    -- White Magic Sneak/Invisible casters also cover nearby un-stealthed party members.
-    if xi.worldbots.magic.castPartyCover and bot:getPartySize() > 1 and bot:getMP() >= 30 then
+    -- White Magic Sneak/Invisible casters also cover nearby un-stealthed party
+    -- members - before their own Invisible (any cast drops it), and not at all
+    -- once it's up.
+    if xi.worldbots.magic.castPartyCover and bot:getPartySize() > 1 and bot:getMP() >= 30 and not bot:hasStatusEffect(xi.effect.INVISIBLE) then
         local engine = GetBotParty and GetBotParty(charId)
         local zoneId = bot:getZoneID()
         local bx, bz = bot:getXPos(), bot:getZPos()
@@ -180,6 +178,12 @@ function travel.proactiveStealth(bot, charId, state, now)
                 end
             end
         end
+    end
+
+    -- Its own Invisible last: nothing else gets cast after it.
+    if needInvisible and applyCover(bot, charId, state, now, 'invisible', INVISIBLE_ITEMS) then
+        StopBot(charId)
+        return true
     end
 
     return false

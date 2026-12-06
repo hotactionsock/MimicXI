@@ -982,13 +982,31 @@
         renderCollections();
       }
 
-      function spellRows(list, cls) {
-        return list.map(s => `
-          <li class="col-spell ${cls}">
+      function spellRows(list, cls, allowPin) {
+        const prioSet = new Set((col && col.priority_scrolls) || []);
+        const canPin  = !!(allowPin && col && col.can_prioritize);
+        const sorted  = allowPin
+          ? [...list].sort((a, b) => {
+              const pa = a.scroll && prioSet.has(a.scroll.id) ? 0 : 1;
+              const pb = b.scroll && prioSet.has(b.scroll.id) ? 0 : 1;
+              return pa !== pb ? pa - pb : (a.level - b.level) || a.name.localeCompare(b.name);
+            })
+          : list;
+        return sorted.map(s => {
+          const sid = s.scroll ? s.scroll.id : 0;
+          const pinned = sid > 0 && prioSet.has(sid);
+          const badge = pinned && !canPin ? `<span class="col-prio-badge">★ Priority</span>` : "";
+          const btn = canPin && sid > 0
+            ? `<button type="button" class="col-prio-btn ${pinned ? "is-pinned" : ""}" data-col-prio="${sid}" data-col-pinned="${pinned ? "1" : "0"}" title="${pinned ? "Remove high priority" : "Tell this bot to prioritize buying this spell"}">${pinned ? "★ Priority" : "☆ Prioritize"}</button>`
+            : "";
+          return `
+          <li class="col-spell ${cls}${pinned ? " is-prio" : ""}">
             <span class="col-lv">${s.level}</span>
             <span class="col-name">${B.esc(s.name)}</span>
             ${s.source ? `<span class="col-src">${B.esc(s.source)}</span>` : ""}
-          </li>`).join("");
+            ${badge}${btn}
+          </li>`;
+        }).join("");
       }
 
       function renderCollections() {
@@ -996,19 +1014,24 @@
         const jobs = col.spells || [];
         if (!colJob || !jobs.find(j => j.job === colJob)) colJob = jobs.length ? jobs[0].job : null;
         const j = jobs.find(x => x.job === colJob);
+        const prioCount = (col.priority_scrolls || []).length;
+        const prioMax   = col.priority_max || 5;
         const chips = jobs.map(x => `
           <button type="button" class="filter-chip ${x.job === colJob ? "is-active" : ""}" data-col-job="${x.job}">
             ${x.job} ${x.level}${x.role ? ` <span class="meta-faint">${x.role}</span>` : ""}
             <span class="col-chip-count ${x.missing.length ? "is-missing" : ""}">${x.missing.length ? x.missing.length + " missing" : "complete"}</span>
           </button>`).join("");
+        const prioNote = col.can_prioritize
+          ? ` <span class="meta-faint">· Priority spells pinned: <strong>${prioCount}/${prioMax}</strong></span>`
+          : "";
         const spells = !j ? `<p class="meta-faint">No spell-casting jobs yet.</p>` : `
           <p class="col-summary">Knows <strong>${j.known}</strong> of the <strong>${j.available}</strong> ${j.job} spells open to it at level ${j.level}
-            (${j.total} by level ${col.cap}).</p>
-          ${j.missing.length ? `<h3 class="col-h">Missing - it could use these now</h3><ul class="col-list">${spellRows(j.missing, "is-missing")}</ul>`
+            (${j.total} by level ${col.cap}).${prioNote}</p>
+          ${j.missing.length ? `<h3 class="col-h">Missing - it could use these now</h3><ul class="col-list">${spellRows(j.missing, "is-missing", true)}</ul>`
             : `<p class="col-done">Nothing missing for its level.</p>`}
-          ${j.coming.length ? `<h3 class="col-h">Coming up</h3><ul class="col-list">${spellRows(j.coming, "is-coming")}</ul>` : ""}
+          ${j.coming.length ? `<h3 class="col-h">Coming up</h3><ul class="col-list">${spellRows(j.coming, "is-coming", true)}</ul>` : ""}
           <button type="button" class="filter-chip" data-col-known>${colShowKnown ? "Hide" : "Show"} the ${j.have.length} it knows</button>
-          ${colShowKnown ? `<ul class="col-list">${spellRows(j.have, "is-known")}</ul>` : ""}`;
+          ${colShowKnown ? `<ul class="col-list">${spellRows(j.have, "is-known", false)}</ul>` : ""}`;
         const bfs = col.battlefields || [];
         const fmtDay = ts => ts ? new Date(ts * 1000).toLocaleDateString() : "-";
         const battle = bfs.length ? `
@@ -1032,10 +1055,31 @@
           </div>`;
       }
 
-      document.addEventListener("click", ev => {
+      document.addEventListener("click", async ev => {
         const jb = ev.target.closest("[data-col-job]");
         if (jb) { colJob = jb.dataset.colJob; renderCollections(); return; }
-        if (ev.target.closest("[data-col-known]")) { colShowKnown = !colShowKnown; renderCollections(); }
+        if (ev.target.closest("[data-col-known]")) { colShowKnown = !colShowKnown; renderCollections(); return; }
+        const pb = ev.target.closest("[data-col-prio]");
+        if (pb) {
+          const scrollId = Number(pb.dataset.colPrio);
+          const want = pb.dataset.colPinned !== "1";
+          pb.disabled = true;
+          try {
+            const res = await fetch(`/api/bots/${charid}/collections/priority`, {
+              method: "POST",
+              credentials: "same-origin",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ scroll_id: scrollId, priority: want }),
+            });
+            const data = await res.json().catch(() => ({}));
+            if (!res.ok) throw new Error(data.error || "Could not update priority");
+            col.priority_scrolls = data.priority_scrolls || [];
+            renderCollections();
+          } catch (e) {
+            pb.disabled = false;
+            alert(e.message || "Failed to update spell priority");
+          }
+        }
       });
 
       // ── Timeline ─────────────────────────────────────────────────────────

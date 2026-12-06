@@ -1081,6 +1081,31 @@ local function enter(run, now)
     return true
 end
 
+-- Battlefields where only some monsters matter (by battlefield id: the
+-- names worth fighting). Darkness Named: Diabolos - the Diremites in the pit
+-- under the floor come back ten seconds after dying, and were often nearer:
+-- Gilgamesh's party was put down among them and fought Diremites for the
+-- whole half hour, Diabolos untouched (2026-12-06).
+bcnm.FOCUS =
+{
+    [704] = { 'Diabolos' }, -- Darkness Named (its mob is Diabolos_DN)
+}
+
+-- Worth fighting here? (no FOCUS: everything; else a name starting with one of its)
+function bcnm.focusOn(entryId, mob)
+    local focus = bcnm.FOCUS[entryId]
+    if focus == nil then
+        return true
+    end
+    local name = mob:getName()
+    for _, prefix in ipairs(focus) do
+        if string.sub(name, 1, #prefix) == prefix then
+            return true
+        end
+    end
+    return false
+end
+
 -- The live battlefield monster a member should be fighting: the one the
 -- party's already on (assist), else the nearest.
 local function targetFor(bot, run)
@@ -1091,13 +1116,13 @@ local function targetFor(bot, run)
 
     local leader = GetPlayerByID(run.leaderId)
     local leaderTarget = leader and leader:isEngaged() and leader:getTarget()
-    if leaderTarget and leaderTarget:isAlive() then
+    if leaderTarget and leaderTarget:isAlive() and bcnm.focusOn(run.entry.id, leaderTarget) then
         return leaderTarget
     end
 
     local best, bestDist = nil, math.huge
     for _, mob in pairs(arenaMobs(run.entry.zoneId, battlefield, run.entry.content)) do
-        if mob:isAlive() and mob:isSpawned() then
+        if mob:isAlive() and mob:isSpawned() and bcnm.focusOn(run.entry.id, mob) then
             local d = bot:checkDistance(mob)
             if d < bestDist then
                 best, bestDist = mob, d
@@ -1321,6 +1346,19 @@ function bcnm.step(bot, charId, state, now, zoneId)
     end
 
     if run.phase == 'fight' then
+        -- (on something the fight doesn't need - a Diremite that came for it
+        -- in the pit: off it, and back to what matters - bcnm.FOCUS)
+        local on = bcnm.FOCUS[entry.id] and bot:isEngaged() and bot:getTarget()
+        if on and not bcnm.focusOn(entry.id, on) then
+            local want = targetFor(bot, run)
+            if want then
+                if bot:checkDistance(want) <= ENGAGE_RANGE + 2 then
+                    EngageBotTarget(charId, want:getID())
+                else
+                    bot:disengage()
+                end
+            end
+        end
         if bot:isEngaged() or bot:isDead() then
             return false -- combat as usual
         end
@@ -1631,7 +1669,8 @@ function bcnm.assemble(entry, size, minLevel, leaderId)
         return take(function(c) return jobSet[c.job] end) or takeByChange(jobSet)
     end
 
-    if not have.tank then
+    -- A Paladin or a Ninja first (on it, or changing to it); the others only with neither about.
+    if not have.tank and not fill({ [xi.job.PLD] = true, [xi.job.NIN] = true }) then
         fill(TANK_JOBS)
     end
 

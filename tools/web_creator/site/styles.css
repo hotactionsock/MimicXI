@@ -642,6 +642,8 @@ ul.clean li:last-child { border-bottom: none; }
 .tk-item:hover { color: var(--ink); }
 .tk-icon { color: var(--crystal-amber); }
 .tk-hnm .tk-icon { color: #ff8f7a; }
+.tk-znm .tk-icon { color: #c9a6ff; }
+.tk-znm .tk-icon { color: #c9a6ff; }
 .tk-first .tk-icon { color: #ffd86b; }
 .tk-new { color: var(--ink); }
 .tk-badge { font: 600 0.6rem/1 var(--mono, monospace); letter-spacing: 0.1em; text-transform: uppercase; color: var(--bg); background: #e5484d; padding: 3px 5px; border-radius: 3px; }

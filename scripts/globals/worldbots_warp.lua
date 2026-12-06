@@ -133,6 +133,7 @@ end
 local TOUCH_YALMS        = 6   -- passing this close to a crystal unlocks it
 local TOUCH_CHECK_SEC    = 5
 local WARP_RETRY_SEC     = 10 * 60 -- after a warp fails, walk instead for a while
+local WARP_RETRY_NOWALK  = 20      -- ...with no way to walk (the Sky): only didn't get to the crystal - try again
 
 -- Each nation's city gate guards (conquest guards that sell outpost teleports
 -- to their own nation's citizens).
@@ -384,7 +385,10 @@ function warp.find(bot, state, now, zoneId, goalZoneId, crystals, hopsBetween, n
     -- After a warp that fell through (couldn't get to the guide or crystal):
     -- only a warp item for a while - it needs no walk. (The lockout held
     -- Fallen's Instant Warp back too, and he walked.)
-    local walkOk = not itemOnly and now >= (state.warpRetryAt or 0)
+    -- With no walking way there, waiting it out gets it nowhere: Khorus stood
+    -- in San d'Oria with an alliance of 18 bound for the Shrine (2026-12-06).
+    local walkOk = not itemOnly and (now >= (state.warpRetryAt or 0) or
+                   (noWalk and state.warpShortAt ~= nil and now >= state.warpShortAt + WARP_RETRY_NOWALK) or false)
 
     -- Measured in walking (yalms), not zone lines: two lines can hide a
     -- kilometre of mine corridors (North Gustaberg -> Palborough -> Waughroon),
@@ -779,6 +783,7 @@ function warp.take(bot, charId, state, now, plan)
         (not onRaid and bot:getGil() < plan.cost)
     then
         state.warpRetryAt = now + WARP_RETRY_SEC
+        state.warpShortAt = tooFar and now or nil
         -- Only rule out the destination if we couldn't afford it, NOT when we simply
         -- failed to walk to the origin crystal/guide.
         if plan and plan.dest and state.goal and not tooFar then

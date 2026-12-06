@@ -154,6 +154,15 @@
 .lsx-nm-state.is-timer { color: #fff; }
 .lsx-sky { padding: 0; }
 .lsx-sky .ls-eg-row { margin: 0; padding: 10px 16px; }
+.lsx-znm .ls-eg-row + .ls-eg-row { border-top: 1px solid var(--line-soft); }
+.znm-tier { opacity: 0.72; }
+.znm-tier.is-done { opacity: 1; border-color: rgba(201, 166, 255, 0.45); }
+.znm-seal { font-family: var(--mono); font-size: 0.72rem; color: var(--ink-faint); white-space: nowrap; }
+.znm-seal b { color: var(--ink-soft); }
+.znm-seal::before { content: ""; display: inline-block; width: 7px; height: 7px; border-radius: 50%; margin-right: 4px; vertical-align: 1px; background: var(--seal); opacity: 0.3; }
+.znm-seal.is-held::before { opacity: 1; box-shadow: 0 0 6px var(--seal); }
+.znm-seal.is-held, .znm-seal.is-held b { color: var(--seal); }
+.znm-tier.has-seal { opacity: 1; border-color: color-mix(in srgb, var(--tier-seal) 60%, transparent); }
 
 /* Bank */
 .lsx-gil { font-size: 2rem; font-weight: 700; color: #fff; letter-spacing: -0.02em; }
@@ -194,3 +203,46 @@
 /* Endgame jobs: each main at 66+, side by side */
 .lsx-egjobs { display: flex; flex-wrap: wrap; gap: 2px 14px; }
 .lsx-egjob { white-space: nowrap; }
+
+/* Endgame applications (linkshell.html applicationsHtml) */
+.lsx-apr { display: grid; grid-template-columns: repeat(5, minmax(56px, 1fr)); gap: 4px 8px; min-width: 300px; }
+.lsx-apr-part { display: flex; flex-direction: column; gap: 3px; }
+.lsx-apr-label { font-size: 10px; letter-spacing: 0.04em; color: var(--ink-faint); white-space: nowrap; }
+.lsx-apr-bar { height: 5px; background: var(--line); overflow: hidden; }
+.lsx-apr-bar i { display: block; height: 100%; background: var(--ink-soft); }
+.lsx-apr-part.is-high .lsx-apr-bar i { background: #5CC98A; }
+.lsx-apr-part.is-low .lsx-apr-bar i { background: #F07A6A; }
+.lsx-verdict { display: inline-flex; flex-direction: column; line-height: 1.2; white-space: nowrap; }
+.lsx-verdict strong { font-size: 1.05rem; }
+.lsx-verdict.is-pass strong { color: #5CC98A; }
+.lsx-verdict.is-fail strong { color: #F07A6A; }
+.lsx-verdict-note { font-size: 10px; color: var(--ink-faint); }
+.lsx-reason { display: block; margin-top: 2px; font-size: 0.8rem; }
+@media (max-width: 640px) {
+  .lsx-apr { grid-template-columns: repeat(3, minmax(56px, 1fr)); min-width: 0; }
+}
+
+.lsx-app-row { cursor: pointer; }
+.lsx-app-row:hover td { background: rgba(255, 255, 255, 0.025); }
+.lsx-app-row.is-open td { background: rgba(255, 255, 255, 0.04); }
+.lsx-app-open > td { padding-top: 0; background: rgba(255, 255, 255, 0.04); }
+.lsx-app-detail { display: flex; flex-direction: column; gap: 7px; padding: 6px 4px 12px; border-left: 3px solid var(--line); padding-left: 12px; }
+.lsx-app-line { display: grid; grid-template-columns: 130px 120px 28px 1fr; gap: 10px; align-items: center; font-size: 0.84rem; }
+.lsx-app-line .lsx-apr-bar { height: 6px; }
+.lsx-app-line.is-high .lsx-apr-bar i { background: #5CC98A; }
+.lsx-app-line.is-low .lsx-apr-bar i { background: #F07A6A; }
+.lsx-app-k { font-weight: 600; white-space: nowrap; }
+.lsx-app-n { font-variant-numeric: tabular-nums; text-align: right; }
+.lsx-app-why { color: var(--ink-soft); }
+.lsx-app-sum { margin: 4px 0 0; font-size: 0.84rem; color: var(--ink-soft); }
+@media (max-width: 640px) {
+  .lsx-app-line { grid-template-columns: 1fr 60px 28px; }
+  .lsx-app-why { grid-column: 1 / -1; font-size: 0.8rem; }
+}
+
+/* HNM kills (Highlights, under the stats) */
+.lsx-highlights { margin: 18px 0 6px; }
+.lsx-hl { cursor: default; }
+.lsx-hl[data-hl-clip] { cursor: pointer; }
+.lsx-hl.is-noclip .clip-meta { padding-top: 12px; }
+.lsx-hl-drops { display: block; margin-top: 6px; font-size: 12px; color: var(--ink-soft, var(--ink)); line-height: 1.5; }

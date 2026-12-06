@@ -6,6 +6,10 @@ header on every page).
 
 What counts (ticker.json - edited by hand, read again every CONFIG_SEC):
   * an HNM beaten        (nm_defeated, its name in "hnm"; one line per party)
+  * a ZNM beaten         (nm_defeated, its name in "znm" with its tier)
+  (named for the linkshell whose event set out for it; else the killers'
+  endgame linkshell - their social one if none; a bot's name only when
+  none of them is in one)
   * a famous item        (obtained, its name in "items")
   * a server first       (a Hall of Fame first place)
   * a level 75           (level_up to 75)
@@ -13,6 +17,7 @@ From the bots' activity log (world_bot_log) and the Hall of Fame table.
 """
 import json
 import os
+import re
 import threading
 import time
 
@@ -32,6 +37,7 @@ CACHE_SEC         = 20
 GROUP_SEC         = 120   # an HNM's kill logged by each party member this close together: one line
 SOURCE_SEC        = 300   # a drop this soon after a battlefield win / NM kill came from it
 SOURCE_LATE_SEC   = 60    # ...or this soon before (a battlefield's win is logged after its crate is opened)
+LS_EVENT_SEC      = 3 * 3600  # an NM kill this soon after a linkshell set out for it was theirs
 
 _lock   = threading.Lock()
 _config = {'at': 0.0, 'mtime': None, 'data': None}
@@ -56,12 +62,13 @@ def _settings():
             with open(CONFIG_FILE, encoding='utf-8') as f:
                 raw = json.load(f)
             data = {'hnm': {_norm(n) for n in raw.get('hnm', [])},
+                    'znm': {_norm(n): int(t) for n, t in (raw.get('znm') or {}).items()},
                     'items': {_norm(n) for n in raw.get('items', [])},
                     'firsts': bool(raw.get('hall_of_fame_firsts', True)),
                     'level_75': bool(raw.get('level_75', True))}
     except (OSError, ValueError) as e:
         print('[ticker] ticker.json unreadable:', e)
-        data = _config['data'] or {'hnm': set(), 'items': set(), 'firsts': True, 'level_75': True}
+        data = _config['data'] or {'hnm': set(), 'znm': {}, 'items': set(), 'firsts': True, 'level_75': True}
         mtime = _config['mtime']
     with _lock:
         _config.update(at=now, mtime=mtime, data=data)
@@ -77,31 +84,69 @@ def _milestone_labels():
     return labels
 
 
+def _killers_shell(cur, charids):
+    """The linkshell most of these bots are in (endgame first, then social), or None."""
+    import linkshells
+    for kind in ('endgame', 'social'):
+        tally = {}
+        for cid in charids:
+            try:
+                ls = linkshells.linkshell_of(cur, cid, kind=kind)
+            except Exception:
+                ls = None
+            if ls and ls.get('name'):
+                tally[ls['name']] = tally.get(ls['name'], 0) + 1
+        if tally:
+            return max(tally.items(), key=lambda kv: kv[1])[0]
+    return None
+
+
 def _build(cur):
     cfg = _settings()
     since = int(time.time()) - TICKER_WINDOW_SEC
     items = []
 
-    # HNMs beaten: one line per kill (party members log it each).
-    if cfg['hnm']:
+    # HNMs and ZNMs beaten: one line per kill (party members log it each).
+    if cfg['hnm'] or cfg['znm']:
         cur.execute("SELECT l.ts, l.charid, c.charname, JSON_VALUE(l.data, '$.nm') FROM world_bot_log l"
                     " JOIN chars c ON c.charid = l.charid WHERE l.ts >= ? AND l.event = 'nm_defeated' ORDER BY l.ts", (since,))
         kills = {}
         for ts, cid, name, nm in cur.fetchall():
-            if _norm(nm) not in cfg['hnm']:
+            if _norm(nm) not in cfg['hnm'] and _norm(nm) not in cfg['znm']:
                 continue
             group = kills.get(nm)
             if group and ts - group['last'] <= GROUP_SEC:
                 group['last'] = ts
                 if name not in group['names']:
                     group['names'].append(name)
+                    group['charids'].append(cid)
                 continue
-            group = {'ts': ts, 'last': ts, 'charid': cid, 'names': [name], 'nm': nm}
+            group = {'ts': ts, 'last': ts, 'charid': cid, 'names': [name], 'charids': [cid], 'nm': nm}
             kills[nm] = group
             items.append(group)
+        # (a linkshell event's kill reads as the linkshell, not whoever landed
+        # the last blow: "Elysium set out for Vulpangue with 9 members")
+        outings = []
+        if any('nm' in i for i in items):
+            cur.execute("SELECT ts, message FROM world_bot_log FORCE INDEX(category_ts) WHERE category = 'endgame'"
+                        " AND ts >= ? AND event = 'ls_event_started'", (since - LS_EVENT_SEC,))
+            for ts, message in cur.fetchall():
+                m = re.match(r'(.+?) set out for (.+?) with \d+ members?', message or '')
+                if m:
+                    outings.append((ts, m.group(1), _norm(m.group(2))))
         for g in [i for i in items if 'nm' in i]:
             who = g['names'][0] if len(g['names']) == 1 else '{}\'s party'.format(g['names'][0])
-            g.update(kind='hnm', text='{} defeated {}!'.format(who, g['nm']))
+            shell = next((o[1] for o in sorted(outings, key=lambda o: -o[0])
+                          if o[2] == _norm(g['nm']) and 0 <= g['ts'] - o[0] <= LS_EVENT_SEC), None)
+            # (no event for it: an HNM kill is still a linkshell's - the one
+            # most of its killers are in, endgame first, 2026-12-06)
+            if shell is None:
+                shell = _killers_shell(cur, g.get('charids') or [g['charid']])
+            tier = cfg['znm'].get(_norm(g['nm']))
+            if tier:
+                g.update(kind='znm', text='{} defeated {}, a tier {} Zeni NM!'.format(shell or who, g['nm'], tier))
+            else:
+                g.update(kind='hnm', text='{} defeated {}!'.format(shell or who, g['nm']))
 
     # Famous drops - and where from: the battlefield its team had just won
     # (an Armoury Crate - Kraken Club from Up in Arms), or the NM it had just beaten.

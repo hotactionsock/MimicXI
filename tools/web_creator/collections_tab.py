@@ -15,11 +15,14 @@ import os
 import re
 import time
 
-from flask import Blueprint, abort, jsonify
+from flask import Blueprint, abort, jsonify, request, session
 
 from db import get_connection
 
 collections = Blueprint('collections', __name__)
+
+PRIORITY_SLOTS = 5
+PRIORITY_VARS  = [f'WB_S_SPELL_{i}' for i in range(1, PRIORITY_SLOTS + 1)]
 
 MAX_LEVEL = 75          # the server's cap (75-era)
 COMING_LEVELS = 10      # "coming up": spells within this many levels of its job level
@@ -186,6 +189,55 @@ def _battlefields(cur, charid):
     return sorted(runs.values(), key=lambda r: (-r['wins'], r['name']))
 
 
+def _can_prioritize(cur, charid):
+    if 'accid' not in session:
+        return False
+    if session.get('is_admin', False):
+        return True
+    accid = session['accid']
+    cur.execute('SELECT priv FROM accounts WHERE id = ?', (accid,))
+    row = cur.fetchone()
+    if row and int(row[0] or 0) >= 5:
+        session['is_admin'] = True
+        return True
+    cur.execute('SELECT 1 FROM world_bot_sponsors WHERE charid = ? AND accid = ?', (charid, accid))
+    return cur.fetchone() is not None
+
+
+def _priority_scrolls(cur, charid):
+    cur.execute(
+        'SELECT varname, value FROM char_vars WHERE charid = ? AND varname IN (%s)' % ','.join('?' * len(PRIORITY_VARS)),
+        (charid, *PRIORITY_VARS),
+    )
+    by_var = {v: int(val or 0) for v, val in cur.fetchall()}
+    return [by_var[v] for v in PRIORITY_VARS if by_var.get(v, 0) > 0]
+
+
+def _save_priority_scrolls(cur, charid, ids):
+    cleaned = []
+    for iid in ids:
+        iid = int(iid)
+        if iid > 0 and iid not in cleaned:
+            cleaned.append(iid)
+        if len(cleaned) >= PRIORITY_SLOTS:
+            break
+    for idx, varname in enumerate(PRIORITY_VARS):
+        if idx < len(cleaned):
+            cur.execute(
+                'INSERT INTO char_vars (charid, varname, value) VALUES (?, ?, ?) '
+                'ON DUPLICATE KEY UPDATE value = VALUES(value)',
+                (charid, varname, cleaned[idx]),
+            )
+        else:
+            cur.execute('DELETE FROM char_vars WHERE charid = ? AND varname = ?', (charid, varname))
+    # Clear futile/retry lockouts so the bot chases newly pinned spells right away.
+    cur.execute(
+        "DELETE FROM char_vars WHERE charid = ? AND varname IN ('[WB]ScrollFutileLv', '[WB]ScrollFutileN', '[WB]ScrollFutileAt', '[WB]ScrollFutileZLv', '[WB]ScrollFutileZ', '[WB]ScrollTripAt')",
+        (charid,),
+    )
+    return cleaned
+
+
 @collections.route('/api/bots/<int:charid>/collections')
 def api_bot_collections(charid):
     conn = get_connection()
@@ -198,7 +250,55 @@ def api_bot_collections(charid):
         spells = _spells(cur, charid, st)
         if spells is None:
             abort(404)
-        return jsonify(spells=spells, battlefields=_battlefields(cur, charid), cap=MAX_LEVEL)
+        return jsonify(
+            spells=spells,
+            battlefields=_battlefields(cur, charid),
+            cap=MAX_LEVEL,
+            priority_scrolls=_priority_scrolls(cur, charid),
+            priority_max=PRIORITY_SLOTS,
+            can_prioritize=_can_prioritize(cur, charid),
+        )
+    finally:
+        cur.close()
+        conn.close()
+
+
+@collections.route('/api/bots/<int:charid>/collections/priority', methods=['POST'])
+def api_bot_collections_priority(charid):
+    if 'accid' not in session:
+        return jsonify(error='Not signed in'), 401
+    if not request.is_json:
+        return jsonify(error='Send JSON'), 415
+
+    data = request.get_json(silent=True) or {}
+    try:
+        scroll_id = int(data.get('scroll_id') or 0)
+    except (TypeError, ValueError):
+        return jsonify(error='Invalid scroll_id'), 400
+    want = bool(data.get('priority', True))
+    if scroll_id <= 0:
+        return jsonify(error='Invalid scroll_id'), 400
+
+    conn = get_connection()
+    cur = conn.cursor()
+    try:
+        cur.execute('SELECT 1 FROM world_bots WHERE charid = ?', (charid,))
+        if cur.fetchone() is None:
+            return jsonify(error='Bot not found'), 404
+        if not _can_prioritize(cur, charid):
+            return jsonify(error="Only this bot's sponsor or an admin can prioritize spells"), 403
+
+        current = _priority_scrolls(cur, charid)
+        if want:
+            if scroll_id not in current:
+                if len(current) >= PRIORITY_SLOTS:
+                    return jsonify(error=f'You can prioritize at most {PRIORITY_SLOTS} spells at a time'), 409
+                current.append(scroll_id)
+        else:
+            current = [x for x in current if x != scroll_id]
+
+        updated = _save_priority_scrolls(cur, charid, current)
+        return jsonify(priority_scrolls=updated, priority_max=PRIORITY_SLOTS)
     finally:
         cur.close()
         conn.close()
